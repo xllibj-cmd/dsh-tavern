@@ -93,7 +93,10 @@ struct Index {
     if (bytes.byteLength === 0) {
       throw new Error('rawfile is empty: ' + rawPath);
     }
-    fs.mkdirSync(destination.substring(0, destination.lastIndexOf('/')), true);
+    const destinationDirectory = destination.substring(0, destination.lastIndexOf('/'));
+    if (!fs.accessSync(destinationDirectory)) {
+      fs.mkdirSync(destinationDirectory, true);
+    }
     const file = fs.openSync(destination, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
     try {
       let written = 0;

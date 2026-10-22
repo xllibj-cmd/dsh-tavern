@@ -23,14 +23,9 @@
  * 不能整体缓冲）。另外自带 `Headers`/`Request`/`Response`/`FormData`/`Blob`/`File` 的最小实现——
  * 它们在**旧版** Node 里来自 undici、jitless 下不存在；而附件上传要用 FormData。
  *
- * 【Node 24 里这六个全局**存在**，且与 undici/WASM 无关】实测（nod 24.7.0，`--jitless`）
- * `Headers`/`Request`/`Response`/`FormData`/`Blob`/`File` 启动即可用、**不碰 WASM**，
- * 因此 `installFetchShim()` 只在 `undefined`（或读取抛错）时补 ⇒ 实际等于**一个都不补**，
- * `globalThis.FormData` 保持原生。既然如此，编码侧就**不能**只认自家的 `ShimFormData`：
- * 调用方传进来的通常是原生 FormData，只认 `instanceof` 会让体退化成
- * `Buffer.from(String(body))` = 字面量 `"[object FormData]"`（17 字节）。
- * 处置：按**能力**识别外来 FormData（`isForeignFormData`）与外来 Blob（`isBlobLike`）。
- * 同一族取舍见 `isBlobLike` 的注释（"不能只用 instanceof"）。
+ * OHOS Node 24.2.0: lazy Web globals and even their property descriptors can
+ * load built-in undici. Under jitless replace all six without inspecting them.
+ * Foreign desktop FormData/Blob values are still encoded by capability checks.
  *
  * DSH Tavern 的增补：gzip/deflate/br 解码、ReadableStream pull 背压、跨源重定向剥离
  * authorization/cookie，并拒绝 HTTPS 自动降级到 HTTP。仍只跟随最多 5 次重定向；
@@ -1018,8 +1013,9 @@ async function shimFetch(input, init = {}) {
  */
 function defineGlobalShim(name, value) {
   try {
-    const desc = Object.getOwnPropertyDescriptor(globalThis, name);
-    if (desc !== undefined && desc.value === value) return 'kept';
+    // V8 lazy DATA properties differ from JS accessors: even redefining them
+    // invokes their native initializer. Delete first, then install a fresh value.
+    if (!Reflect.deleteProperty(globalThis, name)) throw new Error('GLOBAL_NOT_CONFIGURABLE:' + name);
     Object.defineProperty(globalThis, name, {
       value,
       writable: true,
@@ -1034,7 +1030,7 @@ function defineGlobalShim(name, value) {
 }
 
 /**
- * 安装垫片：六个 Web 接口"缺哪个补哪个"，`fetch` 本身在 WASM 不可用时无条件接管。
+ * 安装垫片：WASM 缺失时整族接管；WASM 可用时只补缺失接口。
  *
  * @returns {{status: 'installed'|'kept'|'failed', installed: boolean, fetch: Function, globals: Record<string, string>}}
  */
@@ -1048,58 +1044,17 @@ function installFetchShim() {
     ['Blob', ShimBlob],
     ['File', ShimFile],
   ]) {
-    /*
-     * 【为什么不读值、也不读属性描述符 —— 真机实测（2026-10-20，HAD-W32 / Node v24.2.0）】
-     * Node 24 把这六个名字装成 **globalThis 上的惰性 accessor**，而**读值或读描述符都会
-     * 物化它** ⇒ 拉起源码里的内建 undici ⇒ `lazyllhttp` 立刻抛
-     * `ReferenceError: WebAssembly is not defined`（真机 app.log 里那条 unhandledRejection
-     * 的栈顶就是 `at lazyllhttp (node:internal/deps/undici/undici:6340:9)`）。
-     * 上一版正是"逐个 try/catch 直接读"，PC 上看不出来（PC 上这六个是普通数据属性），
-     * 一到真机就留下一条噪声 rejection。
-     *
-     * 现在改用 `Object.hasOwn`：它只查**属性是否存在**，**不触发 getter**。
-     * 存在即 `kept`（Node 原生提供，我们不碰）；真不存在才补垫片。
-     */
-    /*
-     * 【真机结论（2026-10-20，HAD-W32 / Node v24.2.0，两轮对照）】
-     *   · 只"不读"（本实现）⇒ compat 正常就绪，但 Next 启动链自己读这种惰性全局时，
-     *     Node 内建 undici 仍会被物化 ⇒ app.log 留一条
-     *     `unhandledRejection: WebAssembly is not defined`（栈顶 `lazyllhttp`）。功能不受影响。
-     *   · 试过"compat 下一律用垫片类接管这六个全局"（顶掉惰性 accessor）⇒ 报错依旧，
-     *     且 **Next 路由直接 500**（`/api/web-auth` 从 200 变 500）：`NextResponse` 继承
-     *     `globalThis.Response`，我们的最小垫片不满足其语义。**已回滚**。
-     * ⇒ 取舍：宁可留一条已记录、不影响功能的 rejection，也**不接管全局类**。
-     *     彻底消掉它需预载 `internal/deps/undici/undici`（要 `--expose-internals`，
-     *     参见同源工程 dshm 的 `installInternalUndiciShim`），列为后续项。
-     */
-    const present = Object.hasOwn(globalThis, name);
-    globals[name] = present ? 'kept' : defineGlobalShim(name, impl);
+    // OHOS Node 24.2.0 materializes native lazy interfaces even on descriptor
+    // inspection. In jitless mode replace the entire family without reading it.
+    globals[name] = typeof WebAssembly !== 'undefined'
+      ? (Object.hasOwn(globalThis, name) ? 'kept' : defineGlobalShim(name, impl))
+      : defineGlobalShim(name, impl);
   }
 
-  /*
-   * 【fetch：`存在` 不等于 `能用`】Node 24 起 fetch 转正，`globalThis.fetch` 启动即存在。
-   * 但 jitless 下 WASM 不可用，原生 fetch 的 undici 解析器（WASM 版 llhttp）注定不可用
-   * —— 实测 `fetch('http://127.0.0.1:…')` 直接 `TypeError: fetch failed /
-   * cause: WebAssembly is not defined`。所以判据是"WASM 可用 **且** 已有函数"才不覆盖；
-   * 其余情况一律覆盖（原生 fetch 在 jitless 下反正调一次炸一次，覆盖是无损的）。
-   */
-  let fetchStatus;
-  /*
-   * 评审 #9：**不读 `globalThis.fetch` 的值** —— Node 24 上它可能是惰性 accessor，读一下就把
-   * 内建 undici 物化，留下 `unhandledRejection: WebAssembly is not defined`（真机 app.log 实测）。
-   * 只看描述符：数据属性取 value，accessor 只表示「存在」。
-   */
-  const fetchDesc = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
-  const fetchValue = fetchDesc !== undefined && 'value' in fetchDesc ? fetchDesc.value : undefined;
-  const fetchPresent = fetchDesc !== undefined
-    && ((('value' in fetchDesc) && typeof fetchValue === 'function') || typeof fetchDesc.get === 'function');
-  if (fetchValue === shimFetch) {
-    fetchStatus = 'kept'; // 幂等
-  } else if (typeof WebAssembly !== 'undefined' && fetchPresent) {
-    fetchStatus = 'kept';
-  } else {
-    fetchStatus = defineGlobalShim('fetch', shimFetch);
-  }
+  // Do not inspect fetch's descriptor either: on OHOS that can load undici.
+  // The outer installIfNeeded() owns idempotence; defining a value is safe.
+  const fetchStatus = typeof WebAssembly !== 'undefined' && Object.hasOwn(globalThis, 'fetch')
+    ? 'kept' : defineGlobalShim('fetch', shimFetch);
 
   const status = fetchStatus === 'failed' ? 'failed' : fetchStatus;
   return { status, installed: status === 'installed', fetch: shimFetch, globals };

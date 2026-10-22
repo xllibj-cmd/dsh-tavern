@@ -223,7 +223,7 @@ async function startHost(options) {
     report.compat = summarizeCompat(compat);
     const selfCheck = await runSelfCheck(
       line => process.stderr.write(line + '\n'),
-      { budgetMs: 8000, timeoutMs: 5000 }
+      { fetch: compat.fetchImpl, budgetMs: 8000, timeoutMs: 5000 }
     );
     report.networkSelfCheck = summarizeSelfCheck(selfCheck);
     if (selfCheck.status !== 'ok') throw new Error('NETWORK_SELF_CHECK_FAILED');

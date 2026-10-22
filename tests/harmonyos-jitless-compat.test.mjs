@@ -152,3 +152,41 @@ test('the packaged compatibility layer passes its own checks under node --jitles
   assert.equal(report.selfCheck, 'ok', JSON.stringify(report.failedCases));
   assert.deepEqual(report.failedCases, []);
 });
+
+test('jitless global installation never inspects OHOS lazy global descriptors or getters', async () => {
+  const modulePath = fileURLToPath(new URL('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/jitless/fetch-shim.js', import.meta.url));
+  const { stdout } = await execFileAsync(process.execPath, ['--jitless', '-e', `
+    const shim = require(${JSON.stringify(modulePath)});
+    const names = new Set(['Headers', 'Request', 'Response', 'FormData', 'Blob', 'File', 'fetch']);
+    const descriptor = Object.getOwnPropertyDescriptor;
+    const define = Object.defineProperty;
+    const inspected = [];
+    for (const name of names) Object.defineProperty(globalThis, name, {
+      configurable: true, get() { throw new Error('LAZY_GLOBAL_READ:' + name); }
+    });
+    Object.getOwnPropertyDescriptor = (target, name) => {
+      if (target === globalThis && names.has(name)) {
+        inspected.push(name);
+        throw new Error('OHOS_LAZY_DESCRIPTOR:' + name);
+      }
+      return descriptor(target, name);
+    };
+    Object.defineProperty = (target, name, value) => {
+      if (target === globalThis && names.has(name) && descriptor(target, name)?.get) {
+        inspected.push('define-before-delete:' + name);
+        throw new Error('OHOS_LAZY_REDEFINE:' + name);
+      }
+      return define(target, name, value);
+    };
+    const result = shim.installFetchShim();
+    Object.defineProperty = define;
+    Object.getOwnPropertyDescriptor = descriptor;
+    console.log(JSON.stringify({ status: result.status, globals: result.globals, inspected,
+      replaced: [...names].every(name => typeof globalThis[name] === 'function') }));
+  `], { timeout: 10000 });
+  const report = JSON.parse(stdout.trim());
+  assert.deepEqual(report.inspected, []);
+  assert.equal(report.status, 'installed');
+  assert.equal(report.replaced, true);
+  assert.ok(Object.values(report.globals).every(status => status === 'installed'));
+});
