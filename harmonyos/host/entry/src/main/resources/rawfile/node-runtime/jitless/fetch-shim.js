@@ -108,6 +108,12 @@ class ShimHeaders {
     return cur === undefined ? null : cur.values.join(', ');
   }
 
+  /** Standard multi-cookie accessor used by the host's authenticated-entry probe. */
+  getSetCookie() {
+    const cur = this._map.get('set-cookie');
+    return cur === undefined ? [] : cur.values.slice();
+  }
+
   has(name) { return this._map.has(String(name).toLowerCase()); }
 
   delete(name) { this._map.delete(String(name).toLowerCase()); }
