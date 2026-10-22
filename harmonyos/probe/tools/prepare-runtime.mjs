@@ -30,7 +30,13 @@ try {
   const destination = path.join(project, 'entry/libs/arm64-v8a');
   await mkdir(destination, { recursive: true });
   await cp(path.join(source, lock.library.filename), path.join(destination, lock.library.filename));
-  await cp(headers, path.join(project, 'entry/src/main/cpp/node-headers'), { recursive: true });
+  // Extract the verified archive directly: copying a cloud-synced extraction tree
+  // can pull in thousands of unrelated conflict copies and needlessly stall builds.
+  const destinationHeaders = path.join(project, 'entry/src/main/cpp/node-headers');
+  await mkdir(destinationHeaders, { recursive: true });
+  const installHeaders = spawnSync('tar', ['-xzf', path.join(source, lock.headers.filename),
+    '--strip-components=3', '-C', destinationHeaders], { encoding: 'utf8', timeout: 60000 });
+  if (installHeaders.status !== 0) throw new Error('HEADERS_INSTALL_FAILED: ' + (installHeaders.stderr || installHeaders.error?.message || 'tar failed'));
   console.log('Pinned OHOS ARM64 runtime and official matching headers prepared; device execution NOT verified.');
 } catch (error) {
   console.error(error.message);
