@@ -48,7 +48,15 @@ struct Index {
   }
 
   private append(text: string): void {
-    this.uiLog = (this.uiLog + '\n[' + new Date().toISOString() + '] ' + text).trim();
+    this.uiLog = (this.uiLog + '\n[' + new Date().toISOString() + '] ' + this.redacted(text)).trim().slice(-16000);
+    if (this.rootPath !== '') {
+      try {
+        const file = fs.openSync(this.rootPath + '/ui.log', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        try { fs.writeSync(file.fd, this.uiLog); } finally { fs.closeSync(file); }
+      } catch (error) {
+        // Diagnostics never interrupt the host.
+      }
+    }
   }
 
   private redacted(text: string): string {
@@ -184,12 +192,22 @@ struct Index {
           .enableAutoFill(false)
           .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
             const url: string = event.data.getRequestUrl();
-            return !(url === 'about:blank' || url.startsWith('data:') || url.startsWith(this.entryOrigin));
+            const websocketOrigin = this.entryOrigin.replace('http://', 'ws://');
+            const allowed = url === 'about:blank' || url === this.entryOrigin ||
+              url.startsWith(this.entryOrigin + '/') || url.startsWith(this.entryOrigin + '?') ||
+              url.startsWith(websocketOrigin + '/');
+            if (!allowed) { this.append('已阻止非本机导航：' + url); }
+            return !allowed;
+          })
+          .onConsole((event: OnConsoleEvent): boolean => {
+            const message = event.message.getMessage();
+            if (event.message.getMessageLevel() === MessageLevel.Error || message.includes('[connection]') || message.includes('transport failure') || message.includes('api gateway')) {
+              this.append('web-console: ' + message.slice(0, 2000));
+            }
+            return false;
           })
           .onErrorReceive((event: OnErrorReceiveEvent): void => {
-            if (event.request.isMainFrame()) {
-              this.append('页面加载失败：' + event.error.getErrorInfo());
-            }
+            this.append('网页资源失败：' + event.request.getRequestUrl() + ' ' + event.error.getErrorInfo());
           })
           .onPageEnd((): void => {
             try {

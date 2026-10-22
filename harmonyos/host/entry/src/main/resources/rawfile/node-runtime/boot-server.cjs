@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createRequire } = require('node:module');
+const { createRequire, registerHooks } = require('node:module');
 const { pathToFileURL } = require('node:url');
 const { installIfNeeded } = require('./jitless/index.js');
 const { runSelfCheck } = require('./jitless/selfcheck.js');
@@ -168,7 +168,38 @@ function cookieHeader(response) {
   return values.filter(value => value !== '').map(value => value.split(';')[0]).join('; ');
 }
 
-async function verifyAuthenticatedEntry(entryUrl) {
+async function verifyRemoteReady(origin, cookie, WebSocket) {
+  return await new Promise((resolve, reject) => {
+    const socket = new WebSocket(origin.replace('http:', 'ws:') + '/api/remote.mux', {
+      headers: { cookie, origin }, handshakeTimeout: 8000
+    });
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) { socket.terminate(); reject(error); }
+      else { socket.close(); resolve(true); }
+    };
+    const timer = setTimeout(() => finish(new Error('REMOTE_READY_TIMEOUT')), 8000);
+    socket.on('error', () => finish(new Error('REMOTE_UPGRADE_FAILED')));
+    socket.on('close', () => { if (!settled) finish(new Error('REMOTE_CLOSED_BEFORE_READY')); });
+    socket.on('open', () => socket.send(JSON.stringify({
+      type: 'open', streamId: 'host-readiness', endpoint: '$events', payload: { args: {} }
+    })));
+    socket.on('message', bytes => {
+      try {
+        const message = JSON.parse(String(bytes));
+        if (message.type !== 'item' || message.streamId !== 'host-readiness'
+            || message.value?.type !== 'ready' || typeof message.value?.host?.home !== 'string') {
+          finish(new Error('REMOTE_READY_INVALID'));
+        } else finish();
+      } catch { finish(new Error('REMOTE_READY_INVALID')); }
+    });
+  });
+}
+
+async function verifyAuthenticatedEntry(entryUrl, bootstrapUrls = [], WebSocket) {
   const parsed = new URL(entryUrl);
   const origin = parsed.origin;
   const exchange = await fetch(entryUrl, { redirect: 'manual' });
@@ -181,7 +212,28 @@ async function verifyAuthenticatedEntry(entryUrl) {
   if (authenticated.status !== 200) throw new Error('AUTH_PAGE_STATUS:' + authenticated.status);
   const body = await authenticated.text();
   if (body === '') throw new Error('AUTH_PAGE_EMPTY');
+  for (const source of bootstrapUrls) {
+    const url = new URL(source, origin);
+    if (url.origin !== origin || !body.replaceAll('&amp;', '&').includes(source)) {
+      throw new Error('BOOTSTRAP_NOT_IN_HTML');
+    }
+    const asset = await fetch(url, { headers: { cookie }, redirect: 'manual' });
+    if (asset.status !== 200 || (await asset.text()).length === 0) throw new Error('BOOTSTRAP_ASSET_FAILED');
+  }
+  const remoteReady = WebSocket ? await verifyRemoteReady(origin, cookie, WebSocket) : false;
+  const endpoint = 'session/list';
+  const rpc = await fetch(origin + '/api/' + endpoint, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'host-readiness', method: endpoint, payload: { args: { _request: {} } } }),
+    signal: AbortSignal.timeout(8000)
+  });
+  if (rpc.status !== 200) throw new Error('SESSION_LIST_HTTP:' + rpc.status);
+  const result = await rpc.json();
+  if (result.rpcId !== 'host-readiness' || result.result?.ok !== true) throw new Error('SESSION_LIST_RPC_FAILED');
   return {
+    remoteReady,
+    sessionListRpc: true,
+    bootstrapAssets: bootstrapUrls.length,
     exchangeStatus: exchange.status,
     pageStatus: authenticated.status,
     pageBytes: Buffer.byteLength(body),
@@ -192,6 +244,31 @@ async function verifyAuthenticatedEntry(entryUrl) {
 async function importRuntimeModule(requireRuntime, name) {
   const entry = requireRuntime.resolve(name);
   return await import(pathToFileURL(entry).href);
+}
+
+/**
+ * Resolve out-of-tree phone profile imports through the pinned installation.
+ * Copying node_modules breaks Cordis singleton identity and upstream healing
+ * rejects copied directories on the next launch. A scoped Node 24 sync hook
+ * preserves canonical module URLs without pretending OS symlinks exist.
+ */
+function installProfileModuleResolution(profileRoot, installAnchor) {
+  if (typeof registerHooks !== 'function') throw new Error('SYNC_MODULE_HOOKS_UNAVAILABLE');
+  const profileUrl = pathToFileURL(path.resolve(profileRoot) + path.sep).href;
+  const anchorUrl = pathToFileURL(installAnchor).href;
+  return registerHooks({
+    resolve(specifier, context, nextResolve) {
+      try {
+        return nextResolve(specifier, context);
+      } catch (error) {
+        const bare = !specifier.startsWith('.') && !specifier.startsWith('/')
+          && !specifier.startsWith('#') && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(specifier);
+        if (!bare || !String(context.parentURL || '').startsWith(profileUrl)
+            || !['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'].includes(error && error.code)) throw error;
+        return nextResolve(specifier, { ...context, parentURL: anchorUrl });
+      }
+    }
+  });
 }
 
 async function startHost(options) {
@@ -215,6 +292,8 @@ async function startHost(options) {
     throw Object.assign(new Error(report.error), { stage: report.stage });
   };
 
+  let profileHooks = null;
+  let bootedContext = null;
   try {
     installNoSymlinkFallback();
     installNoHardLinkFallback();
@@ -229,6 +308,7 @@ async function startHost(options) {
     if (selfCheck.status !== 'ok') throw new Error('NETWORK_SELF_CHECK_FAILED');
 
     report.stage = 'runtime-manifest';
+    writeStatus(statusPath, report);
     const runtimeRoot = configuration.runtimeRoot && path.isAbsolute(String(configuration.runtimeRoot))
       ? path.normalize(String(configuration.runtimeRoot))
       : path.join(path.dirname(root), 'dsh-runtime');
@@ -246,12 +326,14 @@ async function startHost(options) {
     }
 
     report.stage = 'home';
-    const homeRoot = path.join(path.dirname(root), 'dsh-home');
+    const homeRoot = path.join(path.dirname(root), 'dsh-home-harmony-v2');
+    report.homeRoot = homeRoot;
     fs.mkdirSync(homeRoot, { recursive: true });
     process.env.DSH_HOME = homeRoot;
     process.env.DSH_TELEMETRY_DISABLED = process.env.DSH_TELEMETRY_DISABLED || '1';
 
     report.stage = 'profile';
+    writeStatus(statusPath, report);
     const requireRuntime = createRequire(dshManifest);
     const appBoot = await importRuntimeModule(requireRuntime, '@deepseek-ai/dsh-app-boot');
     const cmdline = await importRuntimeModule(requireRuntime, '@deepseek-ai/dsh-cmdline');
@@ -259,12 +341,18 @@ async function startHost(options) {
     const bundles = appBoot.PROFILE_TEMPLATES.web.bundles;
     const profileDir = path.join(homeRoot, 'profiles', PROFILE_NAME);
     appBoot.initProfile(profileDir, bundles, 'startup');
+    profileHooks = process.platform === 'openharmony' || configuration.moduleResolution === 'runtime-hook'
+      ? installProfileModuleResolution(path.join(homeRoot, 'profiles'), dshManifest) : null;
     const profile = appBoot.loadProfileDirectory('dsh', profileDir, dshManifest);
-    await appBoot.healProfilesModuleFallback({ installAnchor: dshManifest, profile });
+    report.stage = 'profile-resolution';
+    report.moduleResolution = profileHooks ? 'scoped-runtime-hook' : 'upstream-fallback';
+    writeStatus(statusPath, report);
+    if (!profileHooks) await appBoot.healProfilesModuleFallback({ installAnchor: dshManifest, profile });
     const rootConfig = path.join(profileDir, 'cordis.yml');
     fs.writeFileSync(rootConfig, PROFILE_ROOT_CONFIG);
 
     report.stage = 'plugins';
+    writeStatus(statusPath, report);
     const homePatches = appBoot.loadOptionalPatches('dsh', path.join(homeRoot, 'cordis.patch.yml')) || [];
     const patches = [
       ...profile.layers.flatMap(layer => layer.patches),
@@ -272,7 +360,6 @@ async function startHost(options) {
       ...homePatches,
       ...PLATFORM_PATCHES.map(patch => structuredClone(patch))
     ];
-    let bootedContext = null;
     const requestExit = async exitCode => {
       report.stage = 'stopping';
       report.exitCode = exitCode;
@@ -280,6 +367,7 @@ async function startHost(options) {
       try {
         if (bootedContext !== null) await bootedContext.fiber.dispose();
       } finally {
+        if (profileHooks) { profileHooks.deregister(); profileHooks = null; }
         report.stage = 'stopped';
         report.status = 'stopped';
         writeStatus(statusPath, report);
@@ -304,8 +392,18 @@ async function startHost(options) {
     if (!Number.isInteger(port) || port <= 0) throw new Error('WEB_SERVER_PORT_INVALID:' + String(port));
     const entryUrl = context.connection.authenticatedUrl('http://127.0.0.1:' + port);
 
+    report.stage = 'client-graph';
+    const graph = context.clientModules && context.clientModules.graph();
+    report.clientGraph = {
+      entries: graph && graph.entries ? graph.entries.length : 0,
+      batches: graph && graph.batches ? graph.batches.length : 0
+    };
+    if (!report.clientGraph.entries || !report.clientGraph.batches) throw new Error('CLIENT_GRAPH_EMPTY');
+    const bootstrapUrls = graph.batches.filter(batch => batch.phase === 'bootstrap').map(batch => batch.url);
+    if (!bootstrapUrls.length) throw new Error('CLIENT_BOOTSTRAP_MISSING');
     report.stage = 'authentication';
-    report.authentication = await verifyAuthenticatedEntry(entryUrl);
+    writeStatus(statusPath, report);
+    report.authentication = await verifyAuthenticatedEntry(entryUrl, bootstrapUrls, requireRuntime('ws'));
     report.entryUrl = entryUrl;
     report.entryOrigin = 'http://127.0.0.1:' + port;
     report.status = 'passed';
@@ -319,6 +417,13 @@ async function startHost(options) {
       close: requestExit
     });
   } catch (error) {
+    try {
+      if (bootedContext) await bootedContext.fiber.dispose();
+    } catch (cleanupError) {
+      report.cleanupError = String(cleanupError && cleanupError.message || cleanupError);
+    } finally {
+      if (profileHooks) profileHooks.deregister();
+    }
     settleFailure(error);
   }
 }
@@ -341,6 +446,8 @@ if (process.argv[1] && process.argv[1].endsWith('boot-server.cjs') && process.ar
 module.exports = {
   startHost,
   verifyAuthenticatedEntry,
+  verifyRemoteReady,
+  installProfileModuleResolution,
   installNoHardLinkFallback,
   installNoSymlinkFallback,
   ADAPTED_DSH_VERSION,

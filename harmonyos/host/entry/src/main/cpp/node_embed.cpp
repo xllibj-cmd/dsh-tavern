@@ -156,7 +156,9 @@ void RunNodeBody() {
     // with "Check failed: 12 == (*__errno_location())" (TLS errno self-check) on the target
     // device. Jitless removes WebAssembly, so undici/fetch is unavailable; remote HTTP must go
     // through the classic node:https stack instead.
-    auto initialization = node::InitializeOncePerProcess({"node", "--jitless", script}, {
+    // Explicitly approved for this isolated validation bundle only. Cordis uses
+    // the pinned JS loader; no OHOS system permission or sandbox is changed.
+    auto initialization = node::InitializeOncePerProcess({"node", "--jitless", "--expose-internals", script}, {
         node::ProcessInitializationFlags::kNoInitializeV8,
         node::ProcessInitializationFlags::kNoInitializeNodeV8Platform,
         node::ProcessInitializationFlags::kNoDefaultSignalHandling,

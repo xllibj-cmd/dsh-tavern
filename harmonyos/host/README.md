@@ -1,23 +1,32 @@
 # DSH HarmonyOS Host
 
-独立鸿蒙手机宿主工程，包名 `io.github.flizzywine.dshtavern.host`。目标是在应用进程内嵌 OHOS Node 24.2.0（jitless），以 DSH `0.1.5-rc.2` 的公开 app-boot API 启动 Web 宿主，并用 ArkWeb 打开带一次性 token 的本机页面。
+独立鸿蒙**验证包**，包名 `io.github.flizzywine.dshtavern.host`。在进程内嵌入 OHOS Node 24.2.0，以 DSH `0.1.5-rc.2` 的公开 app-boot API 启动 Web 宿主，ArkWeb 连接回环服务。本工程还不是完整 DSH Tavern 手机发行版。
 
 ## 启动链路
 
-ArkTS 解包 rawfile → native `startNode`（每进程一次）→ 安装兼容层与网络自检 → 校验锁定 DSH 树 → 初始化确定性 profile → 公开 `boot()` 挂载插件 → 用真实 token 换取 cookie 并校验页面 → ArkWeb 加载。
+ArkTS 解包启动脚本 → native startNode（每进程一次）→ jitless 网络自检 → 校验锁定版本 → 初始化 profile → 加载真实插件 → 校验客户端模块图/资源 → token 换 cookie → WebSocket `$events` ready 与只读 `session/list` RPC → ArkWeb。
 
-## 兼容层
+- 运行参数：`--jitless --expose-internals`。后者由用户明确批准，**仅用于独立验证包**，使 Cordis 使用锁定 Node 的 JS 内部 loader；没有修改鸿蒙系统权限或沙箱。正式发行前须重新审查此依赖。
+- 手机模块解析：Node 24 scoped resolve hook，仅对私有 profile 范围内缺失的 bare package 从锁定安装锚点解析，保留 canonical URL。不复制 node_modules，不伪造链接。桌面测试可选择原有上游 module fallback。
+- 用户数据固定放在 `files/dsh-home-harmony-v2`。旧 `dsh-home` 和试验 `dsh-home-harmony-v1` 原样保留，不自动搬迁或删除。
+- `files/dsh-runtime` 当前由开发机预置；HAP **尚未内置完整依赖树或一键安装器**。
 
-- `node-runtime/jitless`：处理 jitless 下 node:http/https 的惰性 undici 入口，并提供流式 fetch；来源为 dsh-desktop-ark（MIT，见目录内 NOTICE），本仓库增补压缩解码、背压、跨源凭据剥离与 HTTPS 降级拒绝。
-- symlink 与硬链接被系统拒绝时，分别回退为递归复制和排他复制；不改变 HOME，不伪造原生子进程。
-- 手机 profile 明确禁用 shell/PTY、外部打开、桌面目录选择器和相关 UI；禁用项在界面与状态中可见，不冒充可用。
+## 兼容与限制
+
+- `node-runtime/jitless`：封印 http/https 的惰性 undici 入口，提供流式 fetch；来源与许可见该目录 `NOTICE.md`。OHOS/V8 的 lazy data property 连描述符读取/直接重定义都会加载 undici，因此全局类须先删除再定义。
+- 回归覆盖 GET/POST/SSE/Abort/FormData、压缩解码、背压、跨源凭据剥离；不代表所有 Fetch 标准语义已覆盖。
+- shell/PTY、外部打开、桌面目录选择器和相关权限 UI 禁用；脚本/模板独立进程隔离尚未完成。sharp 为 header-only shim，flock 为单进程替身，附件与会话写入须独立验收。
+- ArkWeb 只允许本机 HTTP/WS authority；复制状态会脱敏 token。有限连接诊断写入当前运行目录的 `ui.log`。
+- 真机已观察到启动约两分钟、设置弹窗拥挤；启动性能与移动端布局尚需优化。
 
 ## 本机验证
 
 ```sh
-node --test tests/harmonyos-jitless-compat.test.mjs tests/harmonyos-host.test.mjs
-DSH_HOST_RUNTIME="$PWD/output/harmonyos-toolchain/dsh-runtime" \
-  node --jitless harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs --self
+node --test tests/harmonyos-jitless-compat.test.mjs tests/harmonyos-host.test.mjs tests/harmonyos-host-runtime-stage.test.mjs
+DSH_HOST_RUNTIME="$PWD/output/harmonyos-toolchain/dsh-runtime-device" \
+  node --jitless --expose-internals \
+  harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs --self
+node harmonyos/host/tools/build.mjs
 ```
 
-2026-10-22 已通过：普通 Node 与 `node --jitless` 均返回 `BOOT_PASSED`，认证探测成功，ArkTS/native 编译与签名 HAP 构建成功。设备端闭环见 VERIFICATION.md。
+真机实证和剩余门槛见 `VERIFICATION.md`。不填写模型密钥，不以宿主页面就绪推断酒馆业务或锁屏生成已可用。

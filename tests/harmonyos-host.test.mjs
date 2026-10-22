@@ -70,12 +70,12 @@ test('ArkTS page extracts the compat layer, redacts tokens, and fences ArkWeb', 
   assert.match(page, /RenderMode\.SYNC_RENDER/);
   assert.match(page, /fileAccess\(false\)/);
   assert.match(page, /enableAutoFill\(false\)/);
-  assert.match(page, /url\.startsWith\(this\.entryOrigin\)/);
+  assert.match(page, /url\.startsWith\(this\.entryOrigin \+ '\/'\)/);
 });
 
 test('embedded Node remains jitless and reports the final node status', async () => {
   const embed = await read('entry/src/main/cpp/node_embed.cpp');
-  assert.match(embed, /\{"node", "--jitless", script\}/);
+  assert.match(embed, /\{"node", "--jitless", "--expose-internals", script\}/);
   assert.match(embed, /mod\.startHost\(/);
   assert.match(embed, /const std::string nodeStatus = ReadBounded\(state\.statusPath\);/);
   assert.doesNotMatch(embed, /DSH_HOST_PORT|startProbe\(|DSH_PROBE_ROOT/);
@@ -84,7 +84,7 @@ test('embedded Node remains jitless and reports the final node status', async ()
 test('boot server starts the pinned DSH web profile end to end', { skip: !existsSync('output/harmonyos-toolchain/dsh-runtime/runtime-manifest.json') }, async () => {
   const boot = fileURLToPath(new URL('entry/src/main/resources/rawfile/node-runtime/boot-server.cjs', project));
   const runtime = join(process.cwd(), 'output/harmonyos-toolchain/dsh-runtime');
-  const { stdout, stderr } = await execFileAsync(process.execPath, [boot, '--self'], {
+  const { stdout, stderr } = await execFileAsync(process.execPath, ['--expose-internals', boot, '--self'], {
     cwd: process.cwd(),
     env: { ...process.env, DSH_HOST_RUNTIME: runtime },
     timeout: 30000,
@@ -93,4 +93,59 @@ test('boot server starts the pinned DSH web profile end to end', { skip: !exists
   assert.ok(stdout.includes('BOOT_PASSED http://127.0.0.1:'));
   assert.ok(stdout.includes('?token=<redacted>'));
   assert.doesNotMatch(stdout + stderr, /token=[A-Za-z0-9_-]{20,}/);
+});
+
+
+test('phone runtime hook boots DSH without symlinks and preserves restartable data', { skip: !existsSync('output/harmonyos-toolchain/dsh-runtime-device/runtime-manifest.json') }, async () => {
+  const boot = fileURLToPath(new URL('entry/src/main/resources/rawfile/node-runtime/boot-server.cjs', project));
+  const runtime = join(process.cwd(), 'output/harmonyos-toolchain/dsh-runtime-device');
+  const { stdout, stderr } = await execFileAsync(process.execPath, ['--jitless', '--expose-internals', '-e', `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const parent = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dsh-no-links-'));
+    for (const name of ['symlinkSync', 'symlink', 'linkSync', 'link']) fs[name] = () => { throw new Error('NO_OS_LINKS'); };
+    for (const name of ['symlink', 'link']) fs.promises[name] = () => { throw new Error('NO_OS_LINKS'); };
+    const { startHost } = require(${JSON.stringify(boot)});
+    (async () => {
+      for (let index = 0; index < 2; index++) {
+        const root = path.join(parent, 'run-' + index);
+        const statusPath = path.join(root, 'node-status.json');
+        const host = await startHost({ root, statusPath, runtimeRoot: ${JSON.stringify(runtime)}, moduleResolution: 'runtime-hook' });
+        const report = JSON.parse(fs.readFileSync(statusPath));
+        if (report.status !== 'passed' || report.clientGraph.entries < 1 || report.authentication.bootstrapAssets < 1 || report.authentication.remoteReady !== true || report.authentication.sessionListRpc !== true || report.moduleResolution !== 'scoped-runtime-hook') throw new Error('NOT_READY');
+        if (fs.existsSync(path.join(report.homeRoot, 'profiles/node_modules'))) throw new Error('COPIED_MODULES');
+        const marker = path.join(report.homeRoot, 'restart-marker');
+        if (index === 0) fs.writeFileSync(marker, 'keep');
+        else if (fs.readFileSync(marker, 'utf8') !== 'keep') throw new Error('DATA_LOST');
+        await host.close(0);
+      }
+      console.log('PHONE_HOOK_RESTART_PASSED');
+      fs.rmSync(parent, { recursive: true, force: true });
+      process.exit(0);
+    })().catch(error => { console.error(error.stack); process.exit(1); });
+  `], { timeout: 45000, maxBuffer: 1024 * 1024 });
+  assert.match(stdout, /PHONE_HOOK_RESTART_PASSED/);
+  assert.doesNotMatch(stdout + stderr, /token=[A-Za-z0-9_-]{20,}/);
+});
+
+test('phone host rejects a 200 HTML shell with an empty client graph', { skip: !existsSync('output/harmonyos-toolchain/dsh-runtime-device/runtime-manifest.json') }, async () => {
+  const boot = fileURLToPath(new URL('entry/src/main/resources/rawfile/node-runtime/boot-server.cjs', project));
+  const runtime = join(process.cwd(), 'output/harmonyos-toolchain/dsh-runtime-device');
+  const { stdout } = await execFileAsync(process.execPath, ['--jitless', '-e', `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const parent = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dsh-empty-graph-'));
+    const root = path.join(parent, 'run');
+    const { startHost } = require(${JSON.stringify(boot)});
+    startHost({ root, statusPath: path.join(root, 'node-status.json'), runtimeRoot: ${JSON.stringify(runtime)}, moduleResolution: 'runtime-hook' })
+      .then(() => { console.error('FALSE_READY'); process.exit(1); })
+      .catch(error => {
+        const report = JSON.parse(fs.readFileSync(path.join(root, 'node-status.json')));
+        if (error.message !== 'CLIENT_GRAPH_EMPTY' || report.status !== 'failed') process.exit(1);
+        console.log('EMPTY_GRAPH_REJECTED');
+        fs.rmSync(parent, { recursive: true, force: true });
+        process.exit(0);
+      });
+  `], { timeout: 20000, maxBuffer: 1024 * 1024 });
+  assert.match(stdout, /EMPTY_GRAPH_REJECTED/);
 });

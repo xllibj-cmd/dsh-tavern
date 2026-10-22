@@ -1,0 +1,78 @@
+{
+  "runtime": {
+    "node": "v24.2.0",
+    "platform": "openharmony",
+    "arch": "arm64"
+  },
+  "root": "/data/storage/el2/base/haps/entry/files/host-1792685009784",
+  "schema": 1,
+  "startedAt": "2026-10-22T16:03:29.891Z",
+  "status": "passed",
+  "stage": "ready",
+  "compat": {
+    "active": true,
+    "webAssembly": "undefined",
+    "httpLazy": "installed",
+    "fetch": "installed",
+    "sealed": [
+      "maxHeaderSize",
+      "globalAgent",
+      "WebSocket",
+      "CloseEvent",
+      "MessageEvent"
+    ]
+  },
+  "networkSelfCheck": {
+    "status": "ok",
+    "durationMs": 110,
+    "cases": [
+      {
+        "name": "fetch-available",
+        "ok": true
+      },
+      {
+        "name": "get",
+        "ok": true
+      },
+      {
+        "name": "post-json",
+        "ok": true
+      },
+      {
+        "name": "sse-stream",
+        "ok": true
+      },
+      {
+        "name": "abort",
+        "ok": true
+      },
+      {
+        "name": "formdata",
+        "ok": true
+      },
+      {
+        "name": "http-lazy-sealed",
+        "ok": true
+      }
+    ]
+  },
+  "runtimeRoot": "/data/storage/el2/base/haps/entry/files/dsh-runtime",
+  "homeRoot": "/data/storage/el2/base/haps/entry/files/dsh-home-harmony-v2",
+  "moduleResolution": "scoped-runtime-hook",
+  "clientGraph": {
+    "entries": 50,
+    "batches": 2
+  },
+  "authentication": {
+    "remoteReady": true,
+    "sessionListRpc": true,
+    "bootstrapAssets": 1,
+    "exchangeStatus": 303,
+    "pageStatus": 200,
+    "pageBytes": 26202,
+    "tokenLength": 43
+  },
+  "entryUrl": "http://127.0.0.1:37153/?token=<redacted>",
+  "entryOrigin": "http://127.0.0.1:37153",
+  "readyAt": "2026-10-22T16:05:41.036Z"
+}
