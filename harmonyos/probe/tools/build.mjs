@@ -1,0 +1,40 @@
+import { access, copyFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const project = fileURLToPath(new URL('../', import.meta.url));
+// DevEco writes signing passwords/profile paths here. Keep it local and never overwrite it.
+try {
+  await copyFile(path.join(project, 'build-profile.template.json5'),
+    path.join(project, 'build-profile.json5'), constants.COPYFILE_EXCL);
+} catch (error) { if (error.code !== 'EEXIST') throw error; }
+const candidates = [process.env.DEVECO_STUDIO_HOME,
+  path.join(os.homedir(), 'Applications/HarmonyOS/DevEco-Studio.app'),
+  '/Applications/DevEco-Studio.app', path.join(os.homedir(), 'Applications/DevEco-Studio.app')].filter(Boolean);
+let studio;
+for (const candidate of candidates) {
+  try { await access(path.join(candidate, 'Contents/tools/hvigor/bin/hvigorw.js')); studio = candidate; break; }
+  catch { /* Try the next conventional installation location. */ }
+}
+if (!studio) throw new Error('DEVECO_STUDIO_MISSING: set DEVECO_STUDIO_HOME to the official .app path');
+const contents = path.join(studio, 'Contents');
+const node = path.join(contents, 'tools/node/bin/node');
+const env = { ...process.env,
+  JAVA_HOME: path.join(contents, 'jbr/Contents/Home'),
+  DEVECO_SDK_HOME: path.join(contents, 'sdk'),
+  PATH: path.join(contents, 'tools/node/bin') + path.delimiter + process.env.PATH };
+// Limit proxy bypass to these child processes; never rewrite user/global settings.
+for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) delete env[name];
+function run(args) {
+  const result = spawnSync(node, args, { cwd: project, env, stdio: 'inherit' });
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status || 1);
+}
+run(['tools/prepare-runtime.mjs']);
+run([path.join(contents, 'tools/ohpm/bin/pm-cli.js'), 'install']);
+run([path.join(contents, 'tools/hvigor/bin/hvigorw.js'), '--mode', 'module', '-p', 'product=default',
+  '-p', 'module=entry@default', 'assembleHap', '--no-daemon']);
+console.log('HAP assembly finished. This does NOT prove signing, installation or device runtime compatibility.');
