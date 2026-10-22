@@ -32,7 +32,7 @@ test('boot server uses the public app-boot API and a deterministic phone profile
   assert.match(source, /healProfilesModuleFallback\(/);
   assert.match(source, /'--host', '127\.0\.0\.1', '--port', '0', '--no-open'/);
   assert.match(source, /PLATFORM_PATCHES/);
-  for (const id of ['subprocess', 'bash-sandbox', 'pwsh-sandbox', 'permission', 'open-in-app', 'directory-picker']) {
+  for (const id of ['subprocess', 'sandbox', 'bash-sandbox', 'pwsh-sandbox', 'permission', 'open-in-app', 'directory-picker']) {
     assert.match(source, new RegExp("id: '" + id + "'"));
   }
   assert.match(source, /printUrl: false/);

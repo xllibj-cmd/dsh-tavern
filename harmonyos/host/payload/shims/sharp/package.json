@@ -1,0 +1,16 @@
+{
+  "name": "sharp",
+  "version": "0.35.4-ohos-header-only.1",
+  "description": "Header-only sharp replacement for the DSH HarmonyOS host; pixel operations fail explicitly",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "Apache-2.0 AND MIT",
+  "dshTavern": {
+    "shim": "sharp-header-only",
+    "upstreamVersion": "0.35.4"
+  }
+}

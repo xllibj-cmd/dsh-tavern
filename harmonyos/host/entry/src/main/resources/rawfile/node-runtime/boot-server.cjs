@@ -128,6 +128,7 @@ function installNoHardLinkFallback() {
 // The phone host reports these as unavailable instead of providing a fake service.
 const PLATFORM_PATCHES = [
   { id: 'subprocess', disabled: true },
+  { id: 'sandbox', disabled: true },
   { id: 'bash-sandbox', disabled: true },
   { id: 'pwsh-sandbox', disabled: true },
   { id: 'permission', disabled: true },
