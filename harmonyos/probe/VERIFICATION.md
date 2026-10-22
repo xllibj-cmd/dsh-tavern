@@ -16,15 +16,16 @@
 - 从本应用 `data/storage/el2/base/haps/entry/files/probe-1792667031175/` 读取实写日志：`uv_thread_create=0`、`uv_thread_join=0`、`uv_loop_init=0`，Node 已实际执行探针 JS。
 - 实写真机 `node-status.json`：`node=v24.2.0`、`platform=openharmony`、`arch=arm64`；文件写读 27 字节成功；真实 Worker `threadId=1`、`isMainThread=false`、输出 `worker:42`；HTTP 就绪于 `http://127.0.0.1:37783`。
 - WebSocket 服务端实写状态为 `echo-sent`：已完成真实握手和回包发送，但此记录不冒充浏览器已收包。
+- 用户随后明确确认：应用内 ArkWeb 自检网页显示“WebSocket：通过（真实 echo）”。浏览器收包及内容匹配的验收依据是用户现场确认，未将服务端 `echo-sent` 或主机测试代替该结论。
 - 40 项定向测试通过；覆盖主机 pthread/文件、错误注入清理、嵌入生命周期、真实 loopback HTTP/WebSocket 及 UI/工程契约。未运行 Tavern 全量测试。
 - 独立只读质量与规格复核通过；后续签名配置忽略与 RUNPATH 调整有额外回归测试和 SDK 重构建。
 
 当前 unsigned HAP：`entry/build/default/outputs/default/entry-default-unsigned.hap`。
 此构建 SHA256：`e70fcb305c43ecffcf777d8c1c7e6de37872dd2658faa0dcc714a2bd3e6236b5`（重新构建归档时间戳等变化时摘要可能改变）。
 
-## 待完成
+## 验收结论与范围外事项
 
-- ArkWeb 页面接收并匹配 WebSocket echo 的确认。已请求用户提供网页中的最终结果或截图；当前应用布局导出停在原生日志区域，不足以确认网页回包文字。
+- 此独立原生运行时探针已完成最小链路验收：签名安装、Node/Worker/文件、回环 HTTP 和 ArkWeb WebSocket 收发。结论限于此次设备、系统与固定运行库，不外推到全部鸿蒙机型或长期后台稳定性。
 - 完整 DSH 功能和存档迁移不在此最小探针范围。
 
 调试签名包只供已授权设备验证，不当作通用发行包；安装成功和主机测试通过均不代表手机沙箱允许运行。Node/V8 致命断言仍可能退出本独立探针应用，故必须保留真实失败记录。
