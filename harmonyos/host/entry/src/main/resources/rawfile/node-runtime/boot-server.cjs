@@ -11,9 +11,11 @@ const { pathToFileURL } = require('node:url');
 const { installIfNeeded } = require('./jitless/index.js');
 const { runSelfCheck } = require('./jitless/selfcheck.js');
 const { createBootTrace, registerHostReadiness } = require('./host-readiness.cjs');
+const { resolveRuntime, commitRuntimeSelection, markRuntimeInstallFailed } = require('./runtime-installer.cjs');
 
 const ADAPTED_DSH_VERSION = '0.1.5-rc.2';
 const PROFILE_NAME = 'harmony';
+const RUNTIME_SELECTION_PATTERN = /^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?))$/;
 const PROFILE_ROOT_CONFIG = [
   '# dsh profile root — an empty entry list. The tree is composed as patches:',
   "# each bundle in package.json's dsh.profile.bundles, then cordis.patch.yml, then any",
@@ -32,7 +34,7 @@ function writeStatus(statusPath, value) {
     // A distinct public diagnostic never contains auth URLs, cookies, prompts or keys.
     const metrics = { schema: 1, status: value.status, stage: value.stage,
       runtime: value.runtime, profile: value.profile, coldStartId: value.coldStartId, startedAt: value.startedAt, readyAt: value.readyAt,
-      timing: value.timing, clientGraph: value.clientGraph };
+      timing: value.timing, clientGraph: value.clientGraph, runtimeSource: value.runtimeSource, runtimeInstall: value.runtimeInstall };
     const metricsPath = path.join(path.dirname(file), 'boot-metrics.json');
     fs.writeFileSync(metricsPath + '.tmp', JSON.stringify(metrics, null, 2) + '\n');
     fs.renameSync(metricsPath + '.tmp', metricsPath);
@@ -316,6 +318,8 @@ async function startHost(options) {
   let profileHooks = null;
   let bootedContext = null;
   let stopReadiness = null;
+  let runtimeDecision = null;
+  let candidateCommitted = false;
   try {
     installNoSymlinkFallback();
     installNoHardLinkFallback();
@@ -329,25 +333,27 @@ async function startHost(options) {
     report.networkSelfCheck = summarizeSelfCheck(selfCheck);
     if (selfCheck.status !== 'ok') throw new Error('NETWORK_SELF_CHECK_FAILED');
 
+    stage('runtime-install');
+    writeStatus(statusPath, report);
+    runtimeDecision = await resolveRuntime({ root, launch, configuration });
+    const runtimeRoot = runtimeDecision.runtimeRoot;
+    report.runtimeRoot = runtimeRoot;
+    report.runtimeSource = runtimeDecision.source;
+    report.runtimeInstall = runtimeDecision.installState || null;
+    if (runtimeDecision.candidate) {
+      report.runtimeCandidate = {
+        runtimeDirectory: runtimeDecision.payload.runtimeDirectory,
+        payloadSha256: runtimeDecision.payload.archive.sha256
+      };
+    }
     stage('runtime-manifest');
     writeStatus(statusPath, report);
-    let selection = null;
-    const selectionPath = path.join(path.dirname(root), 'dsh-host-selection.json');
-    if (!configuration.runtimeRoot && fs.existsSync(selectionPath)) {
-      selection = JSON.parse(fs.readFileSync(selectionPath, 'utf8'));
-      if (selection.schema !== 1 || !/^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+))$/.test(selection.runtimeDirectory)
-          || !['web', 'tavern'].includes(selection.mode)) throw new Error('INVALID_RUNTIME_SELECTION');
-    }
-    const runtimeRoot = configuration.runtimeRoot && path.isAbsolute(String(configuration.runtimeRoot))
-      ? path.normalize(String(configuration.runtimeRoot))
-      : path.join(path.dirname(root), selection?.runtimeDirectory || 'dsh-runtime');
-    report.runtimeRoot = runtimeRoot;
     const manifest = JSON.parse(fs.readFileSync(path.join(runtimeRoot, 'runtime-manifest.json'), 'utf8'));
     if (manifest.dshVersion !== ADAPTED_DSH_VERSION) {
       throw new Error('MANIFEST_VERSION_MISMATCH:' + manifest.dshVersion);
     }
 
-    const tavern = (configuration.mode || selection?.mode || (manifest.kind === 'harmony-tavern-candidate' ? 'tavern' : 'web')) === 'tavern';
+    const tavern = (configuration.mode || runtimeDecision.mode || (manifest.kind === 'harmony-tavern-candidate' ? 'tavern' : 'web')) === 'tavern';
     if (tavern && (manifest.kind !== 'harmony-tavern-candidate' || manifest.profile?.name !== 'harmony-tavern'
         || manifest.profile?.dataProfile !== 'tavern-mobile' || manifest.profile?.mobileCapabilities !== 'harmonyos-basic')) {
       throw new Error('INVALID_TAVERN_RUNTIME_MANIFEST');
@@ -439,6 +445,10 @@ async function startHost(options) {
     stopReadiness = registerHostReadiness(context, trace, timing => {
       report.timing = timing;
       writeStatus(statusPath, report);
+      if (!candidateCommitted && runtimeDecision?.candidate && timing.frontendReady === true) {
+        commitRuntimeSelection(root, runtimeDecision.payload);
+        candidateCommitted = true;
+      }
     }, tavern ? { mode: 'harmonyos-basic', javascript: false, ejs: false, mvu: false, userPlugins: false } : null);
     const port = context.webServer && context.webServer.port;
     if (!Number.isInteger(port) || port <= 0) throw new Error('WEB_SERVER_PORT_INVALID:' + String(port));
@@ -472,6 +482,7 @@ async function startHost(options) {
       close: requestExit
     });
   } catch (error) {
+    if (runtimeDecision?.candidate && !candidateCommitted) markRuntimeInstallFailed(root, error);
     try {
       if (stopReadiness) await stopReadiness();
       if (bootedContext) await bootedContext.fiber.dispose();

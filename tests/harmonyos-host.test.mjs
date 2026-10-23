@@ -39,6 +39,11 @@ test('boot server uses the public app-boot API and a deterministic phone profile
   assert.doesNotMatch(source, /runProfile\(|profile-boot-|installModuleTrace|installUndiciStub|WASM_STUB/);
   assert.doesNotMatch(source, /process\.env\.HOME\s*=/);
   assert.doesNotMatch(source, /require\('node:child_process'\)|spawn\(/);
+  assert.match(source, /runtime-installer\.cjs/);
+  assert.match(source, /resolveRuntime\(/);
+  assert.match(source, /commitRuntimeSelection\(/);
+  assert.match(source, /markRuntimeInstallFailed\(/);
+  assert.match(source, /\[a-f0-9\]\{8,16\}/);
 });
 
 test('boot server installs audited filesystem compatibility fallbacks', async () => {
@@ -71,6 +76,22 @@ test('ArkTS page extracts the compat layer, redacts tokens, and fences ArkWeb', 
   assert.match(page, /fileAccess\(false\)/);
   assert.match(page, /enableAutoFill\(false\)/);
   assert.match(page, /url\.startsWith\(this\.entryOrigin \+ '\/'\)/);
+  assert.match(page, /runtime-payload\/runtime-payload\.json/);
+  assert.match(page, /runtime-payload\/runtime-payload\.tar\.gz/);
+  assert.match(page, /prepareRuntimePayload/);
+  assert.match(page, /fs\.renameSync\(temporary, destination\)/);
+  assert.match(page, /runtimePayloadManifest:/);
+});
+
+test('runtime installer is self-contained and rejects dynamic execution', async () => {
+  const source = await read('entry/src/main/resources/rawfile/node-runtime/runtime-installer.cjs');
+  assert.match(source, /createGunzip\(/);
+  assert.match(source, /INVALID_TAR_PATH/);
+  assert.match(source, /DUPLICATE_TAR_ENTRY/);
+  assert.match(source, /TRUNCATED_TAR_ARCHIVE/);
+  assert.match(source, /RUNTIME_INSTALL_SPACE_INSUFFICIENT/);
+  assert.doesNotMatch(source, /require\('node:child_process'\)|spawn\(|execFile\(/);
+  assert.doesNotMatch(source, /token|cookie|authorization/i);
 });
 
 test('embedded Node remains jitless and reports the final node status', async () => {

@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import probe from 'libdsh_probe.so';
 
@@ -28,6 +29,14 @@ interface HostTiming {
   bootId?: string;
   frontendReady?: boolean;
   frontendReadyMs?: number;
+}
+
+interface RuntimePayloadArchive {
+  sha256?: string;
+}
+
+interface RuntimePayloadManifest {
+  archive?: RuntimePayloadArchive;
 }
 
 @Entry
@@ -149,7 +158,8 @@ struct Index {
     if (!fs.accessSync(destinationDirectory)) {
       fs.mkdirSync(destinationDirectory, true);
     }
-    const file = fs.openSync(destination, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
+    const temporary = destination + '.tmp';
+    const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
       let written = 0;
       while (written < bytes.byteLength) {
@@ -162,6 +172,33 @@ struct Index {
     } finally {
       fs.closeSync(file);
     }
+    fs.renameSync(temporary, destination);
+  }
+
+  private async prepareRuntimePayload(context: common.UIAbilityContext): Promise<void> {
+    const payloadDirectory = context.filesDir + '/runtime-payload';
+    const manifestPath = payloadDirectory + '/runtime-payload.json';
+    const archivePath = payloadDirectory + '/runtime-payload.tar.gz';
+    const rawManifest = await context.resourceManager.getRawFileContent('runtime-payload/runtime-payload.json');
+    const manifestText = util.TextDecoder.create('utf-8').decodeToString(rawManifest);
+    const incoming = JSON.parse(manifestText) as RuntimePayloadManifest;
+    const incomingSha256 = incoming.archive?.sha256 || '';
+    if (incomingSha256 === '') {
+      throw new Error('runtime payload manifest is invalid');
+    }
+    if (fs.accessSync(manifestPath) && fs.accessSync(archivePath)) {
+      try {
+        const existing = JSON.parse(fs.readTextSync(manifestPath)) as RuntimePayloadManifest;
+        if (existing.archive?.sha256 === incomingSha256) {
+          return;
+        }
+      } catch (error) {
+        // A damaged payload cache is replaced below.
+      }
+    }
+    fs.mkdirSync(payloadDirectory, true);
+    await this.extractRawFile(context, 'runtime-payload/runtime-payload.json', manifestPath);
+    await this.extractRawFile(context, 'runtime-payload/runtime-payload.tar.gz', archivePath);
   }
 
   private async startHost(): Promise<void> {
@@ -178,6 +215,7 @@ struct Index {
       AppStorage.setOrCreate<string>('harmonyHostRoot', root);
       const files: Array<[string, string]> = [
         ['node-runtime/boot-server.cjs', root + '/boot-server.cjs'],
+        ['node-runtime/runtime-installer.cjs', root + '/runtime-installer.cjs'],
         ['node-runtime/host-readiness.cjs', root + '/host-readiness.cjs'],
         ['node-runtime/host-readiness/package.json', root + '/host-readiness/package.json'],
         ['node-runtime/host-readiness/index.mjs', root + '/host-readiness/index.mjs'],
@@ -190,8 +228,15 @@ struct Index {
       for (const entry of files) {
         await this.extractRawFile(context, entry[0], entry[1]);
       }
+      await this.prepareRuntimePayload(context);
       const launchFile = fs.openSync(root + '/launch.json', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      try { fs.writeSync(launchFile.fd, JSON.stringify({ coldStartId: AppStorage.get<string>('harmonyColdStartId') || '' })); }
+      try {
+        fs.writeSync(launchFile.fd, JSON.stringify({
+          coldStartId: AppStorage.get<string>('harmonyColdStartId') || '',
+          runtimePayload: context.filesDir + '/runtime-payload/runtime-payload.tar.gz',
+          runtimePayloadManifest: context.filesDir + '/runtime-payload/runtime-payload.json'
+        }));
+      }
       finally { fs.closeSync(launchFile); }
       probe.startNode(root, root + '/boot-server.cjs');
       this.refreshNodeStatus();
