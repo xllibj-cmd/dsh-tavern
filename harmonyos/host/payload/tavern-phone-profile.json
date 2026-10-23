@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "name": "harmony-tavern",
+  "dataProfile": "tavern-mobile",
+  "mobileCapabilities": "harmonyos-basic",
+  "aggregatePackage": "dsh-profile-tavern",
+  "bundles": [
+    "@deepseek-ai/dsh-base",
+    "@deepseek-ai/dsh-web-app",
+    "dsh-web-mobile",
+    "dsh-profile-tavern"
+  ],
+  "environment": {
+    "DSH_TAVERN_RUNTIME_HOST": "harmonyos",
+    "DSH_TAVERN_DATA_PROFILE": "tavern-mobile",
+    "DSH_TAVERN_SERVER_SCRIPTS": "0"
+  },
+  "profileDirectory": "profile",
+  "installAnchor": "node_modules/@deepseek-ai/dsh/package.json",
+  "finalPatch": "phone-restrictions.patch.yml",
+  "userPatchPolicy": "managed-only-no-code-or-plugin-inserts",
+  "patchOrder": ["bundles", "profile", "home", "host", "phone-restrictions"],
+  "requirements": [
+    "Set environment before importing Tavern; set DSH_HOME to the app-private v2 home.",
+    "Materialize profile into DSH_HOME/profiles/harmony-tavern without copying node_modules.",
+    "Append finalPatch after ALL profile, home and host patches, not as an earlier bundle.",
+    "Do not load arbitrary user/home code, plugin inserts or preset roots; final disabled IDs do not sandbox unknown Loader entries.",
+    "Use the P2 scoped canonical module resolver, never symlink or duplicate Cordis/DSH packages.",
+    "Backend and browser capability enforcement is required; patches are not a code sandbox.",
+    "No Worker-based isolation, package manager, CLI spawn, phone access or model credentials are required for staging."
+  ]
+}
