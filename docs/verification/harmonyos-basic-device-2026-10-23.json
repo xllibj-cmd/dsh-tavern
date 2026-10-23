@@ -1,0 +1,368 @@
+{
+  "schema": 1,
+  "measuredAt": "2026-10-23T13:22:20.911Z",
+  "device": {
+    "system": "OpenHarmony 7.0.0.111",
+    "bundle": "io.github.flizzywine.dshtavern.host",
+    "runtime": "dsh-tavern-runtime-v12",
+    "profile": "harmony-tavern",
+    "dataProfile": "tavern-mobile"
+  },
+  "artifacts": {
+    "hapSha256": "45a1a3b6a25e89131a96a0a99293e3dd1de240123a8f121b72f1a3e35919101b",
+    "runtimeArchiveSha256": "d293db0b1d73edb332e1b3f3f5befdf10b5e2e1ffc2195b1c28b5b181dc3b196",
+    "runtimeTreeSha256": "cddfdb9c8c7e8339e9df062a33c20b7483c89fc2fde26689e3231e6f4604de19"
+  },
+  "coldStarts": {
+    "schema": 1,
+    "measuredAt": "2026-10-23T13:22:20.911Z",
+    "budgetMs": 60000,
+    "requiredRuns": 5,
+    "clock": "developer-host monotonic, before aa start through matching coldStartId ready receipt; stopped/live PID verified",
+    "accepted": true,
+    "samples": [
+      {
+        "status": "passed",
+        "coldStartId": "7ed41fd7-f89b-4075-ba34-96ecee5f12c5",
+        "elapsedMs": 13476.269,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "34742"
+        ],
+        "metricsColdStartId": "7ed41fd7-f89b-4075-ba34-96ecee5f12c5",
+        "stage": "ready",
+        "bootId": "b9ba8a0d-bdac-41aa-9fe8-6762ceab1c08",
+        "nodeToFrontendMs": 11736,
+        "stages": {
+          "compat": {
+            "startedMs": 1,
+            "durationMs": 139
+          },
+          "runtime-manifest": {
+            "startedMs": 140,
+            "durationMs": 3
+          },
+          "dsh-tree": {
+            "startedMs": 143,
+            "durationMs": 1
+          },
+          "home": {
+            "startedMs": 144,
+            "durationMs": 0
+          },
+          "profile": {
+            "startedMs": 144,
+            "durationMs": 49
+          },
+          "profile-resolution": {
+            "startedMs": 193,
+            "durationMs": 1
+          },
+          "plugins": {
+            "startedMs": 194,
+            "durationMs": 9364
+          },
+          "client-graph": {
+            "startedMs": 9558,
+            "durationMs": 2
+          },
+          "authentication": {
+            "startedMs": 9560,
+            "durationMs": 55
+          },
+          "ready": {
+            "startedMs": 9615
+          }
+        },
+        "runtime": {
+          "node": "v24.2.0",
+          "platform": "openharmony",
+          "arch": "arm64"
+        }
+      },
+      {
+        "status": "passed",
+        "coldStartId": "82880ead-6ef9-45c2-993a-5f9706d12788",
+        "elapsedMs": 12264.833875,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "37491"
+        ],
+        "metricsColdStartId": "82880ead-6ef9-45c2-993a-5f9706d12788",
+        "stage": "ready",
+        "bootId": "5763ac57-ed51-45c5-b57c-bba6c34f9481",
+        "nodeToFrontendMs": 10940,
+        "stages": {
+          "compat": {
+            "startedMs": 1,
+            "durationMs": 138
+          },
+          "runtime-manifest": {
+            "startedMs": 139,
+            "durationMs": 2
+          },
+          "dsh-tree": {
+            "startedMs": 141,
+            "durationMs": 1
+          },
+          "home": {
+            "startedMs": 142,
+            "durationMs": 0
+          },
+          "profile": {
+            "startedMs": 142,
+            "durationMs": 47
+          },
+          "profile-resolution": {
+            "startedMs": 189,
+            "durationMs": 1
+          },
+          "plugins": {
+            "startedMs": 190,
+            "durationMs": 9004
+          },
+          "client-graph": {
+            "startedMs": 9194,
+            "durationMs": 1
+          },
+          "authentication": {
+            "startedMs": 9195,
+            "durationMs": 47
+          },
+          "ready": {
+            "startedMs": 9242
+          }
+        },
+        "runtime": {
+          "node": "v24.2.0",
+          "platform": "openharmony",
+          "arch": "arm64"
+        }
+      },
+      {
+        "status": "passed",
+        "coldStartId": "be406b21-69a2-4149-a227-81ea32a176ea",
+        "elapsedMs": 10741.471791,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "37941"
+        ],
+        "metricsColdStartId": "be406b21-69a2-4149-a227-81ea32a176ea",
+        "stage": "ready",
+        "bootId": "f10b2a0a-98ab-4f8c-8185-7d6c6c36ecc5",
+        "nodeToFrontendMs": 9448,
+        "stages": {
+          "compat": {
+            "startedMs": 1,
+            "durationMs": 124
+          },
+          "runtime-manifest": {
+            "startedMs": 125,
+            "durationMs": 2
+          },
+          "dsh-tree": {
+            "startedMs": 127,
+            "durationMs": 1
+          },
+          "home": {
+            "startedMs": 128,
+            "durationMs": 0
+          },
+          "profile": {
+            "startedMs": 128,
+            "durationMs": 51
+          },
+          "profile-resolution": {
+            "startedMs": 179,
+            "durationMs": 1
+          },
+          "plugins": {
+            "startedMs": 180,
+            "durationMs": 7547
+          },
+          "client-graph": {
+            "startedMs": 7727,
+            "durationMs": 2
+          },
+          "authentication": {
+            "startedMs": 7729,
+            "durationMs": 48
+          },
+          "ready": {
+            "startedMs": 7777
+          }
+        },
+        "runtime": {
+          "node": "v24.2.0",
+          "platform": "openharmony",
+          "arch": "arm64"
+        }
+      },
+      {
+        "status": "passed",
+        "coldStartId": "9727555c-d7f8-4998-b3ff-c2cfe8d95b8c",
+        "elapsedMs": 12286.202250000002,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "38371"
+        ],
+        "metricsColdStartId": "9727555c-d7f8-4998-b3ff-c2cfe8d95b8c",
+        "stage": "ready",
+        "bootId": "2bdae021-d0e9-478e-ace1-f159551e6afb",
+        "nodeToFrontendMs": 10919,
+        "stages": {
+          "compat": {
+            "startedMs": 1,
+            "durationMs": 123
+          },
+          "runtime-manifest": {
+            "startedMs": 124,
+            "durationMs": 2
+          },
+          "dsh-tree": {
+            "startedMs": 126,
+            "durationMs": 0
+          },
+          "home": {
+            "startedMs": 126,
+            "durationMs": 1
+          },
+          "profile": {
+            "startedMs": 127,
+            "durationMs": 52
+          },
+          "profile-resolution": {
+            "startedMs": 179,
+            "durationMs": 0
+          },
+          "plugins": {
+            "startedMs": 179,
+            "durationMs": 8990
+          },
+          "client-graph": {
+            "startedMs": 9169,
+            "durationMs": 2
+          },
+          "authentication": {
+            "startedMs": 9171,
+            "durationMs": 52
+          },
+          "ready": {
+            "startedMs": 9223
+          }
+        },
+        "runtime": {
+          "node": "v24.2.0",
+          "platform": "openharmony",
+          "arch": "arm64"
+        }
+      },
+      {
+        "status": "passed",
+        "coldStartId": "a5df2ae9-98ac-46ea-9326-c33901ca4e91",
+        "elapsedMs": 12296.133582999995,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "38953"
+        ],
+        "metricsColdStartId": "a5df2ae9-98ac-46ea-9326-c33901ca4e91",
+        "stage": "ready",
+        "bootId": "8f0f3ac0-5cbf-4f28-a0cc-40f6f7a4103e",
+        "nodeToFrontendMs": 11433,
+        "stages": {
+          "compat": {
+            "startedMs": 1,
+            "durationMs": 128
+          },
+          "runtime-manifest": {
+            "startedMs": 129,
+            "durationMs": 3
+          },
+          "dsh-tree": {
+            "startedMs": 132,
+            "durationMs": 1
+          },
+          "home": {
+            "startedMs": 133,
+            "durationMs": 1
+          },
+          "profile": {
+            "startedMs": 134,
+            "durationMs": 52
+          },
+          "profile-resolution": {
+            "startedMs": 186,
+            "durationMs": 1
+          },
+          "plugins": {
+            "startedMs": 187,
+            "durationMs": 9200
+          },
+          "client-graph": {
+            "startedMs": 9387,
+            "durationMs": 1
+          },
+          "authentication": {
+            "startedMs": 9388,
+            "durationMs": 49
+          },
+          "ready": {
+            "startedMs": 9437
+          }
+        },
+        "runtime": {
+          "node": "v24.2.0",
+          "platform": "openharmony",
+          "arch": "arm64"
+        }
+      }
+    ]
+  },
+  "sameProcessReopen": {
+    "passed": true,
+    "pid": "38953",
+    "hostDirectory": "host-1792761728932",
+    "bootId": "8f0f3ac0-5cbf-4f28-a0cc-40f6f7a4103e"
+  },
+  "backgroundReturn": {
+    "passed": true,
+    "samePid": true,
+    "sameBootId": true,
+    "frontendReady": true
+  },
+  "localVerification": {
+    "relatedProjectTests": "50 pass / 0 fail / 0 skip",
+    "backgroundAgentTests": "13 pass / 0 fail / 0 skip",
+    "nativeGameplay": "HARMONY_BASIC_NATIVE_GAMEPLAY_PASSED",
+    "model": "synthetic chunked adapter; no credentials read"
+  },
+  "preserved": [
+    "dsh-home",
+    "dsh-home-harmony-v1",
+    "dsh-home-harmony-v2",
+    "dsh-runtime",
+    "dsh-runtime-perf-v1",
+    "dsh-runtime-perf-v2"
+  ],
+  "remaining": [
+    "User must configure a real model key on the phone and send one real prompt.",
+    "System file picker needs one manual user-selected JSON/PNG import on the phone.",
+    "No image generation, arbitrary JS/EJS/MVU, third-party plugins, generic attachments, lock-screen generation, offline installer, ImageKit bridge, or process isolation is claimed."
+  ],
+  "rollback": "Replace files/dsh-host-selection.json with {\"schema\":1,\"runtimeDirectory\":\"dsh-runtime\",\"mode\":\"web\"}; all P2 runtimes and homes remain on device."
+}
