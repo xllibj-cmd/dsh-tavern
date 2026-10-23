@@ -1,9 +1,11 @@
-import { UIAbility } from '@kit.AbilityKit';
+import { UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 
 export default class EntryAbility extends UIAbility {
-  onCreate(): void {
+  onCreate(want: Want): void {
+    const launchId = want.parameters?.['harmonyColdStartId'];
+    AppStorage.setOrCreate<string>('harmonyColdStartId', typeof launchId === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(launchId) ? launchId : '');
     AppStorage.setOrCreate<boolean>('probeForeground', true);
   }
 

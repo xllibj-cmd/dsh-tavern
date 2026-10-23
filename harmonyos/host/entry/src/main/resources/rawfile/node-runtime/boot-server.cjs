@@ -10,6 +10,7 @@ const { createRequire, registerHooks } = require('node:module');
 const { pathToFileURL } = require('node:url');
 const { installIfNeeded } = require('./jitless/index.js');
 const { runSelfCheck } = require('./jitless/selfcheck.js');
+const { createBootTrace, registerHostReadiness } = require('./host-readiness.cjs');
 
 const ADAPTED_DSH_VERSION = '0.1.5-rc.2';
 const PROFILE_NAME = 'harmony';
@@ -27,6 +28,15 @@ function writeStatus(statusPath, value) {
   const temporary = file + '.tmp-' + process.pid;
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n');
   fs.renameSync(temporary, file);
+  if (statusPath) {
+    // A distinct public diagnostic never contains auth URLs, cookies, prompts or keys.
+    const metrics = { schema: 1, status: value.status, stage: value.stage,
+      runtime: value.runtime, profile: value.profile, coldStartId: value.coldStartId, startedAt: value.startedAt, readyAt: value.readyAt,
+      timing: value.timing, clientGraph: value.clientGraph };
+    const metricsPath = path.join(path.dirname(file), 'boot-metrics.json');
+    fs.writeFileSync(metricsPath + '.tmp', JSON.stringify(metrics, null, 2) + '\n');
+    fs.renameSync(metricsPath + '.tmp', metricsPath);
+  }
 }
 
 const LINK_DENIED_CODES = new Set(['EACCES', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS']);
@@ -276,6 +286,7 @@ async function startHost(options) {
   const root = String(configuration.root || '');
   const statusPath = String(configuration.statusPath || '');
   if (!root || !path.isAbsolute(root)) throw new Error('INVALID_HOST_ROOT');
+  const trace = createBootTrace();
   const runtime = { node: process.version, platform: process.platform, arch: process.arch };
   const report = {
     runtime,
@@ -285,7 +296,17 @@ async function startHost(options) {
     status: 'running',
     stage: 'compat'
   };
+  const launchPath = path.join(root, 'launch.json');
+  const launch = fs.existsSync(launchPath) ? JSON.parse(fs.readFileSync(launchPath, 'utf8')) : {};
+  report.coldStartId = typeof launch.coldStartId === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(launch.coldStartId) ? launch.coldStartId : '';
+  report.timing = trace.stage('compat');
+  const stage = name => {
+    report.stage = name;
+    report.timing = trace.stage(name);
+    writeStatus(statusPath, report);
+  };
   const settleFailure = (error) => {
+    report.timing = trace.snapshot();
     report.status = 'failed';
     report.error = String((error && error.message) || error);
     writeStatus(statusPath, report);
@@ -294,6 +315,7 @@ async function startHost(options) {
 
   let profileHooks = null;
   let bootedContext = null;
+  let stopReadiness = null;
   try {
     installNoSymlinkFallback();
     installNoHardLinkFallback();
@@ -307,73 +329,99 @@ async function startHost(options) {
     report.networkSelfCheck = summarizeSelfCheck(selfCheck);
     if (selfCheck.status !== 'ok') throw new Error('NETWORK_SELF_CHECK_FAILED');
 
-    report.stage = 'runtime-manifest';
+    stage('runtime-manifest');
     writeStatus(statusPath, report);
+    let selection = null;
+    const selectionPath = path.join(path.dirname(root), 'dsh-host-selection.json');
+    if (!configuration.runtimeRoot && fs.existsSync(selectionPath)) {
+      selection = JSON.parse(fs.readFileSync(selectionPath, 'utf8'));
+      if (selection.schema !== 1 || !/^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+))$/.test(selection.runtimeDirectory)
+          || !['web', 'tavern'].includes(selection.mode)) throw new Error('INVALID_RUNTIME_SELECTION');
+    }
     const runtimeRoot = configuration.runtimeRoot && path.isAbsolute(String(configuration.runtimeRoot))
       ? path.normalize(String(configuration.runtimeRoot))
-      : path.join(path.dirname(root), 'dsh-runtime');
+      : path.join(path.dirname(root), selection?.runtimeDirectory || 'dsh-runtime');
     report.runtimeRoot = runtimeRoot;
     const manifest = JSON.parse(fs.readFileSync(path.join(runtimeRoot, 'runtime-manifest.json'), 'utf8'));
     if (manifest.dshVersion !== ADAPTED_DSH_VERSION) {
       throw new Error('MANIFEST_VERSION_MISMATCH:' + manifest.dshVersion);
     }
 
-    report.stage = 'dsh-tree';
+    const tavern = (configuration.mode || selection?.mode || (manifest.kind === 'harmony-tavern-candidate' ? 'tavern' : 'web')) === 'tavern';
+    if (tavern && (manifest.kind !== 'harmony-tavern-candidate' || manifest.profile?.name !== 'harmony-tavern'
+        || manifest.profile?.dataProfile !== 'tavern-mobile' || manifest.profile?.mobileCapabilities !== 'harmonyos-basic')) {
+      throw new Error('INVALID_TAVERN_RUNTIME_MANIFEST');
+    }
+    report.profile = tavern ? 'harmony-tavern' : PROFILE_NAME;
+    if (tavern) trace.requireBusinessReadiness();
+    stage('dsh-tree');
     const dshManifest = path.join(runtimeRoot, 'node_modules/@deepseek-ai/dsh/package.json');
     const dshPackage = JSON.parse(fs.readFileSync(dshManifest, 'utf8'));
     if (dshPackage.version !== ADAPTED_DSH_VERSION) {
       throw new Error('DSH_TREE_VERSION_MISMATCH:' + dshPackage.version);
     }
 
-    report.stage = 'home';
+    stage('home');
     const homeRoot = path.join(path.dirname(root), 'dsh-home-harmony-v2');
     report.homeRoot = homeRoot;
     fs.mkdirSync(homeRoot, { recursive: true });
     process.env.DSH_HOME = homeRoot;
+    if (tavern) {
+      process.env.DSH_TAVERN_RUNTIME_HOST = 'harmonyos';
+      process.env.DSH_TAVERN_DATA_PROFILE = 'tavern-mobile';
+      process.env.DSH_TAVERN_SERVER_SCRIPTS = '0';
+    }
     process.env.DSH_TELEMETRY_DISABLED = process.env.DSH_TELEMETRY_DISABLED || '1';
 
-    report.stage = 'profile';
+    stage('profile');
     writeStatus(statusPath, report);
     const requireRuntime = createRequire(dshManifest);
     const appBoot = await importRuntimeModule(requireRuntime, '@deepseek-ai/dsh-app-boot');
     const cmdline = await importRuntimeModule(requireRuntime, '@deepseek-ai/dsh-cmdline');
     const launchEnvironment = await importRuntimeModule(requireRuntime, '@deepseek-ai/dsh-launch-environment');
-    const bundles = appBoot.PROFILE_TEMPLATES.web.bundles;
-    const profileDir = path.join(homeRoot, 'profiles', PROFILE_NAME);
+    const bundles = tavern ? ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-web-mobile', 'dsh-profile-tavern']
+      : appBoot.PROFILE_TEMPLATES.web.bundles;
+    const profileDir = path.join(homeRoot, 'profiles', tavern ? 'harmony-tavern' : PROFILE_NAME);
     appBoot.initProfile(profileDir, bundles, 'startup');
     profileHooks = process.platform === 'openharmony' || configuration.moduleResolution === 'runtime-hook'
       ? installProfileModuleResolution(path.join(homeRoot, 'profiles'), dshManifest) : null;
     const profile = appBoot.loadProfileDirectory('dsh', profileDir, dshManifest);
-    report.stage = 'profile-resolution';
+    stage('profile-resolution');
     report.moduleResolution = profileHooks ? 'scoped-runtime-hook' : 'upstream-fallback';
     writeStatus(statusPath, report);
     if (!profileHooks) await appBoot.healProfilesModuleFallback({ installAnchor: dshManifest, profile });
     const rootConfig = path.join(profileDir, 'cordis.yml');
     fs.writeFileSync(rootConfig, PROFILE_ROOT_CONFIG);
 
-    report.stage = 'plugins';
+    stage('plugins');
     writeStatus(statusPath, report);
     const homePatches = appBoot.loadOptionalPatches('dsh', path.join(homeRoot, 'cordis.patch.yml')) || [];
     const patches = [
       ...profile.layers.flatMap(layer => layer.patches),
       ...profile.patches,
       ...homePatches,
-      ...PLATFORM_PATCHES.map(patch => structuredClone(patch))
+      ...PLATFORM_PATCHES.map(patch => structuredClone(patch)),
+      { insert: [{ id: 'harmony-readiness', name: path.join(__dirname, 'host-readiness/index.mjs') }] },
+      ...(tavern ? appBoot.loadOverlayPatches('dsh', path.join(runtimeRoot, 'phone-restrictions.patch.yml')) : [])
     ];
     const requestExit = async exitCode => {
-      report.stage = 'stopping';
+      stage('stopping');
       report.exitCode = exitCode;
       writeStatus(statusPath, report);
       try {
+        if (stopReadiness) { await stopReadiness(); stopReadiness = null; }
         if (bootedContext !== null) await bootedContext.fiber.dispose();
       } finally {
         if (profileHooks) { profileHooks.deregister(); profileHooks = null; }
-        report.stage = 'stopped';
+        stage('stopped');
         report.status = 'stopped';
         writeStatus(statusPath, report);
       }
     };
-    const environment = appBoot.loadLayeredEnv('dsh');
+    // Embedded phone launch never reads a desktop/project/home .env file.
+    const environment = launchEnvironment.createLaunchEnvironmentSnapshot([{
+      source: 'process', values: { DSH_HOME: homeRoot, DSH_TELEMETRY_DISABLED: '1' }
+    }]);
     const context = await appBoot.boot(
       'dsh',
       rootConfig,
@@ -388,26 +436,33 @@ async function startHost(options) {
       }
     );
     bootedContext = context;
+    stopReadiness = registerHostReadiness(context, trace, timing => {
+      report.timing = timing;
+      writeStatus(statusPath, report);
+    }, tavern ? { mode: 'harmonyos-basic', javascript: false, ejs: false, mvu: false, userPlugins: false } : null);
     const port = context.webServer && context.webServer.port;
     if (!Number.isInteger(port) || port <= 0) throw new Error('WEB_SERVER_PORT_INVALID:' + String(port));
     const entryUrl = context.connection.authenticatedUrl('http://127.0.0.1:' + port);
 
-    report.stage = 'client-graph';
+    stage('client-graph');
     const graph = context.clientModules && context.clientModules.graph();
     report.clientGraph = {
       entries: graph && graph.entries ? graph.entries.length : 0,
       batches: graph && graph.batches ? graph.batches.length : 0
     };
-    if (!report.clientGraph.entries || !report.clientGraph.batches) throw new Error('CLIENT_GRAPH_EMPTY');
+    if (!report.clientGraph.entries || !report.clientGraph.batches
+        || !graph.entries.some(entry => entry.id === '@deepseek-ai/dsh-client-connection')) {
+      throw new Error('CLIENT_GRAPH_EMPTY');
+    }
     const bootstrapUrls = graph.batches.filter(batch => batch.phase === 'bootstrap').map(batch => batch.url);
     if (!bootstrapUrls.length) throw new Error('CLIENT_BOOTSTRAP_MISSING');
-    report.stage = 'authentication';
+    stage('authentication');
     writeStatus(statusPath, report);
     report.authentication = await verifyAuthenticatedEntry(entryUrl, bootstrapUrls, requireRuntime('ws'));
     report.entryUrl = entryUrl;
     report.entryOrigin = 'http://127.0.0.1:' + port;
     report.status = 'passed';
-    report.stage = 'ready';
+    stage('ready');
     report.readyAt = new Date().toISOString();
     writeStatus(statusPath, report);
     return Object.freeze({
@@ -418,6 +473,7 @@ async function startHost(options) {
     });
   } catch (error) {
     try {
+      if (stopReadiness) await stopReadiness();
       if (bootedContext) await bootedContext.fiber.dispose();
     } catch (cleanupError) {
       report.cleanupError = String(cleanupError && cleanupError.message || cleanupError);

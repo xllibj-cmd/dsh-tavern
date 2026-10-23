@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import probe from 'libdsh_probe.so';
@@ -18,8 +18,16 @@ interface HostReport {
   error?: string;
   entryUrl?: string;
   entryOrigin?: string;
+  root?: string;
+  timing?: HostTiming;
   networkSelfCheck?: object;
   authentication?: object;
+}
+
+interface HostTiming {
+  bootId?: string;
+  frontendReady?: boolean;
+  frontendReadyMs?: number;
 }
 
 @Entry
@@ -35,6 +43,17 @@ struct Index {
   @State running: boolean = false;
   @State copyStatus: string = '';
   private pollTimer: number = -1;
+
+  aboutToAppear(): void {
+    const previous = AppStorage.get<string>('harmonyHostRoot') || '';
+    if (previous !== '') {
+      this.rootPath = previous;
+      this.refreshNodeStatus();
+      this.pollTimer = setInterval(() => this.refreshNodeStatus(), 500);
+    } else {
+      this.startHost();
+    }
+  }
 
   aboutToDisappear(): void {
     this.clearPolling();
@@ -76,6 +95,23 @@ struct Index {
     }
   }
 
+  private chooseImport(event: OnShowFileSelectorEvent): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const chooser = new picker.DocumentViewPicker(context);
+    const options: picker.DocumentSelectOptions = {
+      fileSuffixFilters: ['角色卡或世界书|.json,.png'],
+      maxSelectNumber: 1
+    };
+    // Only URIs explicitly returned by the system picker reach ArkWeb. Never
+    // enumerate Download or request directory-wide/file-manager permissions.
+    chooser.select(options).then((uris: Array<string>) => {
+      event.result.handleFileList(uris.slice(0, 1));
+    }).catch(() => {
+      event.result.handleFileList([]);
+      this.append('文件选择取消或未完成');
+    });
+  }
+
   private refreshNodeStatus(): void {
     try {
       const status = JSON.parse(probe.getStatus()) as BridgeStatus;
@@ -88,6 +124,8 @@ struct Index {
           this.entryUrl = report.entryUrl;
           this.entryOrigin = report.entryOrigin;
           this.append('authenticated DSH entry is ready');
+        }
+        if (report.status === 'failed' || report.timing?.frontendReady === true) {
           this.clearPolling();
         }
       }
@@ -121,7 +159,7 @@ struct Index {
   }
 
   private async startHost(): Promise<void> {
-    if (this.running) {
+    if (this.running || AppStorage.get<string>('harmonyHostRoot')) {
       return;
     }
     this.running = true;
@@ -131,8 +169,13 @@ struct Index {
       const root = context.filesDir + '/host-' + Date.now();
       fs.mkdirSync(root);
       this.rootPath = root;
+      AppStorage.setOrCreate<string>('harmonyHostRoot', root);
       const files: Array<[string, string]> = [
         ['node-runtime/boot-server.cjs', root + '/boot-server.cjs'],
+        ['node-runtime/host-readiness.cjs', root + '/host-readiness.cjs'],
+        ['node-runtime/host-readiness/package.json', root + '/host-readiness/package.json'],
+        ['node-runtime/host-readiness/index.mjs', root + '/host-readiness/index.mjs'],
+        ['node-runtime/host-readiness/client.js', root + '/host-readiness/client.js'],
         ['node-runtime/jitless/index.js', root + '/jitless/index.js'],
         ['node-runtime/jitless/http-lazy-undici.js', root + '/jitless/http-lazy-undici.js'],
         ['node-runtime/jitless/fetch-shim.js', root + '/jitless/fetch-shim.js'],
@@ -141,9 +184,12 @@ struct Index {
       for (const entry of files) {
         await this.extractRawFile(context, entry[0], entry[1]);
       }
+      const launchFile = fs.openSync(root + '/launch.json', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try { fs.writeSync(launchFile.fd, JSON.stringify({ coldStartId: AppStorage.get<string>('harmonyColdStartId') || '' })); }
+      finally { fs.closeSync(launchFile); }
       probe.startNode(root, root + '/boot-server.cjs');
       this.refreshNodeStatus();
-      this.pollTimer = setInterval(() => this.refreshNodeStatus(), 1000);
+      this.pollTimer = setInterval(() => this.refreshNodeStatus(), 500);
       this.append('Node host boot requested');
     } catch (error) {
       this.append('host failed: ' + error);
@@ -190,6 +236,10 @@ struct Index {
           .databaseAccess(true)
           .fileAccess(false)
           .enableAutoFill(false)
+          .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
+            this.chooseImport(event);
+            return true;
+          })
           .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
             const url: string = event.data.getRequestUrl();
             const websocketOrigin = this.entryOrigin.replace('http://', 'ws://');
