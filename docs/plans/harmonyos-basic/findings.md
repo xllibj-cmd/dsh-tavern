@@ -1,0 +1,33 @@
+# Findings
+
+- 同机，原仓库工作树干净且 HEAD/分支与交接吻合。
+- 现有 signed HAP SHA-256 与 P2 记录一致，但非本轮安装/运行验证。
+- DevEco 26.0.0、Node 26.5.1 / bundled 24.14.1 存在。
+- 两棵 runtime manifest 与 OHOS libnode/headers 存在；完整性待当前回归。
+- 交接/P2 记录：启动 131145ms，首次手动重连；50 entries/2 batches；非业务验收。
+- 项目 runner 的 preload 用 URL.pathname 导致仓库含空格时 runtime 路径变成 DSH%20Tavern，已改 fileURLToPath；项目入口单文件 9/9 通过，本地提交 e134c2f9。
+- Connection /api 仅允许一个 interceptor，由 Typert Gateway 占用。前端就绪使用同一 Connection 的 exact Fetch route，继续原生 Host/Origin/cookie 认证，不抢 interceptor。
+- 当前手机 const.ohos.fullname=OpenHarmony-7.0.0.111（与P2记录109不同）；用户确认同一手机、应用仍在。bm元数据显示debug=true、原包名/版本在。初次启动后立即 shell -b 返回E003001，稍后同一命令可返回 /mnt/debug/100/debug_hap/...，判定为当前调试命名空间可用性时序，未改权限、未清数据。
+- HDC 错误解释参考官方 OpenHarmony 文档：https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/dfx/hdc.md 。只作为诊断线索，不据其推断数据消失。
+- client-modules 惰性 source-map 补丁9项相关测试通过；真实Registry seam合成负载 median eager86.2ms/lazy7.9ms，启动indexed-map序列化51→0，仅离线测量，不代表真机131s根因已证实。
+- 真实本机Chrome独立临时配置、412x915页面：backend + painted shell.overlay + Connection generation=1 的回执通过，0 pageerror，node至前端ready约3903ms（perf候选）；非手机实证。
+- phone profile环境在import前固定为harmonyos/tavern-mobile/server-scripts=0，限制覆盖层放在bundle/profile/home/host之后；宿主不读任何.env文件。
+- 首次候选profile真实boot失败：tavern-cordis-inspect等待已禁用的cordisInspect服务；必须同时关闭Tavern的inspect扩展，不能仅通过静态profile解析宣称已启动。
+- 视觉检查发现虽然shell ready/0 pageerror，Tavern侧栏报缺少prompts/system-append.md（RPC业务错误不是pageerror）。stage脚本需打包prompts，验收不能止于shell ready；增加缺失文件回归并要求侧栏实际可用。
+- 真机性能v1：后端ready8233ms，plugins7961ms，但浏览器disconnected；后续加入在线状态诊断确认browserOnline=false，认证HTTP仍正常。
+- 根因：上游 watchBrowserNetwork 以 navigator.onLine 阻断本机载体。候选补丁仅对带native bootId且loopback hostname跳过外网状态watch，不改navigator、不伪造ready、不手动reconnect；远程及普通桌面loopback保留原行为。
+- 真机性能v2一次自动冷启动9896ms通过（不构成最终5次Tavern验收）。
+- 设备锁屏曾导致aa start返回10106102，用户解锁后继续；未关闭开发模式或改手机全局设置。
+- 审查发现并修复：候选内部链接可能导致patch写回原tree，新增拒绝linked patch input回归，原文件不变；Tavern materialize也拒绝内层链接，显式解析包根。
+- 审查发现readiness一次临时业务/回执失败不再重试；新增最多3次有界重试（不触发重连、不创建generation）回归。
+- 审查发现旧目录/停止状态可能误算冷启动；加入aa Want→EntryAbility→launch.json→boot-metrics的随机coldStartId，工具必须nonce匹配、host状态passed/ready且当前进程存在。
+- 审查另发现fileResources在途导入未归入profileData.close和默认配置可绕过已占用手机根，已补真实RPC排空与已有owner检查，不以profileData单API通过宣称整个后端无重叠写者。
+- 全链路选卡开局进一步发现AgentPresets的healthcheck使用磁盘packageInstalled、明确不认loader hook；home profile无node_modules导致核心preset rows被报不可解析。stage阶段将白名单core preset rows物化为相对canonical JS路径（不复制模块、不造链接），保持载荷可移动。
+- 最终候选 v12（含静态结算跳过、同步只读RPC、核心preset相对路径）在全新临时手机库通过真实闭环：JSON普通卡导入、静态世界书绑定并进入模型请求、Chrome 412x915前台分块回复、关闭宿主重启后卡/书/会话恢复，业务RPC错误0。
+- 本机最终定向回归50/50通过、0 skip；完整闭环命令：HARMONY_TAVERN_RUNTIME=output/harmonyos-toolchain/dsh-tavern-runtime-v12 node --jitless --expose-internals tests/fixtures/harmonyos-basic-gameplay.cjs，输出 HARMONY_BASIC_NATIVE_GAMEPLAY_PASSED。模型适配器为合成分块输出，未读真实密钥。
+- 完整候选打包约60MB（tar.gz），待手机重新连接后传入应用沙箱；最终5次<=60秒真机验收未执行，不能沿用性能v2单次9.896秒作为通过。
+- 审查确认对话正文不能按执行内容整包拒绝：用户/模型文本可能合法包含HTML、代码块或EJS样例。已改为仅检查卡、世界书、预设、插件与显式脚本等执行面；对话正文按JSON传输并由前端转义、CSP script-src none、空sandbox呈现。真实RPC与完整UI均用EJS/HTML/代码块样例回归。
+- 静态模板运行时同样区分system模板与世界书/预设（仍fail closed）和messages正文（惰性复制），不因正文样例中断请求。
+- 宿主Node停止时ArkTS明确停止轮询、退出Web视图并提示重新打开应用；不在同进程伪造重启。原因是嵌入Node每进程仅初始化一次，这是P2既有边界。
+- 标准审查发现后台Agent测试tools替身缺少真实tools.view().restrictableNames，已补齐并用runtime解析hook实测13/13；gitignored运行时依赖测试已加skip保护。
+- 最终本机回归：项目入口相关50/50通过0 skip；后台Agent相关13/13通过；完整闭环v12输出 HARMONY_BASIC_NATIVE_GAMEPLAY_PASSED。
