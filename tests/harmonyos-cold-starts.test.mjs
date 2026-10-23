@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { assessColdStarts, collectColdStart } from '../harmonyos/host/tools/verify-cold-starts.mjs';
 const pass = index => ({ status: 'passed', stage: 'ready', bootId: 'boot-' + index,
@@ -19,13 +21,13 @@ test('cold-start acceptance requires five distinct mounted/connected boots, each
 
 // HDC and the clock are synthetic: no device, status/user files or real sleeps.
 function fixture({ metrics = [], stopPids = [''], startPids = ['4321'], listFailures = 0,
-  metricReadMs = 0, coldStartId = 'launch-current' } = {}) {
+  metricReadMs = 0, coldStartId = 'launch-current', verificationNamespace, latestDirectory } = {}) {
   let time = 0, started = false, stopIndex = 0, pidIndex = 0, metricIndex = 0;
   const commands = [], reads = [];
   return {
     commands, reads,
     options: {
-      coldStartId, budgetMs: 60000, now: () => time,
+      coldStartId, verificationNamespace, budgetMs: 60000, now: () => time,
       sleep: async ms => { time += ms; },
       shell(command) {
         commands.push(command);
@@ -35,7 +37,8 @@ function fixture({ metrics = [], stopPids = [''], startPids = ['4321'], listFail
           const index = started ? pidIndex++ : stopIndex++;
           return values[Math.min(index, values.length - 1)];
         }
-        assert.equal(command, 'aa start -a EntryAbility -b io.github.flizzywine.dshtavern.host --ps harmonyColdStartId ' + coldStartId);
+        assert.equal(command, 'aa start -a EntryAbility -b io.github.flizzywine.dshtavern.host --ps harmonyColdStartId ' + coldStartId +
+          (verificationNamespace === 'reliability-v1' ? ' --ps harmonyVerificationNamespace reliability-v1' : ''));
         started = true;
         return 'start ability successfully';
       },
@@ -43,7 +46,10 @@ function fixture({ metrics = [], stopPids = [''], startPids = ['4321'], listFail
         reads.push(command);
         if (command.startsWith('ls -td ')) {
           if (listFailures-- > 0) throw Error('transient listing failure');
-          return 'data/storage/el2/base/haps/entry/files/host-100';
+          const files = 'data/storage/el2/base/haps/entry/files' +
+            (verificationNamespace === 'reliability-v1' ? '/reliability-verification-v1' : '');
+          assert.equal(command, 'ls -td ' + files + '/host-* | head -1');
+          return latestDirectory || files + '/host-100';
         }
         assert.match(command, /^cat .*\/boot-metrics\.json$/);
         time += metricReadMs;
@@ -115,4 +121,77 @@ test('five independent collected launches are required; a single ready launch is
     samples.push(await collectColdStart(f.options));
     assert.equal(assessColdStarts(samples), index === 4);
   }
+});
+
+test('fixed verification namespace sets the DEBUG Want and reads only its isolated safe metrics', async () => {
+  const f = fixture({ verificationNamespace: 'reliability-v1', metrics: [ready()] });
+  const sample = await collectColdStart(f.options);
+  assert.equal(sample.status, 'passed');
+  assert.equal(sample.verificationNamespace, 'reliability-v1');
+  assert.equal(f.reads.at(-1), 'cat data/storage/el2/base/haps/entry/files/reliability-verification-v1/host-100/boot-metrics.json');
+});
+
+test('arbitrary namespace values are rejected before any command or data read', async () => {
+  for (const verificationNamespace of ['', null, '../production', '/arbitrary', 'reliability-verification-v1', 'reliability-v2', 'reliability-v1; echo bad']) {
+    const f = fixture({ verificationNamespace, metrics: [ready()] });
+    await assert.rejects(collectColdStart(f.options), /Invalid verification namespace/);
+    assert.deepEqual(f.commands, []);
+    assert.deepEqual(f.reads, []);
+  }
+});
+
+
+test('CLI rejects missing, duplicate and arbitrary verification namespaces before requiring or invoking HDC', () => {
+  const script = fileURLToPath(new URL('../harmonyos/host/tools/verify-cold-starts.mjs', import.meta.url));
+  for (const args of [
+    ['--verification-namespace'],
+    ['--verification-namespace', '/arbitrary'],
+    ['--verification-namespace', 'reliability-v1', '--verification-namespace', 'reliability-v1'],
+    ['--verification-namespace', '--runs', '1']
+  ]) {
+    const result = spawnSync(process.execPath, [script, ...args], { env: { ...process.env, HDC: '' }, encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid verification namespace/);
+  }
+});
+
+test('isolated collection never reads production, traversal, arbitrary or nonnumeric host directories', async () => {
+  for (const latestDirectory of [
+    'data/storage/el2/base/haps/entry/files/host-100',
+    'data/storage/el2/base/haps/entry/files/reliability-verification-v1/../host-100',
+    'data/storage/el2/base/haps/entry/files/reliability-verification-v1/host-uuid',
+    '/arbitrary/host-100'
+  ]) {
+    const f = fixture({ verificationNamespace: 'reliability-v1', latestDirectory, metrics: [ready()] });
+    assert.notEqual((await collectColdStart(f.options)).status, 'passed');
+    assert.equal(f.reads.some(command => command.startsWith('cat ')), false);
+  }
+});
+
+test('default collection does not accept an isolated directory or add a verification Want', async () => {
+  const f = fixture({ latestDirectory: 'data/storage/el2/base/haps/entry/files/reliability-verification-v1/host-100', metrics: [ready()] });
+  const sample = await collectColdStart(f.options);
+  assert.notEqual(sample.status, 'passed');
+  assert.equal('verificationNamespace' in sample, false);
+  assert.equal(f.commands.some(command => command.includes('harmonyVerificationNamespace')), false);
+  assert.equal(f.reads.some(command => command.startsWith('cat ')), false);
+});
+
+test('isolated collection still rejects stale receipts and accepts only the matching launch', async () => {
+  const f = fixture({ verificationNamespace: 'reliability-v1', metrics: [ready({ coldStartId: 'old-launch' }), ready()] });
+  const sample = await collectColdStart(f.options);
+  assert.equal(sample.status, 'passed');
+  assert.equal(sample.elapsedMs, 500);
+  assert.equal(sample.metricsColdStartId, 'launch-current');
+  assert.equal(f.reads.filter(command => command.startsWith('cat ')).length, 2);
+});
+
+test('CLI accepts the exact optional namespace without executing HDC when no HDC path is supplied', () => {
+  const script = fileURLToPath(new URL('../harmonyos/host/tools/verify-cold-starts.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script, '--verification-namespace', 'reliability-v1'], {
+    env: { ...process.env, HDC: '' }, encoding: 'utf8', timeout: 5000
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Supply an absolute --hdc path/);
+  assert.doesNotMatch(result.stderr, /Invalid verification namespace/);
 });

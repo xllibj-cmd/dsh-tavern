@@ -1,0 +1,288 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as disk from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { stripTypeScriptTypes } from 'node:module';
+import vm from 'node:vm';
+
+const pagePath = new URL('../harmonyos/host/entry/src/main/ets/pages/Index.ets', import.meta.url);
+const abilityPath = new URL('../harmonyos/host/entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url);
+const pageSource = disk.readFileSync(pagePath, 'utf8');
+const abilitySource = disk.readFileSync(abilityPath, 'utf8');
+function load(source, name, globals) {
+  source = source.replace(/^import .*;\n/gm, '').replace(/@(Entry|Component)\s*/g, '')
+    .replace(/@State\s*/g, '').replace('struct Index', 'class Index')
+    .replace('export default class', 'class');
+  if (name === 'Index') source = source.slice(0, source.indexOf('  build()')) + '}';
+  const js = stripTypeScriptTypes(source);
+  return vm.runInNewContext(js + `\n${name}`, globals);
+}
+const digest = value => createHash('sha256').update(value).digest('hex');
+function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = {}) {
+  const root = disk.mkdtempSync(join(tmpdir(), 'harmony-ui-'));
+  const archive = Buffer.alloc(150000, 73);
+  const sha = digest(archive);
+  const manifest = JSON.stringify({ archive: { sha256: sha, bytes: archive.length } });
+  const storage = new Map();
+  const timers = new Map();
+  const calls = [], reads = [], progress = [];
+  let now = 100, nextTimer = 0, clipboard = '', copyCount = 0;
+  const context = { filesDir: root, resourceManager: {
+    async getRawFileContent(path) {
+      assert.equal(path, 'runtime-payload/runtime-payload.json', 'archives must stream');
+      return Buffer.from(manifest);
+    },
+    async getRawFd(path) {
+      const isArchive = path.endsWith('.tar.gz');
+      let bytes = isArchive ? archive : path.endsWith('runtime-payload.json') ? Buffer.from(manifest) : Buffer.from('// boot fixture');
+      if (isArchive && (corruptAlways || (corruptCopy && copyCount++ === 0))) bytes = Buffer.alloc(archive.length, 1);
+      const file = join(root, 'raw-' + nextTimer++);
+      disk.writeFileSync(file, Buffer.concat([Buffer.from('HAP-PREFIX'), bytes, Buffer.from('HAP-SUFFIX')]));
+      const fd = disk.openSync(file, 'r');
+      this.openFiles.set(path, fd);
+      return { fd, offset: 10, length: bytes.length };
+    },
+    openFiles: new Map(),
+    async closeRawFd(path) { disk.closeSync(this.openFiles.get(path)); this.openFiles.delete(path); }
+  }};
+  const positions = new Map();
+  const fs = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 }, WhenceType: { SEEK_SET: 0 },
+    accessSync: disk.existsSync, mkdirSync: (p, recursive = false) => disk.mkdirSync(p, { recursive }),
+    openSync: p => ({ fd: disk.openSync(p, 'w') }), closeSync: f => disk.closeSync(typeof f === 'number' ? f : f.fd),
+    writeSync: (fd, value) => disk.writeSync(fd, typeof value === 'string' ? value : Buffer.from(value)),
+    async write(fd, value) { progress.push(JSON.parse(JSON.stringify(page.runtimeInstall))); return disk.writeSync(fd, Buffer.from(value).subarray(0, 17000)); },
+    lseek(fd, offset) { positions.set(fd, offset); return offset; },
+    async read(fd, buffer, options) {
+      reads.push(options.length);
+      const count = disk.readSync(fd, new Uint8Array(buffer), 0, Math.min(options.length, 23000), positions.get(fd));
+      positions.set(fd, positions.get(fd) + count); return count;
+    },
+    renameSync: (a, b) => { calls.push(['rename', a, b]); disk.renameSync(a, b); },
+    readTextSync: p => disk.readFileSync(p, 'utf8'), statSync: disk.statSync,
+    unlinkSync: disk.unlinkSync, rmdirSync: p => disk.rmSync(p, { recursive: true }), fsyncSync: disk.fsyncSync
+  };
+  const globals = {
+    fs, hash: { async hash(p) { return digest(disk.readFileSync(p)).toUpperCase(); } },
+    util: { TextDecoder: { create: () => ({ decodeToString: b => Buffer.from(b).toString() }) }, generateRandomUUID: () => 'uuid-' + nextTimer++ },
+    systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => now }, BuildProfile: { DEBUG: debug },
+    AppStorage: { get: k => storage.get(k), setOrCreate: (k, v) => storage.set(k, v) },
+    probe: { startNode: (...args) => calls.push(['start', ...args]), stopNode: () => calls.push(['stop']),
+      getStatus: () => JSON.stringify({ state: 'running', stage: 'node-script', nodeStatus: '{"authentication":{"token":"SECRET"},"entryUrl":"http://127.0.0.1/?token=SECRET"}', versions: { node: '24.0', v8: '13.0', uv: '1.0' } }) },
+    webview: { WebviewController: class {} }, UIAbility: class {},
+    pasteboard: { MIMETYPE_TEXT_PLAIN: 'text', createData: (_, text) => text,
+      getSystemPasteboard: () => ({ setData: async text => { clipboard = text; } }) },
+    setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
+    clearTimeout: id => timers.delete(id), setInterval: () => nextTimer++, clearInterval() {}, console
+  };
+  const Ability = load(abilitySource, 'EntryAbility', globals);
+  const ability = new Ability(); ability.context = context;
+  const Page = load(pageSource, 'Index', globals);
+  const page = new Page(); page.getUIContext = () => ({ getHostContext: () => context });
+  async function appear() {
+    page.aboutToAppear();
+    for (let i = 0; i < 200 && page.running; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.running, false, 'startup must settle');
+  }
+  return { root, sha, archive, manifest, page, ability, storage, timers, calls, reads, progress, context, appear, bridge: globals.probe, fs,
+    setNow: value => { now = value; }, clipboard: () => clipboard,
+    cleanup: () => disk.rmSync(root, { recursive: true, force: true }) };
+}
+
+test('cold launch publishes a verified hash-keyed archive/manifest pair by directory rename, repairing damaged cache', async () => {
+  const f = fixture({ corruptCopy: true });
+  try {
+    f.ability.onCreate({ parameters: {} });
+    const cache = join(f.root, 'runtime-payload', f.sha);
+    disk.mkdirSync(cache, { recursive: true });
+    disk.writeFileSync(join(cache, 'runtime-payload.json'), f.manifest);
+    disk.writeFileSync(join(cache, 'runtime-payload.tar.gz'), 'damaged');
+    await f.appear();
+    assert.deepEqual(disk.readFileSync(join(cache, 'runtime-payload.tar.gz')), f.archive);
+    assert.equal(disk.readFileSync(join(cache, 'runtime-payload.json'), 'utf8'), f.manifest);
+    assert.ok(f.calls.some(([op, , dest]) => op === 'rename' && dest === cache));
+    assert.ok(f.reads.every(size => size <= 65536));
+    assert.equal(f.context.resourceManager.openFiles.size, 0);
+    assert.equal(f.calls.filter(([op]) => op === 'start').length, 1);
+    const launch = JSON.parse(disk.readFileSync(join(f.page.rootPath, 'launch.json')));
+    assert.equal(launch.runtimePayload, join(cache, 'runtime-payload.tar.gz'));
+    assert.equal(launch.preNodeElapsedMs, 0);
+    for (const name of ['runtime-transactions.cjs', 'runtime-integrity.cjs']) assert.ok(disk.existsSync(join(f.page.rootPath, name)));
+  } finally { f.cleanup(); }
+});
+
+test('native status and clipboard expose only safe install metrics and native versions, even after web entry', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} });
+    await f.appear();
+    disk.writeFileSync(join(f.page.rootPath, 'boot-metrics.json'), JSON.stringify({
+      authentication: { token: 'SECRET' }, log: 'SECRET',
+      runtimeInstall: { phase: 'verifying', currentRuntimeDirectory: 'dsh-tavern-runtime-v13-12345678',
+        previousRuntimeDirectory: 'dsh-tavern-runtime-v12-87654321', candidateRuntimeDirectory: '',
+        errorCode: '', files: 4, bytes: 10, totalFiles: 8, totalBytes: 20, verifyMs: 12, token: 'SECRET' }
+    }));
+    f.page.refreshNodeStatus();
+    await f.page.copyReport();
+    const report = JSON.parse(f.clipboard());
+    assert.equal(report.versions.node, '24.0');
+    assert.equal(report.runtimeInstall.phase, 'verifying');
+    assert.equal(report.runtimeInstall.files, 4);
+    assert.equal(report.runtimeInstall.totalBytes, 20);
+    assert.equal(report.runtimeInstall.verifyMs, 12);
+    assert.equal(report.runtimeInstall.currentRuntimeDirectory, 'dsh-tavern-runtime-v13-12345678');
+    assert.equal(Object.keys(report.runtimeInstall).length, 10);
+    assert.doesNotMatch(f.clipboard(), /SECRET|authentication|nodeStatus|uiLog|entryUrl|nativeReport/);
+    assert.doesNotMatch(f.page.hostReport, /SECRET/);
+    assert.match(pageSource, /Button\('原生版本与安装状态'\)/);
+    assert.doesNotMatch(pageSource.slice(pageSource.indexOf('private async copyReport'), pageSource.indexOf('private chooseImport')), /this\.(uiLog|entryUrl|nodeState)/);
+  } finally { f.cleanup(); }
+});
+
+test('retry and rollback atomically queue distinct parent operations without restarting Node', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} }); await f.appear();
+    const starts = f.calls.filter(([op]) => op === 'start').length;
+    const operation = join(f.root, 'dsh-runtime-operation.json');
+    f.page.requestOperation('retry');
+    const first = JSON.parse(disk.readFileSync(operation));
+    assert.deepEqual({ ...first, id: 'unique' }, { schema: 1, action: 'retry', id: 'unique' });
+    assert.ok(first.id);
+    f.page.requestOperation('rollback');
+    const second = JSON.parse(disk.readFileSync(operation));
+    assert.equal(second.action, 'rollback'); assert.notEqual(second.id, first.id);
+    assert.equal(f.calls.filter(([op, , dest]) => op === 'rename' && dest === operation).length, 2);
+    assert.equal(f.calls.filter(([op]) => op === 'start').length, starts);
+    assert.equal(f.calls.some(([op]) => op === 'stop'), false);
+    assert.match(f.page.copyStatus, /下次冷启动/);
+  } finally { f.cleanup(); }
+});
+
+test('Ability deadline counts pre-Node time, publishes timeout receipt before stopping, and forbids late launch', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} });
+    assert.equal([...f.timers.values()][0].ms, 180000);
+    f.setNow(180099); f.ability.onForeground();
+    assert.equal(f.calls.some(([op]) => op === 'stop'), false);
+    f.setNow(180100); f.ability.onForeground();
+    const marker = join(f.storage.get('harmonyHostRoot'), 'startup-timeout.json');
+    assert.deepEqual(JSON.parse(disk.readFileSync(marker)), { schema: 1, errorCode: 'STARTUP_TIMEOUT' });
+    const publication = f.calls.findIndex(([op, , dest]) => op === 'rename' && dest === marker);
+    assert.ok(publication >= 0 && publication < f.calls.findIndex(([op]) => op === 'stop'));
+    await f.appear();
+    assert.equal(f.calls.filter(([op]) => op === 'start').length, 0);
+    f.ability.onForeground();
+    assert.equal(f.calls.filter(([op]) => op === 'stop').length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('native bridge publishes compiled versions before Node starts (no native log parsing)', () => {
+  const native = disk.readFileSync(new URL('../harmonyos/host/entry/src/main/cpp/node_embed.cpp', import.meta.url), 'utf8');
+  assert.match(native, /\\"versions\\"/);
+  assert.match(native, /NODE_VERSION/);
+  assert.match(native, /v8::V8::GetVersion\(\)/);
+  assert.match(native, /uv_version_string\(\)/);
+});
+
+test('only the exact DEBUG verification Want isolates root, payload cache, operation state and home parent', async () => {
+  for (const [debug, namespace, isolated] of [[true, 'reliability-v1', true], [false, 'reliability-v1', false],
+    [true, '../../arbitrary', false], [true, undefined, false]]) {
+    const f = fixture({ debug });
+    try {
+      f.ability.onCreate({ parameters: { harmonyVerificationNamespace: namespace, root: '/arbitrary' } });
+      f.setNow(250); await f.appear();
+      const parent = isolated ? join(f.root, 'reliability-verification-v1') : f.root;
+      assert.equal(f.storage.get('harmonyFilesRoot'), parent);
+      assert.equal(join(f.page.rootPath, '..'), parent);
+      const launch = JSON.parse(disk.readFileSync(join(f.page.rootPath, 'launch.json')));
+      assert.equal(launch.runtimePayload, join(parent, 'runtime-payload', f.sha, 'runtime-payload.tar.gz'));
+      assert.equal(launch.preNodeElapsedMs, 150);
+      f.page.requestOperation('retry');
+      assert.equal(JSON.parse(disk.readFileSync(join(parent, 'dsh-runtime-operation.json'))).action, 'retry');
+      assert.equal(disk.existsSync(join(parent, 'dsh-runtime-install-state.json')), false, 'UI must not own installer state');
+    } finally { f.cleanup(); }
+  }
+});
+
+test('already verified hash pair is reused without archive recopy', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} });
+    const cache = join(f.root, 'runtime-payload', f.sha);
+    disk.mkdirSync(cache, { recursive: true });
+    disk.writeFileSync(join(cache, 'runtime-payload.json'), f.manifest);
+    disk.writeFileSync(join(cache, 'runtime-payload.tar.gz'), f.archive);
+    await f.appear();
+    assert.equal(f.calls.some(([op, , dest]) => op === 'rename' && dest.startsWith(join(f.root, 'runtime-payload'))), false);
+    assert.equal(f.calls.filter(([op]) => op === 'start').length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('persistent payload corruption never starts Node or publishes a pair; native UI shows a safe error', async () => {
+  const f = fixture({ corruptAlways: true });
+  try {
+    f.ability.onCreate({ parameters: {} }); await f.appear();
+    assert.equal(disk.existsSync(join(f.root, 'runtime-payload', f.sha)), false);
+    assert.deepEqual(disk.readdirSync(join(f.root, 'runtime-payload')), []);
+    assert.equal(f.context.resourceManager.openFiles.size, 0);
+    assert.equal(f.calls.some(([op]) => op === 'start'), false);
+    await f.page.copyReport();
+    assert.equal(JSON.parse(f.clipboard()).runtimeInstall.errorCode, 'RUNTIME_PAYLOAD_CACHE_INVALID');
+  } finally { f.cleanup(); }
+});
+
+test('frontend readiness in safe metrics cancels Ability deadline even without a mounted page', () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} });
+    disk.writeFileSync(join(f.storage.get('harmonyHostRoot'), 'boot-metrics.json'), JSON.stringify({ timing: { frontendReady: true } }));
+    f.setNow(180100);
+    [...f.timers.values()][0].fn();
+    assert.equal(f.calls.some(([op]) => op === 'stop'), false);
+    assert.equal(disk.existsSync(join(f.storage.get('harmonyHostRoot'), 'startup-timeout.json')), false);
+  } finally { f.cleanup(); }
+});
+
+test('collector-compatible numeric root and selection-compatible safe directory names are retained', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} }); await f.appear();
+    assert.match(f.page.rootPath, /\/host-[0-9]+$/);
+    for (const directory of ['dsh-runtime', 'dsh-runtime-perf-v2', 'dsh-tavern-runtime-device',
+      'dsh-tavern-runtime-v12', 'dsh-tavern-runtime-v13-12345678-repair-abcdef12']) {
+      disk.writeFileSync(join(f.page.rootPath, 'boot-metrics.json'), JSON.stringify({ runtimeInstall: {
+        phase: 'confirmed', currentRuntimeDirectory: directory
+      } }));
+      f.page.refreshNodeStatus(); await f.page.copyReport();
+      assert.equal(JSON.parse(f.clipboard()).runtimeInstall.currentRuntimeDirectory, directory);
+    }
+  } finally { f.cleanup(); }
+});
+
+test('native installation summary reports real bounded copy progress before Node launch', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} }); await f.appear();
+    const copying = f.progress.filter(value => value.phase === 'copying');
+    assert.ok(copying.length > 2);
+    assert.ok(copying.some(value => value.bytes > 0 && value.bytes < value.totalBytes));
+    assert.ok(copying.every(value => value.totalBytes === f.archive.length + Buffer.byteLength(f.manifest)));
+    assert.ok(copying.some(value => value.files === 1 && value.totalFiles === 2));
+  } finally { f.cleanup(); }
+});
+
+test('stale passed status cannot remount authenticated Web after the native host stops', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} }); await f.appear();
+    const report = JSON.stringify({ status: 'passed', entryUrl: 'http://127.0.0.1/?token=SECRET', entryOrigin: 'http://127.0.0.1' });
+    f.bridge.getStatus = () => JSON.stringify({ state: 'running', nodeStatus: report });
+    f.page.refreshNodeStatus(); assert.ok(f.page.entryUrl);
+    f.bridge.getStatus = () => JSON.stringify({ state: 'stopped', nodeStatus: report });
+    f.page.refreshNodeStatus(); assert.equal(f.page.entryUrl, '');
+  } finally { f.cleanup(); }
+});

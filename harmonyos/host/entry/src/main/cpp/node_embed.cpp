@@ -1,5 +1,6 @@
 // Keep Node headers in this compilation unit, separate from Harmony NAPI.
 #include "node.h"
+#include "node_version.h"
 #include "uv.h"
 #include "runtime_bridge.h"
 #include <atomic>
@@ -253,7 +254,8 @@ std::string GetStatus() {
     std::lock_guard<std::mutex> lock(state.mutex);
     const std::string nodeStatus = ReadBounded(state.statusPath);
     return "{\"state\":" + Quote(state.state) + ",\"stage\":" + Quote(state.stage) + ",\"message\":" + Quote(state.message) +
-        ",\"nativeReport\":" + Quote(state.nativeReport) + ",\"nodeStatus\":" + Quote(nodeStatus) +
+        ",\"versions\":{\"node\":" + Quote(NODE_VERSION) + ",\"v8\":" + Quote(v8::V8::GetVersion()) +
+        ",\"uv\":" + Quote(uv_version_string()) + "},\"nativeReport\":" + Quote(state.nativeReport) + ",\"nodeStatus\":" + Quote(nodeStatus) +
         ",\"log\":" + Quote(ReadBounded(state.logPath)) + "}";
 }
 

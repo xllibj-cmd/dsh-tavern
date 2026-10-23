@@ -19,12 +19,15 @@ export function assessColdStarts(samples, budgetMs = 60000, required = 5) {
 }
 
 // Injectable command/clock boundary keeps regression tests entirely off-device.
-export async function collectColdStart({ shell, appShell, coldStartId, budgetMs = 60000,
+export async function collectColdStart({ shell, appShell, coldStartId, verificationNamespace, budgetMs = 60000,
   now = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  if (verificationNamespace !== undefined && verificationNamespace !== 'reliability-v1') throw Error('Invalid verification namespace');
   if (typeof coldStartId !== 'string' || !/^[A-Za-z0-9-]+$/.test(coldStartId)) throw Error('Invalid coldStartId');
   const bundle = 'io.github.flizzywine.dshtavern.host';
-  const files = 'data/storage/el2/base/haps/entry/files';
-  const sample = { status: 'timeout', coldStartId, elapsedMs: budgetMs, frontendReady: false,
+  const files = 'data/storage/el2/base/haps/entry/files' +
+    (verificationNamespace === 'reliability-v1' ? '/reliability-verification-v1' : '');
+  const sample = { status: 'timeout', coldStartId,
+    ...(verificationNamespace === 'reliability-v1' ? { verificationNamespace } : {}), elapsedMs: budgetMs, frontendReady: false,
     manualReconnect: false, processStopped: false, processStarted: false };
   const pids = () => {
     // pidof exits 1 for no matches; other failures must not masquerade as absence.
@@ -47,7 +50,8 @@ export async function collectColdStart({ shell, appShell, coldStartId, budgetMs 
   const started = now();
   let processId = '';
   try {
-    const startResult = shell(`aa start -a EntryAbility -b ${bundle} --ps harmonyColdStartId ${coldStartId}`);
+    const startResult = shell(`aa start -a EntryAbility -b ${bundle} --ps harmonyColdStartId ${coldStartId}` +
+      (verificationNamespace === 'reliability-v1' ? ' --ps harmonyVerificationNamespace reliability-v1' : ''));
     if (!startResult.includes('start ability successfully')) throw Error('Ability did not start');
   } catch { return { ...sample, status: 'failed', elapsedMs: now() - started, reason: 'ability-start-failed' }; }
 
@@ -96,6 +100,11 @@ export async function collectColdStart({ shell, appShell, coldStartId, budgetMs 
 async function main() {
   const args = process.argv.slice(2);
   const option = (name, fallback) => { const index = args.indexOf(name); return index < 0 ? fallback : args[index + 1]; };
+  const namespaceFlags = args.filter(arg => arg === '--verification-namespace').length;
+  const verificationNamespace = option('--verification-namespace', undefined);
+  if (namespaceFlags > 1 || (namespaceFlags === 1 && verificationNamespace !== 'reliability-v1')) {
+    throw Error('Invalid verification namespace');
+  }
   const hdc = option('--hdc', process.env.HDC);
   if (!hdc || !path.isAbsolute(hdc)) throw Error('Supply an absolute --hdc path');
   const runs = Number(option('--runs', '5'));
@@ -106,11 +115,11 @@ async function main() {
   const appShell = command => execFileSync(hdc, ['shell', '-b', bundle, command], { encoding: 'utf8', timeout: 7000 }).trim();
   const samples = [];
   for (let index = 0; index < runs; index++) {
-    const result = await collectColdStart({ shell, appShell, coldStartId: randomUUID(), budgetMs });
+    const result = await collectColdStart({ shell, appShell, coldStartId: randomUUID(), budgetMs, verificationNamespace });
     samples.push(result);
     console.log(`cold-start ${index + 1}/${runs}: ${result.status} ${result.elapsedMs}ms`);
   }
-  const report = { schema: 1, measuredAt: new Date().toISOString(), budgetMs, requiredRuns: 5,
+  const report = { schema: 1, ...(verificationNamespace ? { verificationNamespace } : {}), measuredAt: new Date().toISOString(), budgetMs, requiredRuns: 5,
     clock: 'developer-host monotonic, before aa start through matching coldStartId ready receipt; stopped/live PID verified',
     accepted: budgetMs === 60000 && assessColdStarts(samples, budgetMs, 5), samples };
   const output = path.resolve(option('--output', 'output/harmonyos-toolchain/cold-starts.json'));

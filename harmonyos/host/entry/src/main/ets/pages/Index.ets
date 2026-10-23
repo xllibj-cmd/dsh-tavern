@@ -1,28 +1,20 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs, picker } from '@kit.CoreFileKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { fileIo as fs, picker, hash } from '@kit.CoreFileKit';
+import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import probe from 'libdsh_probe.so';
 
 interface BridgeStatus {
   state: string;
-  stage: string;
-  message: string;
-  nativeReport: string;
   nodeStatus: string;
+  versions?: NativeVersions;
 }
 
 interface HostReport {
   status?: string;
-  stage?: string;
-  error?: string;
   entryUrl?: string;
   entryOrigin?: string;
-  root?: string;
-  timing?: HostTiming;
-  networkSelfCheck?: object;
-  authentication?: object;
 }
 
 interface HostTiming {
@@ -31,7 +23,32 @@ interface HostTiming {
   frontendReadyMs?: number;
 }
 
+interface NativeVersions {
+  node?: string;
+  v8?: string;
+  uv?: string;
+}
+
+interface RuntimeInstallSummary {
+  phase?: string;
+  currentRuntimeDirectory?: string;
+  previousRuntimeDirectory?: string;
+  candidateRuntimeDirectory?: string;
+  errorCode?: string;
+  files?: number;
+  bytes?: number;
+  totalFiles?: number;
+  totalBytes?: number;
+  verifyMs?: number;
+}
+
+interface BootMetrics {
+  runtimeInstall?: RuntimeInstallSummary;
+  timing?: HostTiming;
+}
+
 interface RuntimePayloadArchive {
+  bytes?: number;
   sha256?: string;
 }
 
@@ -51,11 +68,18 @@ struct Index {
   @State entryOrigin: string = '';
   @State running: boolean = false;
   @State copyStatus: string = '';
+  @State showNativeStatus: boolean = true;
+  @State nativeVersions: NativeVersions = {};
+  @State runtimeInstall: RuntimeInstallSummary = {};
   private pollTimer: number = -1;
+  private payloadCopyActive: boolean = false;
+  private copyBytes: number = 0;
+  private copyFiles: number = 0;
+  private copyTotalBytes: number = 0;
 
   aboutToAppear(): void {
     const previous = AppStorage.get<string>('harmonyHostRoot') || '';
-    if (previous !== '') {
+    if (previous !== '' && AppStorage.get<boolean>('harmonyHostAttempted')) {
       this.rootPath = previous;
       this.refreshNodeStatus();
       this.pollTimer = setInterval(() => this.refreshNodeStatus(), 500);
@@ -92,15 +116,33 @@ struct Index {
   }
 
   private async copyReport(): Promise<void> {
-    const text = this.redacted('DSH HarmonyOS Host\nroot=' + this.rootPath +
-      '\nnode=' + this.nodeState + '\nreport=' + this.hostReport + '\nentry=' + this.entryUrl +
-      '\nuiLog=' + this.uiLog);
+    // Clipboard contract: no bridge blob, authenticated URL, arbitrary error or log.
+    const text = JSON.stringify({ versions: this.nativeVersions, runtimeInstall: this.runtimeInstall }, null, 2);
     try {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       await pasteboard.getSystemPasteboard().setData(data);
-      this.copyStatus = '已复制（token 已脱敏）';
+      this.copyStatus = '已复制安全版本与安装摘要';
     } catch (error) {
-      this.copyStatus = '复制失败：' + error;
+      this.copyStatus = '复制失败';
+    }
+  }
+
+  private requestOperation(action: 'retry' | 'rollback'): void {
+    const parent = AppStorage.get<string>('harmonyFilesRoot') || '';
+    if (parent === '') { this.copyStatus = '安装目录尚未就绪'; return; }
+    const temporary = parent + '/.dsh-runtime-operation-' + util.generateRandomUUID() + '.tmp';
+    try {
+      const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, JSON.stringify({ schema: 1, action: action, id: util.generateRandomUUID() }));
+        fs.fsyncSync(file.fd);
+      } finally { fs.closeSync(file); }
+      fs.renameSync(temporary, parent + '/dsh-runtime-operation.json');
+      this.copyStatus = '请求已保存，将在下次冷启动执行；请关闭后重新打开应用';
+    } catch (error) {
+      this.copyStatus = '操作请求保存失败';
+    } finally {
+      if (fs.accessSync(temporary)) { fs.unlinkSync(temporary); }
     }
   }
 
@@ -121,101 +163,208 @@ struct Index {
     });
   }
 
+  private safeCode(value: string | undefined): string {
+    return value !== undefined && /^[A-Z0-9_]{0,80}$/.test(value) ? value : '';
+  }
+
+  private safeDirectory(value: string | undefined): string {
+    return value !== undefined && /^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?(?:-repair-[a-f0-9]{8})?))$/.test(value) ? value : '';
+  }
+
+  private safeNumber(value: number | undefined): number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  }
+
+  private refreshInstallMetrics(): void {
+    if (this.payloadCopyActive) { return; }
+    try {
+      const metrics = JSON.parse(fs.readTextSync(this.rootPath + '/boot-metrics.json')) as BootMetrics;
+      const value = metrics.runtimeInstall;
+      this.runtimeInstall = {
+        phase: value?.phase !== undefined && /^[a-z-]{1,48}$/.test(value.phase) ? value.phase : 'pending',
+        currentRuntimeDirectory: this.safeDirectory(value?.currentRuntimeDirectory),
+        previousRuntimeDirectory: this.safeDirectory(value?.previousRuntimeDirectory),
+        candidateRuntimeDirectory: this.safeDirectory(value?.candidateRuntimeDirectory),
+        errorCode: this.safeCode(value?.errorCode),
+        files: this.safeNumber(value?.files), bytes: this.safeNumber(value?.bytes),
+        totalFiles: this.safeNumber(value?.totalFiles), totalBytes: this.safeNumber(value?.totalBytes),
+        verifyMs: this.safeNumber(value?.verifyMs)
+      };
+      if (metrics.timing?.frontendReady === true) {
+        AppStorage.setOrCreate<boolean>('harmonyFrontendReady', true);
+      }
+    } catch (error) {
+      const code = AppStorage.get<boolean>('harmonyStartupTimedOut') ? 'STARTUP_TIMEOUT' :
+        (AppStorage.get<string>('harmonyPreparationError') || '');
+      this.runtimeInstall = { phase: code === '' ? 'pending' : 'failed', errorCode: code };
+    }
+    this.hostReport = JSON.stringify(this.runtimeInstall, null, 2);
+  }
+
+  private safeVersion(value: string | undefined): string {
+    return value !== undefined && /^[a-zA-Z0-9.+_-]{1,80}$/.test(value) ? value : 'unknown';
+  }
+
   private refreshNodeStatus(): void {
+    this.refreshInstallMetrics();
     try {
       const status = JSON.parse(probe.getStatus()) as BridgeStatus;
-      this.nodeState = status.state + ' / ' + status.stage;
+      this.nativeVersions = { node: this.safeVersion(status.versions?.node),
+        v8: this.safeVersion(status.versions?.v8), uv: this.safeVersion(status.versions?.uv) };
+      this.nodeState = ['not-started', 'starting', 'running', 'stopping', 'stopped', 'failed'].includes(status.state) ? status.state : 'unknown';
       if (status.nodeStatus !== '') {
         const report = JSON.parse(status.nodeStatus) as HostReport;
-        this.hostReport = this.redacted(JSON.stringify(report, null, 2));
+        // Raw status is used only for the in-process authenticated Web handoff.
         if (status.state === 'stopped' || report.status === 'stopped') {
           this.clearPolling();
           this.entryUrl = '';
           this.entryOrigin = '';
           this.append('Node 宿主已停止；请重新打开应用');
         }
-        if (report.status === 'passed' && report.entryUrl !== undefined && report.entryUrl !== '' &&
+        else if (status.state === 'running' && !AppStorage.get<boolean>('harmonyStartupTimedOut') &&
+            report.status === 'passed' && report.entryUrl !== undefined && report.entryUrl !== '' &&
             report.entryOrigin !== undefined && report.entryOrigin !== '' && this.entryUrl === '') {
           this.entryUrl = report.entryUrl;
           this.entryOrigin = report.entryOrigin;
           this.append('authenticated DSH entry is ready');
         }
-        if (report.status === 'failed' || report.timing?.frontendReady === true) {
-          this.clearPolling();
-        }
+        // Continue safe metrics polling after readiness/failure for native UI.
       }
     } catch (error) {
-      this.nodeState = '状态读取失败：' + error;
+      this.nodeState = '状态读取失败';
     }
   }
 
+  private updateCopyProgress(phase: string = 'copying'): void {
+    this.runtimeInstall = {
+      phase: phase, currentRuntimeDirectory: '', previousRuntimeDirectory: '', candidateRuntimeDirectory: '',
+      errorCode: '', files: this.copyFiles, bytes: this.copyBytes, totalFiles: 2,
+      totalBytes: this.copyTotalBytes, verifyMs: 0
+    };
+    this.hostReport = JSON.stringify(this.runtimeInstall, null, 2);
+  }
+
+  // getRawFd returns an HAP slice, not a standalone file: seek to its offset,
+  // bound every read by remaining length, and release through ResourceManager.
   private async extractRawFile(context: common.UIAbilityContext, rawPath: string, destination: string): Promise<void> {
-    const bytes = await context.resourceManager.getRawFileContent(rawPath);
-    if (bytes.byteLength === 0) {
-      throw new Error('rawfile is empty: ' + rawPath);
-    }
-    const destinationDirectory = destination.substring(0, destination.lastIndexOf('/'));
-    if (!fs.accessSync(destinationDirectory)) {
-      fs.mkdirSync(destinationDirectory, true);
-    }
+    const raw = await context.resourceManager.getRawFd(rawPath);
     const temporary = destination + '.tmp';
-    const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
-      let written = 0;
-      while (written < bytes.byteLength) {
-        const count = fs.writeSync(file.fd, bytes.slice(written).buffer);
-        if (count <= 0) {
-          throw new Error('rawfile write made no progress: ' + rawPath);
+      if (!Number.isSafeInteger(raw.length) || raw.length <= 0) {
+        throw new Error('RAWFILE_EMPTY');
+      }
+      const directory = destination.substring(0, destination.lastIndexOf('/'));
+      if (!fs.accessSync(directory)) { fs.mkdirSync(directory, true); }
+      const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.lseek(raw.fd, raw.offset, fs.WhenceType.SEEK_SET);
+        const buffer = new ArrayBuffer(65536);
+        let remaining = raw.length;
+        while (remaining > 0) {
+          this.assertStartupActive();
+          const count = await fs.read(raw.fd, buffer, { length: Math.min(buffer.byteLength, remaining) });
+          if (count <= 0 || count > remaining) { throw new Error('RAWFILE_TRUNCATED'); }
+          let written = 0;
+          while (written < count) {
+            const size = await fs.write(file.fd, buffer.slice(written, count));
+            if (size <= 0 || size > count - written) { throw new Error('RAWFILE_WRITE_FAILED'); }
+            written += size;
+            if (this.payloadCopyActive && rawPath.startsWith('runtime-payload/')) {
+              this.copyBytes += size;
+              this.updateCopyProgress();
+            }
+          }
+          remaining -= count;
         }
-        written += count;
+        fs.fsyncSync(file.fd);
+      } finally { fs.closeSync(file); }
+      fs.renameSync(temporary, destination);
+      if (this.payloadCopyActive && rawPath.startsWith('runtime-payload/')) {
+        this.copyFiles++;
+        this.updateCopyProgress();
       }
     } finally {
-      fs.closeSync(file);
+      try {
+        if (fs.accessSync(temporary)) { fs.unlinkSync(temporary); }
+      } finally { await context.resourceManager.closeRawFd(rawPath); }
     }
-    fs.renameSync(temporary, destination);
   }
 
-  private async prepareRuntimePayload(context: common.UIAbilityContext): Promise<void> {
-    const payloadDirectory = context.filesDir + '/runtime-payload';
-    const manifestPath = payloadDirectory + '/runtime-payload.json';
-    const archivePath = payloadDirectory + '/runtime-payload.tar.gz';
+  private assertStartupActive(): void {
+    if (AppStorage.get<boolean>('harmonyStartupTimedOut')) { throw new Error('STARTUP_TIMEOUT'); }
+  }
+
+  private async payloadValid(directory: string, manifestText: string, sha256: string, bytes: number): Promise<boolean> {
+    try {
+      const archive = directory + '/runtime-payload.tar.gz';
+      return fs.readTextSync(directory + '/runtime-payload.json') === manifestText &&
+        fs.statSync(archive).size === bytes && (await hash.hash(archive, 'sha256')).toLowerCase() === sha256;
+    } catch (error) { return false; }
+  }
+
+  private async prepareRuntimePayload(context: common.UIAbilityContext): Promise<string> {
+    const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
+    const payloadDirectory = parent + '/runtime-payload';
     const rawManifest = await context.resourceManager.getRawFileContent('runtime-payload/runtime-payload.json');
     const manifestText = util.TextDecoder.create('utf-8').decodeToString(rawManifest);
     const incoming = JSON.parse(manifestText) as RuntimePayloadManifest;
-    const incomingSha256 = incoming.archive?.sha256 || '';
-    if (incomingSha256 === '') {
-      throw new Error('runtime payload manifest is invalid');
+    const sha256 = incoming.archive?.sha256 || '';
+    const bytes = incoming.archive?.bytes || 0;
+    if (!/^[a-f0-9]{64}$/.test(sha256) || !Number.isSafeInteger(bytes) || bytes <= 0) {
+      throw new Error('RUNTIME_PAYLOAD_MANIFEST_INVALID');
     }
-    if (fs.accessSync(manifestPath) && fs.accessSync(archivePath)) {
+    const destination = payloadDirectory + '/' + sha256;
+    if (await this.payloadValid(destination, manifestText, sha256, bytes)) { return destination; }
+    fs.mkdirSync(payloadDirectory, true);
+    // A failed/corrupted cache is never trusted just because its manifest matches.
+    // Keep both files invisible until the complete pair has passed verification.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const staging = payloadDirectory + '/.' + sha256 + '-' + util.generateRandomUUID() + '.tmp';
+      fs.mkdirSync(staging);
       try {
-        const existing = JSON.parse(fs.readTextSync(manifestPath)) as RuntimePayloadManifest;
-        if (existing.archive?.sha256 === incomingSha256) {
-          return;
-        }
+        this.payloadCopyActive = true;
+        this.copyBytes = 0;
+        this.copyFiles = 0;
+        this.copyTotalBytes = bytes + rawManifest.byteLength;
+        this.updateCopyProgress();
+        await this.extractRawFile(context, 'runtime-payload/runtime-payload.tar.gz', staging + '/runtime-payload.tar.gz');
+        await this.extractRawFile(context, 'runtime-payload/runtime-payload.json', staging + '/runtime-payload.json');
+        this.updateCopyProgress('verifying-cache');
+        if (!await this.payloadValid(staging, manifestText, sha256, bytes)) { throw new Error('RUNTIME_PAYLOAD_CACHE_INVALID'); }
+        this.assertStartupActive();
+        if (fs.accessSync(destination)) { fs.rmdirSync(destination); }
+        fs.renameSync(staging, destination);
+        return destination;
       } catch (error) {
-        // A damaged payload cache is replaced below.
+        if (attempt === 1) { throw new Error('RUNTIME_PAYLOAD_CACHE_INVALID'); }
+      } finally {
+        this.payloadCopyActive = false;
+        if (fs.accessSync(staging)) { fs.rmdirSync(staging); }
       }
     }
-    fs.mkdirSync(payloadDirectory, true);
-    await this.extractRawFile(context, 'runtime-payload/runtime-payload.json', manifestPath);
-    await this.extractRawFile(context, 'runtime-payload/runtime-payload.tar.gz', archivePath);
+    throw new Error('RUNTIME_PAYLOAD_CACHE_INVALID');
   }
 
   private async startHost(): Promise<void> {
-    if (this.running || AppStorage.get<string>('harmonyHostRoot')) {
+    if (this.running || AppStorage.get<boolean>('harmonyHostAttempted')) {
       return;
     }
     this.running = true;
+    AppStorage.setOrCreate<boolean>('harmonyHostAttempted', true);
     this.clearPolling();
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const root = context.filesDir + '/host-' + Date.now();
-      fs.mkdirSync(root);
+      const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
+      const root = AppStorage.get<string>('harmonyHostRoot') || parent + '/host-' + Date.now();
+      fs.mkdirSync(root, true);
       this.rootPath = root;
       AppStorage.setOrCreate<string>('harmonyHostRoot', root);
+      this.refreshNodeStatus();
       const files: Array<[string, string]> = [
         ['node-runtime/boot-server.cjs', root + '/boot-server.cjs'],
         ['node-runtime/runtime-installer.cjs', root + '/runtime-installer.cjs'],
+        ['node-runtime/runtime-transactions.cjs', root + '/runtime-transactions.cjs'],
+        ['node-runtime/runtime-integrity.cjs', root + '/runtime-integrity.cjs'],
         ['node-runtime/host-readiness.cjs', root + '/host-readiness.cjs'],
         ['node-runtime/host-readiness/package.json', root + '/host-readiness/package.json'],
         ['node-runtime/host-readiness/index.mjs', root + '/host-readiness/index.mjs'],
@@ -228,98 +377,108 @@ struct Index {
       for (const entry of files) {
         await this.extractRawFile(context, entry[0], entry[1]);
       }
-      await this.prepareRuntimePayload(context);
+      const payloadDirectory = await this.prepareRuntimePayload(context);
+      this.assertStartupActive();
       const launchFile = fs.openSync(root + '/launch.json', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
         fs.writeSync(launchFile.fd, JSON.stringify({
           coldStartId: AppStorage.get<string>('harmonyColdStartId') || '',
-          runtimePayload: context.filesDir + '/runtime-payload/runtime-payload.tar.gz',
-          runtimePayloadManifest: context.filesDir + '/runtime-payload/runtime-payload.json'
+          preNodeElapsedMs: Math.max(0, systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) -
+            (AppStorage.get<number>('harmonyAbilityStartedAt') || 0)),
+          runtimePayload: payloadDirectory + '/runtime-payload.tar.gz',
+          runtimePayloadManifest: payloadDirectory + '/runtime-payload.json'
         }));
       }
       finally { fs.closeSync(launchFile); }
+      this.assertStartupActive();
       probe.startNode(root, root + '/boot-server.cjs');
       this.refreshNodeStatus();
       this.pollTimer = setInterval(() => this.refreshNodeStatus(), 500);
       this.append('Node host boot requested');
     } catch (error) {
-      this.append('host failed: ' + error);
+      const message = (error as Error).message;
+      const code = AppStorage.get<boolean>('harmonyStartupTimedOut') ? 'STARTUP_TIMEOUT' :
+        (this.safeCode(message) || 'HOST_PREPARATION_FAILED');
+      AppStorage.setOrCreate<string>('harmonyPreparationError', code);
+      this.nodeState = 'failed';
+      this.refreshInstallMetrics();
+      this.append('host failed: ' + code);
     } finally {
       this.running = false;
     }
   }
 
   build() {
-    Stack({ alignContent: Alignment.Center }) {
-      if (this.entryUrl === '') {
-        Column({ space: 10 }) {
-          Text('DSH HarmonyOS Host').fontSize(22).fontWeight(FontWeight.Bold)
-          Text('P2：内嵌 Node 进程内启动 DSH 宿主').fontSize(13)
-          Text('需要 files/dsh-runtime 预置依赖树；不读取桌面酒馆数据。').fontSize(12)
-          Row({ space: 8 }) {
-            Button('启动 DSH 宿主').enabled(!this.running).onClick(() => {
-              this.startHost();
-            })
-            Button('复制状态').onClick(() => {
-              this.copyReport();
-            })
-          }
-          Text('目录：' + (this.rootPath === '' ? '尚未创建' : this.rootPath)).fontSize(12)
-          Text('Node：' + this.nodeState).fontSize(13)
-          Text('启动阶段报告').fontWeight(FontWeight.Bold)
-          Scroll() {
-            Text(this.hostReport).fontSize(12).copyOption(CopyOptions.InApp)
-          }
-          .height(220)
-          .width('100%')
-          Text('UI 日志').fontWeight(FontWeight.Bold)
-          Text(this.uiLog === '' ? '暂无' : this.uiLog).fontSize(12).copyOption(CopyOptions.InApp)
-          Text(this.copyStatus).fontSize(12)
-        }
-        .padding(16)
-        .width('100%')
-        .height('100%')
-        .alignItems(HorizontalAlign.Start)
-      } else {
-        Web({ src: this.entryUrl, controller: this.controller, renderMode: RenderMode.SYNC_RENDER })
-          .javaScriptAccess(true)
-          .domStorageAccess(true)
-          .databaseAccess(true)
-          .fileAccess(false)
-          .enableAutoFill(false)
-          .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
-            this.chooseImport(event);
-            return true;
-          })
-          .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
-            const url: string = event.data.getRequestUrl();
-            const websocketOrigin = this.entryOrigin.replace('http://', 'ws://');
-            const allowed = url === 'about:blank' || url === this.entryOrigin ||
-              url.startsWith(this.entryOrigin + '/') || url.startsWith(this.entryOrigin + '?') ||
-              url.startsWith(websocketOrigin + '/');
-            if (!allowed) { this.append('已阻止非本机导航：' + url); }
-            return !allowed;
-          })
-          .onConsole((event: OnConsoleEvent): boolean => {
-            const message = event.message.getMessage();
-            if (event.message.getMessageLevel() === MessageLevel.Error || message.includes('[connection]') || message.includes('transport failure') || message.includes('api gateway')) {
-              this.append('web-console: ' + message.slice(0, 2000));
+    Column() {
+      // This native toolbar remains outside ArkWeb, including after readiness.
+      Row({ space: 8 }) {
+        Button('原生版本与安装状态').onClick(() => {
+          this.showNativeStatus = !this.showNativeStatus;
+          this.refreshNodeStatus();
+        })
+        Button('复制安全摘要').onClick(() => { this.copyReport(); })
+      }.padding(8).width('100%')
+      if (this.showNativeStatus) {
+        Scroll() {
+          Column({ space: 6 }) {
+            Text('Node ' + (this.nativeVersions.node || 'unknown') + ' / V8 ' +
+              (this.nativeVersions.v8 || 'unknown') + ' / libuv ' + (this.nativeVersions.uv || 'unknown')).fontSize(12)
+            Text('Node：' + this.nodeState).fontSize(12)
+            Text(this.hostReport).fontSize(12)
+            Row({ space: 8 }) {
+              Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })
+              Button('下次启动回退').onClick(() => { this.requestOperation('rollback'); })
             }
-            return false;
-          })
-          .onErrorReceive((event: OnErrorReceiveEvent): void => {
-            this.append('网页资源失败：' + event.request.getRequestUrl() + ' ' + event.error.getErrorInfo());
-          })
-          .onPageEnd((): void => {
-            try {
-              this.controller.clearHistory();
-            } catch (error) {
-              // History may not exist yet during startup.
-            }
-          })
+            Text(this.copyStatus).fontSize(12)
+          }.padding(8).width('100%').alignItems(HorizontalAlign.Start)
+        }.height(240).width('100%')
       }
-    }
-    .width('100%')
-    .height('100%')
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.entryUrl === '') {
+          Column({ space: 10 }) {
+            Text('DSH HarmonyOS Host').fontSize(22).fontWeight(FontWeight.Bold)
+            Text('正在准备运行环境；操作将在下次冷启动执行，不会热重启。').fontSize(13)
+            Text(this.nodeState).fontSize(12)
+          }.padding(16).width('100%')
+        } else {
+          Web({ src: this.entryUrl, controller: this.controller, renderMode: RenderMode.SYNC_RENDER })
+            .javaScriptAccess(true)
+            .domStorageAccess(true)
+            .databaseAccess(true)
+            .fileAccess(false)
+            .enableAutoFill(false)
+            .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
+              this.chooseImport(event);
+              return true;
+            })
+            .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
+              const url: string = event.data.getRequestUrl();
+              const websocketOrigin = this.entryOrigin.replace('http://', 'ws://');
+              const allowed = url === 'about:blank' || url === this.entryOrigin ||
+                url.startsWith(this.entryOrigin + '/') || url.startsWith(this.entryOrigin + '?') ||
+                url.startsWith(websocketOrigin + '/');
+              if (!allowed) { this.append('已阻止非本机导航：' + url); }
+              return !allowed;
+            })
+            .onConsole((event: OnConsoleEvent): boolean => {
+              const message = event.message.getMessage();
+              if (event.message.getMessageLevel() === MessageLevel.Error || message.includes('[connection]') || message.includes('transport failure') || message.includes('api gateway')) {
+                this.append('web-console: ' + message.slice(0, 2000));
+              }
+              return false;
+            })
+            .onErrorReceive((event: OnErrorReceiveEvent): void => {
+              this.append('网页资源失败：' + event.request.getRequestUrl() + ' ' + event.error.getErrorInfo());
+            })
+            .onPageEnd((): void => {
+              try {
+                this.controller.clearHistory();
+              } catch (error) {
+                // History may not exist yet during startup.
+              }
+            })
+        }
+      }.width('100%').layoutWeight(1)
+    }.width('100%').height('100%')
   }
 }
