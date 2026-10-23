@@ -1,4 +1,5 @@
 		function createTavernHelperScriptRuntime(options) {
+            if (typeof assertTavernBrowserScripts === "function") assertTavernBrowserScripts();
             let foreground = !options || options.foreground !== false;
 			const hostWindow = options && options.window || window;
 			const hostDocument = options && options.document || document;

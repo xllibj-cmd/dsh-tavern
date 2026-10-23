@@ -6,6 +6,16 @@ window.__ModuleLoader__.load({
 		var exports = module.exports;
 			Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 			let React = require("react");
+        // Captured before any card is rendered; only the native host sets this boot declaration.
+        const TAVERN_HARMONY_BASIC = globalThis.__DSH_HARMONY_CAPABILITIES__?.mode === "harmonyos-basic";
+        function tavernHarmonyBasic() { return TAVERN_HARMONY_BASIC; }
+        function assertTavernBrowserScripts() {
+            if (TAVERN_HARMONY_BASIC) throw new Error("harmonyos-basic: card scripts/templates are unavailable");
+        }
+        function tavernStaticPhoneDocument(value) {
+            const text = String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+            return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>body{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}</style></head><body>' + text + '</body></html>';
+        }
 			let DshUi = require("@deepseek-ai/dsh-client-ui-primitives");
 
 		// @include crypto-digest.js

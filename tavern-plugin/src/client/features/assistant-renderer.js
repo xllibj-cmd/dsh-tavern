@@ -735,16 +735,17 @@
 				return shown ? React.createElement(SceneImageAction, { key: props.sessionId + ":" + turn, sessionId: props.sessionId, turn: turn }) : null;
 			}
 			function register(input) {
-				const scriptOwner = createTavernScriptSessionOwner({ sessions: input.ctx.sessions, executeSlash: createTavernFrameSlashExecutor(input.ctx) });
+				const scriptOwner = TAVERN_HARMONY_BASIC ? null : createTavernScriptSessionOwner({ sessions: input.ctx.sessions, executeSlash: createTavernFrameSlashExecutor(input.ctx) });
 				const executeSlash = createTavernFrameSlashExecutor(input.ctx);
 				input.ctx.effect(function () {
-					scriptOwner.start();
+					if (!scriptOwner) return;
+                    scriptOwner.start();
 					return function () { scriptOwner.dispose(); };
 				}, "dsh-tavern: game script owner");
 				input.ctx.effect(function () {
 					return input.slots.inject("conversation.session.header.actions", function () { return input.slots.register({
 						name: "conversation.session.header.actions", id: "dsh-tavern-script-runtime", order: -140, label: "人物卡脚本运行时"
-					}, function () { return React.createElement(TavernScriptRuntime, { owner: scriptOwner }); }); });
+					}, function () { return scriptOwner ? React.createElement(TavernScriptRuntime, { owner: scriptOwner }) : null; }); });
 				}, "dsh-tavern: conversation script lifecycle");
 				input.ctx.effect(function () {
 					return input.slots.inject("conversation.chat.node", function () { return input.slots.register({

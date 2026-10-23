@@ -58,6 +58,7 @@
 
 
 		function buildOpeningPreviewDocument(value) {
+            if (typeof tavernHarmonyBasic === "function" && tavernHarmonyBasic()) return tavernStaticPhoneDocument(value);
 			const source = String(value || "");
 			const content = rewriteTavernStaticMarkup(isHtmlOpening(source)
 				? source
@@ -202,6 +203,7 @@
 		}
 
 		function buildTavernFrameDocument(input) {
+            if (typeof tavernHarmonyBasic === "function" && tavernHarmonyBasic()) return tavernStaticPhoneDocument(input && (input.content ?? input.html));
 			const html = rewriteTavernStaticMarkup(String(input && (input.content !== undefined ? input.content : input.html) || ""));
 			const sizing = tavernFrameSizing(html, input && input.frameSizing, input && input.persistent ? input.panelId : undefined);
             const token = JSON.stringify(String(input && input.token || "")).replace(/</g, "\\u003c");

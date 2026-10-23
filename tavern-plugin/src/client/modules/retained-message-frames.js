@@ -111,7 +111,8 @@ function createRetainedTavernFrames(options) {
                 frame.className = "dsh-tavern-message-frame";
                 frame.__dshTavernSessionId = record.sessionId;
                 frame.referrerPolicy = "no-referrer";
-                if (!descriptor.trustedCardMode) frame.setAttribute("sandbox", "allow-scripts");
+                if (typeof tavernHarmonyBasic === "function" && tavernHarmonyBasic()) frame.setAttribute("sandbox", "");
+                else if (!descriptor.trustedCardMode) frame.setAttribute("sandbox", "allow-scripts");
                 frame.srcdoc = descriptor.html;
                 if (retirements.has(record.key)) frame.addEventListener("load", function () { successorLoaded(record); }, { once: true });
                 item = { node: frame, descriptor: descriptor };

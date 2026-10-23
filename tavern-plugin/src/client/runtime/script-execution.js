@@ -1,4 +1,5 @@
 		function createTavernScriptExecutionModule(options) {
+            if (typeof assertTavernBrowserScripts === "function") assertTavernBrowserScripts();
 			const hostWindow = options && options.window || window;
 			const invoke = options && options.rpc || rpc;
 			const signals = options && options.signals || tavernSessionSignals;
@@ -267,6 +268,7 @@
 		const tavernSessionRetention = createTavernSessionRetention({ window: window });
 
 		function createTavernScriptSessionOwner(options) {
+            if (typeof assertTavernBrowserScripts === "function") assertTavernBrowserScripts();
 			const hostWindow = options.window || window;
 			const sessions = options.sessions;
 			const views = options.liveView || liveTavernView;

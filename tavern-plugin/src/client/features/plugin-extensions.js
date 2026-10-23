@@ -312,6 +312,7 @@
 				return entry;
 			}
 			async function refresh(sessionId) {
+                if (TAVERN_HARMONY_BASIC) return;
 				const entry = entryFor(sessionId);
 				const requested = ++entry.revision;
 				try {

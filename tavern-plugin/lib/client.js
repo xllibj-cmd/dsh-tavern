@@ -123,6 +123,16 @@ window.__ModuleLoader__.load({
 		var exports = module.exports;
 			Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 			let React = require("react");
+        // Captured before any card is rendered; only the native host sets this boot declaration.
+        const TAVERN_HARMONY_BASIC = globalThis.__DSH_HARMONY_CAPABILITIES__?.mode === "harmonyos-basic";
+        function tavernHarmonyBasic() { return TAVERN_HARMONY_BASIC; }
+        function assertTavernBrowserScripts() {
+            if (TAVERN_HARMONY_BASIC) throw new Error("harmonyos-basic: card scripts/templates are unavailable");
+        }
+        function tavernStaticPhoneDocument(value) {
+            const text = String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+            return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>body{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}</style></head><body>' + text + '</body></html>';
+        }
 			let DshUi = require("@deepseek-ai/dsh-client-ui-primitives");
 
 		// SHA-256 fallback adapted from PR #113; scoped to card frames without native SubtleCrypto.
@@ -4423,6 +4433,7 @@ function tavernModelRefusalNotice(text) {
 
 
 		function buildOpeningPreviewDocument(value) {
+            if (typeof tavernHarmonyBasic === "function" && tavernHarmonyBasic()) return tavernStaticPhoneDocument(value);
 			const source = String(value || "");
 			const content = rewriteTavernStaticMarkup(isHtmlOpening(source)
 				? source
@@ -5786,6 +5797,7 @@ function tavernModelRefusalNotice(text) {
 		}
 
 		function buildTavernFrameDocument(input) {
+            if (typeof tavernHarmonyBasic === "function" && tavernHarmonyBasic()) return tavernStaticPhoneDocument(input && (input.content ?? input.html));
 			const html = rewriteTavernStaticMarkup(String(input && (input.content !== undefined ? input.content : input.html) || ""));
 			const sizing = tavernFrameSizing(html, input && input.frameSizing, input && input.persistent ? input.panelId : undefined);
             const token = JSON.stringify(String(input && input.token || "")).replace(/</g, "\\u003c");
@@ -8091,6 +8103,7 @@ function bindTavernFontZoom(node, win) {
         }
 
         function buildTavernHelperScriptDocument(input) {
+            if (typeof assertTavernBrowserScripts === "function") assertTavernBrowserScripts();
 			const parts = buildTavernHelperScriptParts(input);
 			return '<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
 				+ '<meta http-equiv="Content-Security-Policy" content="default-src https: http: data: blob:; script-src \'unsafe-inline\' \'unsafe-eval\' https: http: data: blob:; connect-src https: http: wss: data: blob:; img-src https: http: data: blob:; style-src \'unsafe-inline\' https: http:; object-src \'none\'; base-uri \'none\'; form-action \'none\'">'
@@ -8098,6 +8111,7 @@ function bindTavernFontZoom(node, win) {
         }
 
 		function createTavernHelperScriptRuntime(options) {
+            if (typeof assertTavernBrowserScripts === "function") assertTavernBrowserScripts();
             let foreground = !options || options.foreground !== false;
 			const hostWindow = options && options.window || window;
 			const hostDocument = options && options.document || document;
@@ -8998,6 +9012,7 @@ function bindTavernFontZoom(node, win) {
 		// The execution owner holds the lease, signal subscription and sandbox as one lifetime.
 		// A new session (including A -> B -> A) gets a distinct lease identity.
 		function createTavernScriptExecutionModule(options) {
+            if (typeof assertTavernBrowserScripts === "function") assertTavernBrowserScripts();
 			const hostWindow = options && options.window || window;
 			const invoke = options && options.rpc || rpc;
 			const signals = options && options.signals || tavernSessionSignals;
@@ -9449,6 +9464,7 @@ function bindTavernFontZoom(node, win) {
 		const tavernSessionRetention = createTavernSessionRetention({ window: window });
 
 		function createTavernScriptSessionOwner(options) {
+            if (typeof assertTavernBrowserScripts === "function") assertTavernBrowserScripts();
 			const hostWindow = options.window || window;
 			const sessions = options.sessions;
 			const views = options.liveView || liveTavernView;
@@ -10405,7 +10421,8 @@ function bindTavernFontZoom(node, win) {
 		                frame.className = "dsh-tavern-message-frame";
 		                frame.__dshTavernSessionId = record.sessionId;
 		                frame.referrerPolicy = "no-referrer";
-		                if (!descriptor.trustedCardMode) frame.setAttribute("sandbox", "allow-scripts");
+		                if (typeof tavernHarmonyBasic === "function" && tavernHarmonyBasic()) frame.setAttribute("sandbox", "");
+		                else if (!descriptor.trustedCardMode) frame.setAttribute("sandbox", "allow-scripts");
 		                frame.srcdoc = descriptor.html;
 		                if (retirements.has(record.key)) frame.addEventListener("load", function () { successorLoaded(record); }, { once: true });
 		                item = { node: frame, descriptor: descriptor };
@@ -11016,6 +11033,7 @@ function bindTavernFontZoom(node, win) {
 				return entry;
 			}
 			async function refresh(sessionId) {
+                if (TAVERN_HARMONY_BASIC) return;
 				const entry = entryFor(sessionId);
 				const requested = ++entry.revision;
 				try {
@@ -11533,7 +11551,7 @@ function bindTavernFontZoom(node, win) {
 		})();
 
 		function useTavernCast(sessionId, turn, enabled) {
-			const active = Boolean(enabled && sessionId && turn > 0);
+			const active = !TAVERN_HARMONY_BASIC && Boolean(enabled && sessionId && turn > 0);
 			const subscribe = React.useCallback(function (listener) { return active ? tavernCastStore.subscribe(sessionId, listener) : function () {}; }, [sessionId, active]);
 			const version = React.useSyncExternalStore(subscribe, function () { return active ? tavernCastStore.version(sessionId) : 0; });
 			React.useEffect(function () { if (active) tavernCastStore.load(sessionId, turn); }, [sessionId, turn, active, version]);
@@ -12299,6 +12317,7 @@ function bindTavernFontZoom(node, win) {
         }
 
 		function TavernMessageFrame(props) {
+            if (typeof tavernHarmonyBasic === "function" && tavernHarmonyBasic()) return React.createElement("div", { className: "dsh-tavern-static-phone-message", style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, String(props.content ?? props.html ?? ""));
             if (props.sessionId && window.document?.body && typeof window.document.body.moveBefore === "function") {
                 return React.createElement(TavernRetainedMessageFrame, props);
             }
@@ -12353,7 +12372,7 @@ function bindTavernFontZoom(node, win) {
 					className: "dsh-tavern-message-frame",
 					title: hidden ? "正在准备人物卡消息界面" : "人物卡消息界面",
 					"aria-hidden": hidden || undefined,
-					sandbox: document.trustedCardMode ? undefined : "allow-scripts",
+					sandbox: TAVERN_HARMONY_BASIC ? "" : document.trustedCardMode ? undefined : "allow-scripts",
 					referrerPolicy: "no-referrer",
 					loading: "lazy",
 					srcDoc: document.html,
@@ -13444,16 +13463,17 @@ function bindTavernFontZoom(node, win) {
 				return shown ? React.createElement(SceneImageAction, { key: props.sessionId + ":" + turn, sessionId: props.sessionId, turn: turn }) : null;
 			}
 			function register(input) {
-				const scriptOwner = createTavernScriptSessionOwner({ sessions: input.ctx.sessions, executeSlash: createTavernFrameSlashExecutor(input.ctx) });
+				const scriptOwner = TAVERN_HARMONY_BASIC ? null : createTavernScriptSessionOwner({ sessions: input.ctx.sessions, executeSlash: createTavernFrameSlashExecutor(input.ctx) });
 				const executeSlash = createTavernFrameSlashExecutor(input.ctx);
 				input.ctx.effect(function () {
-					scriptOwner.start();
+					if (!scriptOwner) return;
+                    scriptOwner.start();
 					return function () { scriptOwner.dispose(); };
 				}, "dsh-tavern: game script owner");
 				input.ctx.effect(function () {
 					return input.slots.inject("conversation.session.header.actions", function () { return input.slots.register({
 						name: "conversation.session.header.actions", id: "dsh-tavern-script-runtime", order: -140, label: "人物卡脚本运行时"
-					}, function () { return React.createElement(TavernScriptRuntime, { owner: scriptOwner }); }); });
+					}, function () { return scriptOwner ? React.createElement(TavernScriptRuntime, { owner: scriptOwner }) : null; }); });
 				}, "dsh-tavern: conversation script lifecycle");
 				input.ctx.effect(function () {
 					return input.slots.inject("conversation.chat.node", function () { return input.slots.register({
@@ -14149,6 +14169,7 @@ function bindTavernFontZoom(node, win) {
 				return function () { playPrewarmRef.current.cancel(); };
 			}, []);
 			React.useEffect(function () {
+                if (TAVERN_HARMONY_BASIC) return;
 				let stopped = false;
 				let received = false;
 				let pending = false;
@@ -15041,7 +15062,7 @@ function bindTavernFontZoom(node, win) {
 			const updateHostLabel = updateStatus.phase === "package-managed" ? "插件安装版" : updateStatus.host === "desktop" ? "Desktop 版" : (updateStatus.host === "android" ? "Android 版" : "命令行版");
 			const checkingOrRunning = isUpdateBusy(updateStatus);
 			const cancelSupported = ["running", "cancelling"].includes(updateStatus.phase) && updateStatus.cancellable === true;
-			const updateActions = updateStatus.phase === "package-managed"
+			const updateActions = TAVERN_HARMONY_BASIC ? null : updateStatus.phase === "package-managed"
 				? h("details", { className: "dsh-tavern-update-actions" },
 					h("summary", { className: "dsh-tavern-update-button" }, "查看更新命令"),
 					h("code", { style: { display: "block", overflowWrap: "anywhere", userSelect: "text" } }, updateStatus.updateCommand))
@@ -15056,7 +15077,7 @@ function bindTavernFontZoom(node, win) {
 				h("div", { className: "dsh-tavern-side-head" }, h("div", { className: "dsh-tavern-side-brand dsh-tavern-lockup", role: "img", "aria-label": "DSH Tavern" }), props.embedded ? null : h("button", { className: "dsh-tavern-side-icon", title: "收起侧栏", onClick: props.toggleSidebar }, "◧")),
 				h("div", { className: "dsh-tavern-mode-switch" + (compatibilityAvailable ? " compatibility-enabled" : "") },
 					h("button", { className: uiMode === "play" && requestMode === "dsh" ? "active" : "", disabled: busy, onClick: function () { switchPlayRequestMode("dsh"); } }, "游玩"),
-					h("button", { className: uiMode === "card" ? "active" : "", disabled: busy, onClick: function () { switchMode("card"); } }, "卡片")
+					!TAVERN_HARMONY_BASIC ? h("button", { className: uiMode === "card" ? "active" : "", disabled: busy, onClick: function () { switchMode("card"); } }, "卡片") : null
 				),
 				h("button", { className: "dsh-tavern-side-new", disabled: busy, onClick: function () { openPicker(); } }, uiMode === "play" ? (openingPicker ? "继续开局 · " + openingPicker.card.name : requestMode === "sillytavern" ? "＋ 选择人物卡 · 新开silly 对话" : "＋ 选择人物卡 · 新开游玩") : "＋ 新建卡片工作台对话"),
 				uiMode === "play" && requestMode === "sillytavern" ? h("div", { className: "dsh-tavern-compatibility-notice" },
@@ -15178,7 +15199,7 @@ function bindTavernFontZoom(node, win) {
 			React.useEffect(function () {
 				let active = true, timer, revision = 0, missingRetries = 0, autoWaits = 0;
 				setState(null);
-				if (!sessionId || !turn) return;
+				if (TAVERN_HARMONY_BASIC || !sessionId || !turn) return;
 				async function refresh(event) {
 					if (event && event.detail && event.detail.sessionId !== sessionId) return;
 					const requested = ++revision;
@@ -15212,6 +15233,7 @@ function bindTavernFontZoom(node, win) {
 		// Each turn's action row: generate, retry or regenerate a turn without a picture.
 		// Pictures, repaint, cancel and save recovery stay under the picture itself.
 		function SceneImageAction(props) {
+            if (TAVERN_HARMONY_BASIC) return null;
 			const askConfirm = useTavernConfirm(props.sessionId);
 			const [busy, setBusy] = React.useState(false);
 			const requestRef = React.useRef(null);

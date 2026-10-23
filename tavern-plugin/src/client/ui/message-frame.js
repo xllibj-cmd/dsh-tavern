@@ -227,6 +227,7 @@
         }
 
 		function TavernMessageFrame(props) {
+            if (typeof tavernHarmonyBasic === "function" && tavernHarmonyBasic()) return React.createElement("div", { className: "dsh-tavern-static-phone-message", style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, String(props.content ?? props.html ?? ""));
             if (props.sessionId && window.document?.body && typeof window.document.body.moveBefore === "function") {
                 return React.createElement(TavernRetainedMessageFrame, props);
             }
@@ -281,7 +282,7 @@
 					className: "dsh-tavern-message-frame",
 					title: hidden ? "正在准备人物卡消息界面" : "人物卡消息界面",
 					"aria-hidden": hidden || undefined,
-					sandbox: document.trustedCardMode ? undefined : "allow-scripts",
+					sandbox: TAVERN_HARMONY_BASIC ? "" : document.trustedCardMode ? undefined : "allow-scripts",
 					referrerPolicy: "no-referrer",
 					loading: "lazy",
 					srcDoc: document.html,

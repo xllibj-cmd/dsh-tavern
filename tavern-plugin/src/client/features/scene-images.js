@@ -15,7 +15,7 @@
 			React.useEffect(function () {
 				let active = true, timer, revision = 0, missingRetries = 0, autoWaits = 0;
 				setState(null);
-				if (!sessionId || !turn) return;
+				if (TAVERN_HARMONY_BASIC || !sessionId || !turn) return;
 				async function refresh(event) {
 					if (event && event.detail && event.detail.sessionId !== sessionId) return;
 					const requested = ++revision;
@@ -49,6 +49,7 @@
 		// Each turn's action row: generate, retry or regenerate a turn without a picture.
 		// Pictures, repaint, cancel and save recovery stay under the picture itself.
 		function SceneImageAction(props) {
+            if (TAVERN_HARMONY_BASIC) return null;
 			const askConfirm = useTavernConfirm(props.sessionId);
 			const [busy, setBusy] = React.useState(false);
 			const requestRef = React.useRef(null);

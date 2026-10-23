@@ -69,7 +69,7 @@
 		})();
 
 		function useTavernCast(sessionId, turn, enabled) {
-			const active = Boolean(enabled && sessionId && turn > 0);
+			const active = !TAVERN_HARMONY_BASIC && Boolean(enabled && sessionId && turn > 0);
 			const subscribe = React.useCallback(function (listener) { return active ? tavernCastStore.subscribe(sessionId, listener) : function () {}; }, [sessionId, active]);
 			const version = React.useSyncExternalStore(subscribe, function () { return active ? tavernCastStore.version(sessionId) : 0; });
 			React.useEffect(function () { if (active) tavernCastStore.load(sessionId, turn); }, [sessionId, turn, active, version]);
