@@ -115,3 +115,21 @@ test('lazy candidate rejects missing/protected/existing destination and drift be
     assert.equal(existsSync(destination + '.staging'), false);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
+
+test('candidate rejects linked registry inputs without ever patching the external baseline', { skip: !existsSync(source) }, async () => {
+  const f = await candidateFixture();
+  try {
+    const fs = await import('node:fs/promises');
+    const { createHash } = await import('node:crypto');
+    const external = join(f.root, 'external-registry.js');
+    const original = readFileSync(join(f.input, f.client));
+    await fs.writeFile(external, original);
+    await fs.rm(join(f.input, f.client));
+    await fs.symlink(external, join(f.input, f.client));
+    const destination = join(f.root, 'safe-candidate');
+    await assert.rejects(execFileAsync(process.execPath, [script, '--source', f.input, '--destination', destination, '--client-modules-lazy-map']), /linked patch input/);
+    assert.deepEqual(readFileSync(external), original);
+    assert.equal(existsSync(destination), false);
+    assert.equal(existsSync(destination + '.staging'), false);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});

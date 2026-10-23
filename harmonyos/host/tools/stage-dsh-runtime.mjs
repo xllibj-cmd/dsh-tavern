@@ -7,7 +7,7 @@
  * DSH version, lock digest, file count, and applied shims in runtime-manifest.json.
  */
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -42,6 +42,15 @@ if (lazyMaps) {
       || protectedRoots.some(root => overlaps(candidate, root))) {
     throw new Error('Lazy maps require an explicit, new, non-overlapping candidate destination');
   }
+  // Reject linked patch inputs rather than trusting cp's platform-dependent
+  // dereference behavior. A copied link may still refer to the source payload.
+  for (const relativePath of [clientModulesPath, ...(loopbackNetwork ? [connectionPath] : [])]) {
+    let current = source;
+    for (const part of relativePath.split('/')) {
+      current = join(current, part);
+      if (lstatSync(current).isSymbolicLink()) throw new Error('Candidate linked patch input is forbidden');
+    }
+  }
   const { patchClientModules } = await import(pathToFileURL(join(host, 'payload/client-modules-lazy-patch.mjs')));
   // Fail closed before creating a staging tree, not after publication.
   clientModulesPatch = patchClientModules(readFileSync(join(source, clientModulesPath), 'utf8'));
@@ -70,10 +79,11 @@ if (dshVersion !== adaptedVersion) {
 const staging = destination + '.staging';
 rmSync(staging, { recursive: true, force: true });
 mkdirSync(resolve(staging, '..'), { recursive: true });
-cpSync(source, staging, { recursive: true, verbatimSymlinks: false });
+cpSync(source, staging, { recursive: true, verbatimSymlinks: false, dereference: lazyMaps });
 
 if (clientModulesPatch) {
   const target = join(staging, clientModulesPath);
+  if (!realpathSync(target).startsWith(realpathSync(staging) + sep)) throw new Error('Candidate patch target escapes staging');
   // Check the copied bytes too; a source change during copy cannot bypass the guard.
   const copiedDigest = createHash('sha256').update(readFileSync(target)).digest('hex');
   if (copiedDigest !== clientModulesPatch.audit.beforeSha256) {
@@ -85,6 +95,7 @@ if (clientModulesPatch) {
 
 if (connectionPatch) {
   const target = join(staging, connectionPath);
+  if (!realpathSync(target).startsWith(realpathSync(staging) + sep)) throw new Error('Candidate patch target escapes staging');
   if (createHash('sha256').update(readFileSync(target)).digest('hex') !== connectionPatch.audit.beforeSha256) {
     rmSync(staging, { recursive: true, force: true });
     throw new Error('Client connection changed during staging');
