@@ -128,6 +128,13 @@ async function resolveRuntime(options={}) {
   require('./runtime-integrity.cjs').assertManagedParent(parent);
   const state=await load(parent,onProgress);
   const emit=extra=>onProgress(summary(state,extra));
+  const priorTimeout=/^host-[a-zA-Z0-9-]+$/.test(state.hostDirectory || '') && fs.existsSync(path.join(parent,state.hostDirectory,'startup-timeout.json'));
+  if (state.phase === 'booting' || (priorTimeout && ['preparing','extracting','published'].includes(state.phase))) {
+    if(state.candidate?.payloadSha256 && !state.blocked.includes(state.candidate.payloadSha256)) state.blocked.push(state.candidate.payloadSha256);
+    state.phase='failed';state.errorCode='CANDIDATE_INTERRUPTED';state.requestedAction='';
+    if(/^host-[a-zA-Z0-9-]+$/.test(state.hostDirectory || '') && fs.existsSync(path.join(parent,state.hostDirectory,'startup-timeout.json'))) state.errorCode='STARTUP_TIMEOUT';
+    save(parent,state,checkpoint);
+  }
   const operation=read(path.join(parent,OP));
   let retry=false;
   if(operation && operation.id !== state.operationId) {
@@ -137,13 +144,6 @@ async function resolveRuntime(options={}) {
     state.requestedAction=operation.action;
     save(parent,state,checkpoint); // intent remains durable if process dies before completion
   } else retry=state.requestedAction === 'retry';
-  const priorTimeout=/^host-[a-zA-Z0-9-]+$/.test(state.hostDirectory || '') && fs.existsSync(path.join(parent,state.hostDirectory,'startup-timeout.json'));
-  if (state.phase === 'booting' || (priorTimeout && ['preparing','extracting','published'].includes(state.phase))) {
-    if(state.candidate?.payloadSha256 && !state.blocked.includes(state.candidate.payloadSha256)) state.blocked.push(state.candidate.payloadSha256);
-    state.phase='failed';state.errorCode='CANDIDATE_INTERRUPTED';state.requestedAction='';
-    if(/^host-[a-zA-Z0-9-]+$/.test(state.hostDirectory || '') && fs.existsSync(path.join(parent,state.hostDirectory,'startup-timeout.json'))) state.errorCode='STARTUP_TIMEOUT';
-    save(parent,state,checkpoint);
-  }
   if(state.requestedAction === 'rollback') {
     if(!state.previous) {state.requestedAction='';state.errorCode='ROLLBACK_UNAVAILABLE';save(parent,state);throw Error('ROLLBACK_UNAVAILABLE');}
     try { await verify(parent,state.previous,onProgress); }
@@ -154,7 +154,7 @@ async function resolveRuntime(options={}) {
     state.candidate=null;state.phase='confirmed';state.requestedAction='';
     save(parent,state,checkpoint);mirror(parent,state.current);
   }
-  if(state.errorCode === 'LEGACY_RUNTIME_UNVERIFIABLE' && !retry) throw Error('LEGACY_RUNTIME_UNVERIFIABLE');
+  if(state.unverifiableLegacyRuntimeDirectory && !state.current && !retry) throw Error('LEGACY_RUNTIME_UNVERIFIABLE');
   const payload=launch.runtimePayloadManifest ? require('./runtime-installer.cjs').validatePayloadManifest(read(launch.runtimePayloadManifest)) : null;
   const same=payload && state.current?.payloadSha256 === payload.archive.sha256;
   if (!retry && (same || !payload || state.blocked.includes(payload.archive.sha256) || state.current?.mode === 'web')) {
@@ -166,10 +166,16 @@ async function resolveRuntime(options={}) {
     } catch(error) {
       if(state.current.payloadSha256 && !state.blocked.includes(state.current.payloadSha256)) state.blocked.push(state.current.payloadSha256);
       state.errorCode='RUNTIME_INTEGRITY_FAILED';state.phase='failed';
+      state.current=null;
       if(state.previous) {
-        await verify(parent,state.previous,onProgress);
-        state.current=state.previous;state.previous=null;
-      } else state.current=null;
+        try {
+          await verify(parent,state.previous,onProgress);
+          state.current=state.previous;state.previous=null;
+        } catch(previousError) {
+          state.errorCode='ROLLBACK_INTEGRITY_FAILED';
+          save(parent,state,checkpoint);throw previousError;
+        }
+      }
       save(parent,state,checkpoint);throw error;
     }
   }

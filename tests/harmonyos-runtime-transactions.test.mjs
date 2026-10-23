@@ -198,3 +198,13 @@ test('unverifiable legacy P2 is retained and requires explicit repair instead of
  assert.equal((await f.state()).previous,null);
  assert.equal(JSON.parse(await readFile(path.join(f.parent,'dsh-runtime/runtime-manifest.json'),'utf8')).source,'legacy');
 });
+
+test('two damaged releases persist failure without trusting either directory or erasing evidence',async t=>{
+ const f=await fixture(t),a=await f.payload(13,'alpha'),b=await f.payload(14,'bravo');
+ f.commit(await f.resolve(a,'a'),'a');f.commit(await f.resolve(b,'b'),'b');
+ for(const p of [a,b])await writeFile(path.join(f.parent,p.manifest.runtimeDirectory,'one.txt'),'WRONG');
+ await assert.rejects(f.resolve(b,'c'),/RUNTIME_TREE_MISMATCH/);
+ assert.equal((await f.state()).phase,'failed');assert.equal((await f.state()).current,null);
+ await assert.rejects(f.resolve(b,'d'),/RUNTIME_INSTALL_BLOCKED_AFTER_FAILURE/);
+ for(const p of [a,b])assert.equal(await readFile(path.join(f.parent,p.manifest.runtimeDirectory,'one.txt'),'utf8'),'WRONG');
+});
