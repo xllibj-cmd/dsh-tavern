@@ -43,4 +43,5 @@ if (nativeLibraries.length !== 1 || nativeLibraries[0] !== 'libnode.so.137') {
 run([path.join(contents, 'tools/ohpm/bin/pm-cli.js'), 'install']);
 run([path.join(contents, 'tools/hvigor/bin/hvigorw.js'), '--mode', 'module', '-p', 'product=default',
   '-p', 'module=entry@default', 'assembleHap', '--no-daemon']);
-console.log('HAP assembly finished. This does NOT prove signing, installation or device runtime compatibility.');
+run(['tools/verify-host-artifact.mjs', 'entry/build/default/outputs/default/entry-default-signed.hap']);
+console.log('HAP assembly and full bootstrap content verification finished. This does NOT prove signing, installation or device runtime compatibility.');

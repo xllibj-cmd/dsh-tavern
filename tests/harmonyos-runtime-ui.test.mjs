@@ -29,6 +29,7 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
   const timers = new Map();
   const calls = [], reads = [], progress = [];
   let now = 100, nextTimer = 0, clipboard = '', copyCount = 0;
+  let wallTime = 1700000000000;
   const context = { filesDir: root, resourceManager: {
     async getRawFileContent(path) {
       assert.equal(path, 'runtime-payload/runtime-payload.json', 'archives must stream');
@@ -74,6 +75,7 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
     unlinkSync: disk.unlinkSync, rmdirSync: p => disk.rmSync(p, { recursive: true }), fsyncSync: disk.fsyncSync
   };
   const globals = {
+    Date: class extends Date { static now() { return wallTime; } },
     fs, hash: { async hash(p) { return digest(disk.readFileSync(p)).toUpperCase(); } },
     util: { TextDecoder: { create: () => ({ decodeToString: b => Buffer.from(b).toString() }) }, generateRandomUUID: () => 'uuid-' + nextTimer++ },
     systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => now }, BuildProfile: { DEBUG: debug },
@@ -87,15 +89,26 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
     clearTimeout: id => timers.delete(id), setInterval: () => nextTimer++, clearInterval() {}, console
   };
   const Ability = load(abilitySource, 'EntryAbility', globals);
-  const ability = new Ability(); ability.context = context;
   const Page = load(pageSource, 'Index', globals);
-  const page = new Page(); page.getUIContext = () => ({ getHostContext: () => context });
+  let ability, page;
+  function coldLaunch(parameters = {}) {
+    // Fresh Ability/page/AppStorage/clock, but the same persistent files/cache.
+    if (page) page.aboutToDisappear();
+    if (ability) ability.onDestroy();
+    storage.clear(); timers.clear(); now = 100; wallTime++;
+    ability = new Ability(); ability.context = context;
+    page = new Page(); page.getUIContext = () => ({ getHostContext: () => context });
+    ability.onCreate({ parameters });
+  }
+  ability = new Ability(); ability.context = context;
+  page = new Page(); page.getUIContext = () => ({ getHostContext: () => context });
   async function appear() {
     page.aboutToAppear();
     for (let i = 0; i < 200 && page.running; i++) await new Promise(resolve => setImmediate(resolve));
     assert.equal(page.running, false, 'startup must settle');
   }
-  return { root, sha, archive, manifest, page, ability, storage, timers, calls, reads, progress, context, appear, bridge: globals.probe, fs,
+  return { root, sha, archive, manifest, get page() { return page; }, get ability() { return ability; },
+    storage, timers, calls, reads, progress, context, appear, coldLaunch, bridge: globals.probe, fs,
     setNow: value => { now = value; }, clipboard: () => clipboard,
     cleanup: () => disk.rmSync(root, { recursive: true, force: true }) };
 }
@@ -294,4 +307,63 @@ test('stale passed status cannot remount authenticated Web after the native host
     f.bridge.getStatus = () => JSON.stringify({ state: 'stopped', nodeStatus: report });
     f.page.refreshNodeStatus(); assert.equal(f.page.entryUrl, '');
   } finally { f.cleanup(); }
+});
+
+test('strict SDK mkdir rejects existing targets with numeric 13900015, even recursively', () => {
+  const f = fixture();
+  try {
+    const existing = join(f.root, 'sdk-mkdir');
+    f.fs.mkdirSync(existing, true);
+    for (const recursive of [false, true]) {
+      assert.throws(() => f.fs.mkdirSync(existing, recursive), error => error.code === 13900015 && error.message === 'File exists');
+    }
+  } finally { f.cleanup(); }
+});
+
+test('Ability-created host root is reused by UI startup without a second mkdir', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} });
+    const root = f.storage.get('harmonyHostRoot');
+    await f.appear();
+    assert.equal(f.page.rootPath, root);
+    assert.equal(f.calls.filter(([op, target]) => op === 'mkdir' && target === root).length, 1);
+    assert.equal(f.calls.some(([op]) => op === 'mkdir-existing'), false);
+    assert.equal(f.calls.filter(([op]) => op === 'start').length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('fresh cold launches share verified cache without re-mkdir or recopy, and repair it under its existing parent', async () => {
+  for (const isolated of [false, true]) {
+    const f = fixture();
+    try {
+      const parameters = isolated ? { harmonyVerificationNamespace: 'reliability-v1' } : {};
+      const parent = isolated ? join(f.root, 'reliability-verification-v1') : f.root;
+      const payloadParent = join(parent, 'runtime-payload');
+      const cache = join(payloadParent, f.sha);
+      const roots = new Set();
+      for (let run = 0; run < 3; run++) {
+        const before = f.calls.length;
+        f.coldLaunch(parameters); await f.appear();
+        roots.add(f.page.rootPath);
+        assert.equal(f.calls.filter(([op]) => op === 'start').length, run + 1);
+        if (run > 0) {
+          const changes = f.calls.slice(before);
+          assert.equal(changes.some(([op, target]) => op === 'mkdir' && (target === payloadParent || target.startsWith(payloadParent + '/'))), false);
+          assert.equal(changes.some(([op, , destination]) => op === 'rename' && destination === cache), false);
+        }
+      }
+      assert.equal(roots.size, 3, 'cold launches require distinct numeric host roots');
+      assert.equal(f.calls.filter(([op, target]) => op === 'mkdir' && target === payloadParent).length, 1);
+      // Force cache repair on a later cold start while its parent still exists.
+      disk.writeFileSync(join(cache, 'runtime-payload.tar.gz'), 'damaged');
+      f.coldLaunch(parameters); await f.appear();
+      assert.equal(f.calls.filter(([op]) => op === 'start').length, 4);
+      assert.equal(f.calls.filter(([op, target]) => op === 'mkdir' && target === payloadParent).length, 1);
+      assert.equal(f.calls.some(([op]) => op === 'mkdir-existing'), false);
+      assert.equal(digest(disk.readFileSync(join(cache, 'runtime-payload.tar.gz'))), f.sha);
+      assert.equal(disk.readFileSync(join(cache, 'runtime-payload.json'), 'utf8'), f.manifest);
+      assert.equal(f.context.resourceManager.openFiles.size, 0);
+    } finally { f.cleanup(); }
+  }
 });
