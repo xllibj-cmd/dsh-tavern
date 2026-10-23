@@ -1,0 +1,164 @@
+{
+  "schema": 1,
+  "status": "passed",
+  "sourceRuntime": "/private/tmp/dsh-harmony-runtime-v14",
+  "startedAt": "2026-10-23T17:53:23.206Z",
+  "phases": [
+    {
+      "name": "baseline",
+      "pid": 23104,
+      "exitCode": 0,
+      "signal": null,
+      "stdoutBytes": 122,
+      "stderrBytes": 647,
+      "status": "passed",
+      "readyMs": 9048,
+      "elapsedMs": 14354,
+      "phase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326",
+      "previous": null,
+      "attempts": 1,
+      "verifyMs": 1031,
+      "business": {
+        "cards": 1,
+        "staticWorldbooks": 1,
+        "savedSessions": 1,
+        "nativeChatIdsPreserved": true,
+        "syntheticReply": true,
+        "worldbookReachedModel": true
+      }
+    },
+    {
+      "name": "upgrade",
+      "pid": 23164,
+      "exitCode": 0,
+      "signal": null,
+      "stdoutBytes": 0,
+      "stderrBytes": 646,
+      "status": "passed",
+      "readyMs": 9261,
+      "elapsedMs": 9302,
+      "phase": "confirmed",
+      "current": "dsh-tavern-runtime-v15-a01d85f4",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326",
+      "attempts": 2,
+      "verifyMs": 1116,
+      "business": {
+        "cards": 1,
+        "staticWorldbooks": 1,
+        "savedSessions": 1,
+        "nativeChatIdsPreserved": true,
+        "syntheticReply": false,
+        "worldbookReachedModel": false
+      }
+    },
+    {
+      "name": "unconfirmed",
+      "pid": 23205,
+      "exitCode": 0,
+      "signal": null,
+      "stdoutBytes": 0,
+      "stderrBytes": 646,
+      "status": "passed",
+      "elapsedMs": 7242,
+      "phase": "booting",
+      "current": "dsh-tavern-runtime-v15-a01d85f4",
+      "candidate": "dsh-tavern-runtime-v16-4e3de0e9",
+      "attempts": 3,
+      "noBusinessReceipt": true
+    },
+    {
+      "name": "fallback",
+      "pid": 23279,
+      "exitCode": 0,
+      "signal": null,
+      "stdoutBytes": 0,
+      "stderrBytes": 647,
+      "status": "passed",
+      "readyMs": 4202,
+      "elapsedMs": 4246,
+      "phase": "failed",
+      "current": "dsh-tavern-runtime-v15-a01d85f4",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326",
+      "attempts": 3,
+      "verifyMs": 1081,
+      "business": {
+        "cards": 1,
+        "staticWorldbooks": 1,
+        "savedSessions": 1,
+        "nativeChatIdsPreserved": true,
+        "syntheticReply": false,
+        "worldbookReachedModel": false
+      }
+    },
+    {
+      "name": "blocked-again",
+      "pid": 23298,
+      "exitCode": 0,
+      "signal": null,
+      "stdoutBytes": 0,
+      "stderrBytes": 647,
+      "status": "passed",
+      "readyMs": 4182,
+      "elapsedMs": 4224,
+      "phase": "failed",
+      "current": "dsh-tavern-runtime-v15-a01d85f4",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326",
+      "attempts": 3,
+      "verifyMs": 1081,
+      "business": {
+        "cards": 1,
+        "staticWorldbooks": 1,
+        "savedSessions": 1,
+        "nativeChatIdsPreserved": true,
+        "syntheticReply": false,
+        "worldbookReachedModel": false
+      }
+    }
+  ],
+  "boundaries": [
+    "macOS real app-boot/Tavern/Chromium/native Session; synthetic model only",
+    "upgrade payloads have identical tar/code; gzip transport identity differs",
+    "no HarmonyOS device/native watchdog or production model validation",
+    "two fallback cold boots, not the full five-run daily acceptance",
+    "no extraction power-loss or deadline fault injection in this business suite",
+    "workers do not use --jitless; no phone timing equivalence",
+    "after upgrade/fallback only saved data reads and business readiness, not another generation"
+  ],
+  "hostSourceRevision": "fde562f3f50e666ff12d33ef9504aefb51935368",
+  "nodeVersion": "v26.5.1",
+  "workerNodeArguments": [
+    "--expose-internals"
+  ],
+  "payloadSourceRevision": "fde562f3f50e666ff12d33ef9504aefb51935368",
+  "payloads": [
+    {
+      "runtimeDirectory": "dsh-tavern-runtime-v14-e5c6b326",
+      "archiveSha256": "e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff",
+      "treeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9"
+    },
+    {
+      "runtimeDirectory": "dsh-tavern-runtime-v15-a01d85f4",
+      "archiveSha256": "a01d85f4fea16d8919c792527d450fd428a72b68cf0471434d573e88d0ce80f5",
+      "treeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9"
+    },
+    {
+      "runtimeDirectory": "dsh-tavern-runtime-v16-4e3de0e9",
+      "archiveSha256": "4e3de0e986790545e58e9c49f8741b0218290c66eed484ec5f301a3d99082b0e",
+      "treeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9"
+    }
+  ],
+  "finishedAt": "2026-10-23T17:54:14.323Z",
+  "priorHarnessFailures": [
+    "NETWORK_SELF_CHECK_FAILED in restricted loopback sandbox",
+    "CLIENT_GRAPH_EMPTY before matching native --expose-internals prerequisite",
+    "UI picker accessible-name selector TimeoutError; fixed to exact text in picker, no timeout enlargement"
+  ],
+  "phoneAcceptance": false,
+  "officialRunner": {
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "env": "HARMONY_RELIABILITY_GAMEPLAY=1"
+  }
+}

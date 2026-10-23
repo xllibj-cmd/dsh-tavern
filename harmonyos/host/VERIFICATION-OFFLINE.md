@@ -1,5 +1,7 @@
 # 鸿蒙本机独立安装与升级验证（2026-10-23）
 
+> 历史记录：这是v13正常安装/启动的结果，不覆盖本轮中断恢复、校验或回退验收。新一轮见 [可靠性记录](VERIFICATION-RELIABILITY.md)。
+
 ## 结论
 
 **自带完整运行时的 HAP 已在本机完成构建、覆盖安装、首次启动与 5 次冷启动验收。**
@@ -23,14 +25,16 @@
 
 ## 未通过或待验收
 
-1. `tests/harmonyos-host.test.mjs` 中既有 P2 web `--self` 用例在本机超过 30s，仍停在 `plugins` 阶段；这是 P2 载荷本身的速度问题，与本阶段 Tavern 离线安装无关。
+1. `tests/harmonyos-host.test.mjs` 中既有 P2 web `--self` 用例在本机超过 30s，仍停在 `plugins` 阶段；当时未做同条件基线对照，不能据此归因；本轮对照与新的完整性夹具差异见可靠性记录。
 2. `tests/harmonyos-host-runtime-stage.test.mjs` 的重型“无原生载荷”用例在本机超过 120s；其余候选/链接/漂移测试通过。
 3. 真实模型调用与系统文件选择器导入仍沿用上一阶段的待验收状态；本阶段未读取或填写任何模型密钥。
 4. 本阶段未验证其他手机、离线分发、ImageKit 附件或锁屏长时生成。
 
 ## 回滚
 
-当前选择文件仍为 `files/dsh-host-selection.json`。如需回退 P2，可将其改为：
+以下仅是当时schema1版本的手工方案，**本轮schema2事务启用后不再适用**；请使用原生“下次启动回退”入口。早期无完整性清单的P2不再视为可信回退版本。
+
+历史选择文件内容：
 
 ```json
 {"schema":1,"runtimeDirectory":"dsh-runtime","mode":"web"}

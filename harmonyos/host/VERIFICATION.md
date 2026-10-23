@@ -1,5 +1,7 @@
 # P2 Host 验证（2026-10-23，HarmonyOS 7.0.0.109 sp10）
 
+> 本文是早期P2技术验证历史，不代表当前发行能力或本轮真机结果。后续基本玩法见 VERIFICATION-BASIC.md，v13启动历史见 VERIFICATION-OFFLINE.md，本轮可靠性缺口见 [可靠性记录](VERIFICATION-RELIABILITY.md)。
+
 ## 结论
 
 **独立原生宿主的技术闭环通过；尚未达到完整 Tavern 手机发行版门槛。**
