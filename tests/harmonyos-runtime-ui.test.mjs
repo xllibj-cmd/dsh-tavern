@@ -439,3 +439,33 @@ test('native timeout marker records actual monotonic dispatch elapsed and fixed 
     assert.equal(f.calls.filter(([op]) => op === 'stop').length, 1);
   } finally { f.cleanup(); }
 });
+
+for (const [phase, frontendReady] of [['booting', false], ['confirmed', true]]) {
+  test(`native timeout overrides readable stale ${phase} metrics and cannot restore frontend readiness`, async () => {
+    const f = fixture();
+    try {
+      f.ability.onCreate({ parameters: {} }); await f.appear();
+      disk.writeFileSync(join(f.page.rootPath, 'boot-metrics.json'), JSON.stringify({
+        runtimeInstall: { phase, errorCode: '', currentRuntimeDirectory: 'dsh-tavern-runtime-v13-12345678',
+          candidateRuntimeDirectory: 'dsh-tavern-runtime-v14-87654321', verifyMs: 123 },
+        timing: { frontendReady }
+      }));
+      f.storage.set('harmonyStartupTimedOut', true);
+      f.storage.set('harmonyFrontendReady', false);
+      // Native termination cannot update the already-written Node metrics file.
+      f.bridge.getStatus = () => JSON.stringify({ state: 'stopped', nodeStatus: '',
+        versions: { node: '24.0', v8: '13.0', uv: '1.0' } });
+      f.page.refreshNodeStatus();
+      await f.page.copyReport();
+      const summary = JSON.parse(f.clipboard()).runtimeInstall;
+      assert.deepEqual({ phase: summary.phase, errorCode: summary.errorCode,
+        frontendReady: f.storage.get('harmonyFrontendReady') }, {
+        phase: 'failed', errorCode: 'STARTUP_TIMEOUT', frontendReady: false
+      });
+      const displayed = JSON.parse(f.page.hostReport);
+      assert.equal(displayed.phase, 'failed');
+      assert.equal(displayed.errorCode, 'STARTUP_TIMEOUT');
+      assert.equal(f.page.entryUrl, '');
+    } finally { f.cleanup(); }
+  });
+}

@@ -182,6 +182,16 @@ struct Index {
   }
 
   private refreshInstallMetrics(): void {
+    // Native timeout is authoritative even if a blocked/stopped Node thread
+    // leaves an older, syntactically valid boot-metrics receipt behind.
+    if (AppStorage.get<boolean>('harmonyStartupTimedOut')) {
+      AppStorage.setOrCreate<boolean>('harmonyFrontendReady', false);
+      this.entryUrl = '';
+      this.entryOrigin = '';
+      this.runtimeInstall = { ...this.runtimeInstall, phase: 'failed', errorCode: 'STARTUP_TIMEOUT' };
+      this.hostReport = JSON.stringify(this.runtimeInstall, null, 2);
+      return;
+    }
     if (this.payloadCopyActive) { return; }
     try {
       const metrics = JSON.parse(fs.readTextSync(this.rootPath + '/boot-metrics.json')) as BootMetrics;
