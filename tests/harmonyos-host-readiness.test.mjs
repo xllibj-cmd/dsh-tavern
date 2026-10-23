@@ -77,7 +77,7 @@ test('readiness route keeps Connection authentication and rejects stale boot rec
     const { startHost } = require(${JSON.stringify(fileURLToPath(boot))});
     (async () => {
       const root = path.join(parent, 'run');
-      const host = await startHost({ root, statusPath: path.join(root, 'node-status.json'), runtimeRoot: path.resolve('output/harmonyos-toolchain/dsh-runtime-device'), moduleResolution: 'runtime-hook' });
+      const host = await startHost({ root, statusPath: path.join(root, 'node-status.json'), runtimeRoot: (process.env.HARMONY_TEST_RUNTIME || path.resolve('output/harmonyos-toolchain/dsh-runtime-device')), mode: 'web', moduleResolution: 'runtime-hook' });
       const read = () => JSON.parse(fs.readFileSync(path.join(root, 'node-status.json')));
       const origin = new URL(host.url).origin;
       const unauthorized = await fetch(origin + '/api/harmony/ready', { method: 'POST', body: '{}' });

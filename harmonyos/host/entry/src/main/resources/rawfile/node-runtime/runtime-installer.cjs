@@ -32,6 +32,7 @@ function validatePayloadManifest(manifest) {
   if (!manifest || manifest.schema !== 1 || manifest.kind !== 'harmony-tavern-runtime-payload') {
     throw new Error('INVALID_RUNTIME_PAYLOAD_MANIFEST');
   }
+  if (manifest.dshVersion !== '0.1.5-rc.2' || (manifest.hostCompatibility !== undefined && manifest.hostCompatibility !== 'harmony-basic-v1')) throw Error('RUNTIME_HOST_INCOMPATIBLE');
   if (!RUNTIME_DIRECTORY_PATTERN.test(manifest.runtimeDirectory || '')) {
     throw new Error('INVALID_RUNTIME_PAYLOAD_DIRECTORY');
   }
@@ -69,13 +70,12 @@ function safeDestination(root, relative) {
 }
 
 function parseTarString(block, start, length) {
-  let end = start + length;
-  while (end > start && (block[end - 1] === 0 || block[end - 1] === 32)) end--;
-  return block.toString('utf8', start, end);
+  const end = block.indexOf(0, start);
+  return block.toString('utf8', start, end >= start && end < start + length ? end : start + length);
 }
 
 function parseTarOctal(block, start, length) {
-  const text = parseTarString(block, start, length).trim();
+  const text = block.toString('ascii',start,start+length).replace(/\0/g,'').trim();
   if (text === '') return 0;
   if (!/^[0-7]+$/.test(text)) throw new Error('INVALID_TAR_OCTAL');
   const value = parseInt(text, 8);
@@ -104,7 +104,7 @@ function parseTarHeader(block) {
 }
 
 class TarExtractor extends Transform {
-  constructor(destination, expected) {
+  constructor(destination, expected, onProgress = () => {}) {
     super();
     this.destination = path.resolve(destination);
     this.expected = expected;
@@ -119,6 +119,9 @@ class TarExtractor extends Transform {
     this.currentIsRuntimeManifest = false;
     this.remaining = 0;
     this.padding = 0;
+    this.endBytes = 0;
+    this.onProgress = onProgress;
+    this.lastProgress = 0;
   }
 
   _transform(chunk, encoding, callback) {
@@ -133,8 +136,8 @@ class TarExtractor extends Transform {
           if (header.zero) {
             if (this.currentFd !== -1) throw new Error('TAR_ZERO_BLOCK_INSIDE_FILE');
             this.state = 'ended';
-            this.buffer = Buffer.alloc(0);
-            break;
+            this.endBytes = 512;
+            continue;
           }
           this.beginEntry(header);
           continue;
@@ -160,7 +163,15 @@ class TarExtractor extends Transform {
           }
           continue;
         }
+        if (this.state === 'ended') {
+          if (this.buffer.some(byte => byte !== 0)) throw Error('TAR_TRAILING_DATA');
+          this.endBytes += this.buffer.length; this.buffer = Buffer.alloc(0);
+        }
         break;
+      }
+      if (Date.now()-this.lastProgress > 200) {
+        this.onProgress({phase:'extracting',files:this.files,bytes:this.bytes,totalFiles:this.expected.files,totalBytes:this.expected.bytes});
+        this.lastProgress=Date.now();
       }
       callback();
     } catch (error) {
@@ -170,7 +181,7 @@ class TarExtractor extends Transform {
   }
 
   _flush(callback) {
-    if (this.state !== 'ended' || this.currentFd !== -1 || this.remaining !== 0 || this.padding !== 0) {
+    if (this.state !== 'ended' || this.endBytes < 1024 || this.endBytes % 512 !== 0 || this.currentFd !== -1 || this.remaining !== 0 || this.padding !== 0) {
       this.cleanupCurrent();
       callback(new Error('TRUNCATED_TAR_ARCHIVE'));
       return;
@@ -181,7 +192,9 @@ class TarExtractor extends Transform {
   beginEntry(header) {
     const target = safeDestination(this.destination, header.relative);
     if (this.paths.has(header.relative)) throw new Error('DUPLICATE_TAR_ENTRY');
+    if(this.paths.size > this.expected.files * 4 + 64) throw Error('RUNTIME_PAYLOAD_LIMIT');
     this.paths.add(header.relative);
+    if (header.relative === 'runtime-manifest.json' ? header.size > 2*1024*1024 : (!header.isDirectory && (header.size > this.expected.bytes-this.bytes || this.files >= this.expected.files))) throw Error('RUNTIME_PAYLOAD_LIMIT');
     if (header.isDirectory) {
       if (header.size !== 0) throw new Error('INVALID_TAR_DIRECTORY_SIZE');
       fs.mkdirSync(target, { recursive: true });
@@ -190,7 +203,8 @@ class TarExtractor extends Transform {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     this.currentPath = header.relative;
     this.currentIsRuntimeManifest = header.relative === 'runtime-manifest.json';
-    this.currentFd = fs.openSync(target, 'w', 0o644);
+    require('./runtime-integrity.cjs').assertManagedParent(path.dirname(target));
+    this.currentFd = fs.openSync(target, 'wx', 0o644);
     this.remaining = header.size;
     this.padding = header.size % 512 === 0 ? 0 : 512 - header.size % 512;
     if (!this.currentIsRuntimeManifest) this.treeHash.update(header.relative + '\0');
@@ -220,6 +234,8 @@ class TarExtractor extends Transform {
     this.currentPath = '';
     this.currentIsRuntimeManifest = false;
   }
+
+  _destroy(error, callback) { this.cleanupCurrent(); callback(error); }
 
   cleanupCurrent() {
     if (this.currentFd !== -1) {
@@ -254,8 +270,8 @@ async function hashFile(filename) {
   return { sha256: hash.digest('hex'), bytes };
 }
 
-async function extractRuntimeArchive(archivePath, destination, expected) {
-  const extractor = new TarExtractor(destination, expected);
+async function extractRuntimeArchive(archivePath, destination, expected, onProgress) {
+  const extractor = new TarExtractor(destination, expected, onProgress);
   await pipeline(fs.createReadStream(archivePath), zlib.createGunzip(), extractor);
   return extractor.result();
 }
@@ -293,164 +309,63 @@ async function installRuntime(options = {}) {
   if (archive.sha256 !== payload.archive.sha256 || archive.bytes !== payload.archive.bytes) {
     throw new Error('RUNTIME_PAYLOAD_ARCHIVE_MISMATCH');
   }
-  const runtimeRoot = path.join(parent, payload.runtimeDirectory);
+  const targetDirectory = options.targetDirectory || payload.runtimeDirectory;
+  if (!/^dsh-tavern-runtime-v[0-9]+(?:-[a-f0-9]{8,16})?(?:-repair-[a-f0-9]{8})?$/.test(targetDirectory)) throw Error('INVALID_RUNTIME_PAYLOAD_DIRECTORY');
+  require('./runtime-integrity.cjs').assertManagedParent(parent);
+  const runtimeRoot = path.join(parent, targetDirectory);
   const stagingRoot = path.join(parent, '.runtime-install-' + payload.archive.sha256.slice(0, 12));
-  const statePath = path.join(parent, INSTALL_STATE_NAME);
-  const previousState = readJsonIfPresent(statePath) || {};
-  const state = {
-    schema: 1,
-    status: 'pending',
-    runtimeDirectory: payload.runtimeDirectory,
-    payloadSha256: payload.archive.sha256,
-    treeSha256: payload.runtime.treeSha256,
-    previousRuntimeDirectory: previousState.previousRuntimeDirectory || null,
-    previousMode: previousState.previousMode || null,
-    startedAt: new Date().toISOString(),
-    stages: {}
-  };
+  const state = { stages: {} };
   const startedAtMs = Date.now();
-  writeJsonAtomic(statePath, state);
+  const onProgress = options.onProgress || (() => {});
+  const progress = phase => onProgress({ phase });
 
   if (fs.existsSync(runtimeRoot)) {
+    await require('./runtime-integrity.cjs').verifyRuntimeTree(runtimeRoot,payload.runtime,{onProgress});
     const existingManifest = readJsonIfPresent(path.join(runtimeRoot, 'runtime-manifest.json'));
     validateRuntimeManifest(existingManifest, payload);
     state.status = 'pending';
     state.stages.install = 'reused';
-    writeJsonAtomic(statePath, state);
+
     return { runtimeRoot, payload, state, reused: true };
   }
 
+  if (fs.existsSync(stagingRoot) && fs.lstatSync(stagingRoot).isSymbolicLink()) throw Error('INVALID_INSTALL_STAGING');
   fs.rmSync(stagingRoot, { recursive: true, force: true });
   fs.mkdirSync(stagingRoot, { recursive: true });
   try {
     assertEnoughSpace(parent, payload.runtime.bytes + payload.archive.bytes + 64 * 1024 * 1024);
     state.stages.verify = { status: 'passed', durationMs: Date.now() - startedAtMs };
-    writeJsonAtomic(statePath, state);
-    const extracted = await extractRuntimeArchive(payloadPath, stagingRoot, payload.runtime);
+
+    progress('extracting');
+    const extracted = await extractRuntimeArchive(payloadPath, stagingRoot, payload.runtime, onProgress);
     state.stages.extract = { status: 'passed', durationMs: Date.now() - startedAtMs };
     state.files = extracted.files;
     state.bytes = extracted.bytes;
-    writeJsonAtomic(statePath, state);
+
     const runtimeManifest = readJsonIfPresent(path.join(stagingRoot, 'runtime-manifest.json'));
     validateRuntimeManifest(runtimeManifest, payload);
+    await require('./runtime-integrity.cjs').verifyRuntimeTree(stagingRoot,payload.runtime,{onProgress});
     state.stages.manifest = { status: 'passed', durationMs: Date.now() - startedAtMs };
-    writeJsonAtomic(statePath, state);
+
     fs.renameSync(stagingRoot, runtimeRoot);
     state.stages.publish = { status: 'passed', durationMs: Date.now() - startedAtMs };
-    writeJsonAtomic(statePath, state);
+
     return { runtimeRoot, payload, state, reused: false };
   } catch (error) {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
     state.status = 'failed';
     state.error = String(error && error.message || error);
     state.failedAt = new Date().toISOString();
-    writeJsonAtomic(statePath, state);
+
     throw error;
   }
 }
 
-function selectionPathFor(root) {
-  return path.join(path.dirname(root), SELECTION_NAME);
-}
-
-function installStatePathFor(root) {
-  return path.join(path.dirname(root), INSTALL_STATE_NAME);
-}
-
-function readSelection(root) {
-  const selection = readJsonIfPresent(selectionPathFor(root));
-  if (selection && (selection.schema !== 1 || !SELECTION_DIRECTORY_PATTERN.test(selection.runtimeDirectory || '')
-      || !['web', 'tavern'].includes(selection.mode))) {
-    throw new Error('INVALID_RUNTIME_SELECTION');
-  }
-  return selection;
-}
-
-async function resolveRuntime(options = {}) {
-  const root = path.resolve(options.root || '');
-  const configuration = options.configuration || {};
-  if (configuration.runtimeRoot && path.isAbsolute(String(configuration.runtimeRoot))) {
-    const runtimeRoot = path.normalize(String(configuration.runtimeRoot));
-    const manifest = readJsonIfPresent(path.join(runtimeRoot, 'runtime-manifest.json'));
-    const mode = configuration.mode || (manifest?.kind === 'harmony-tavern-candidate' ? 'tavern' : 'web');
-    return { runtimeRoot, mode, source: 'configuration', candidate: false };
-  }
-
-  const selection = readSelection(root);
-  const parent = path.dirname(root);
-  const launch = options.launch || {};
-  const retry = launch.retryRuntimeInstall === true;
-  const payloadPath = launch.runtimePayload ? path.resolve(parent, launch.runtimePayload) : '';
-  const manifestPath = launch.runtimePayloadManifest ? path.resolve(parent, launch.runtimePayloadManifest) : '';
-  const installState = readJsonIfPresent(installStatePathFor(root)) || {};
-
-  if (selection?.mode === 'web') {
-    return { runtimeRoot: path.join(parent, selection.runtimeDirectory), mode: 'web', source: 'selection', candidate: false };
-  }
-
-  if (payloadPath && manifestPath) {
-    const payload = validatePayloadManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
-    if (installState.status === 'failed' && installState.payloadSha256 === payload.archive.sha256
-        && !retry) {
-      if (selection && fs.existsSync(path.join(parent, selection.runtimeDirectory, 'runtime-manifest.json'))) {
-        return { runtimeRoot: path.join(parent, selection.runtimeDirectory), mode: selection.mode, source: 'selection', candidate: false };
-      }
-      throw new Error('RUNTIME_INSTALL_BLOCKED_AFTER_FAILURE');
-    }
-    const installed = await installRuntime({ payloadPath, manifestPath, parentDirectory: parent });
-    return { runtimeRoot: installed.runtimeRoot, mode: 'tavern', source: 'payload', candidate: true,
-      payload: installed.payload, installState: installed.state };
-  }
-
-  if (selection && fs.existsSync(path.join(parent, selection.runtimeDirectory, 'runtime-manifest.json'))) {
-    return { runtimeRoot: path.join(parent, selection.runtimeDirectory), mode: selection.mode, source: 'selection', candidate: false };
-  }
-  throw new Error('RUNTIME_SELECTION_MISSING');
-}
-
-function commitRuntimeSelection(root, payload) {
-  const parent = path.dirname(root);
-  const selectionPath = selectionPathFor(root);
-  const statePath = installStatePathFor(root);
-  const previousSelection = readJsonIfPresent(selectionPath);
-  const state = readJsonIfPresent(statePath) || {};
-  writeJsonAtomic(selectionPath, {
-    schema: 1,
-    runtimeDirectory: payload.runtimeDirectory,
-    mode: 'tavern',
-    source: 'installer',
-    payloadSha256: payload.archive.sha256
-  });
-  writeJsonAtomic(statePath, {
-    ...state,
-    schema: 1,
-    status: 'passed',
-    runtimeDirectory: payload.runtimeDirectory,
-    payloadSha256: payload.archive.sha256,
-    treeSha256: payload.runtime.treeSha256,
-    previousRuntimeDirectory: previousSelection?.runtimeDirectory || state.previousRuntimeDirectory || null,
-    previousMode: previousSelection?.mode || state.previousMode || null,
-    passedAt: new Date().toISOString()
-  });
-}
-
-function markRuntimeInstallFailed(root, error) {
-  const statePath = installStatePathFor(root);
-  const state = readJsonIfPresent(statePath) || {};
-  writeJsonAtomic(statePath, {
-    ...state,
-    schema: 1,
-    status: 'failed',
-    error: String(error && error.message || error),
-    failedAt: new Date().toISOString()
-  });
-}
-
 module.exports = {
   installRuntime,
-  resolveRuntime,
-  commitRuntimeSelection,
-  markRuntimeInstallFailed,
+  resolveRuntime: (...args) => require('./runtime-transactions.cjs').resolveRuntime(...args),
+  commitRuntimeSelection: (...args) => require('./runtime-transactions.cjs').commitRuntimeSelection(...args),
+  markRuntimeInstallFailed: (...args) => require('./runtime-transactions.cjs').markRuntimeInstallFailed(...args),
   extractRuntimeArchive,
   validatePayloadManifest,
   validateRuntimeManifest,

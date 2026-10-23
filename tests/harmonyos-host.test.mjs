@@ -104,10 +104,10 @@ test('embedded Node remains jitless and reports the final node status', async ()
 
 test('boot server starts the pinned DSH web profile end to end', { skip: !existsSync('output/harmonyos-toolchain/dsh-runtime/runtime-manifest.json') }, async () => {
   const boot = fileURLToPath(new URL('entry/src/main/resources/rawfile/node-runtime/boot-server.cjs', project));
-  const runtime = join(process.cwd(), 'output/harmonyos-toolchain/dsh-runtime');
+  const runtime = (process.env.HARMONY_TEST_RUNTIME || join(process.cwd(), 'output/harmonyos-toolchain/dsh-runtime'));
   const { stdout, stderr } = await execFileAsync(process.execPath, ['--expose-internals', boot, '--self'], {
     cwd: process.cwd(),
-    env: { ...process.env, DSH_HOST_RUNTIME: runtime },
+    env: { ...process.env, DSH_HOST_RUNTIME: runtime, DSH_HOST_MODE: 'web' },
     timeout: 30000,
     maxBuffer: 1024 * 1024
   });
@@ -119,7 +119,7 @@ test('boot server starts the pinned DSH web profile end to end', { skip: !exists
 
 test('phone runtime hook boots DSH without symlinks and preserves restartable data', { skip: !existsSync('output/harmonyos-toolchain/dsh-runtime-device/runtime-manifest.json') }, async () => {
   const boot = fileURLToPath(new URL('entry/src/main/resources/rawfile/node-runtime/boot-server.cjs', project));
-  const runtime = join(process.cwd(), 'output/harmonyos-toolchain/dsh-runtime-device');
+  const runtime = (process.env.HARMONY_TEST_RUNTIME || join(process.cwd(), 'output/harmonyos-toolchain/dsh-runtime-device'));
   const { stdout, stderr } = await execFileAsync(process.execPath, ['--jitless', '--expose-internals', '-e', `
     const fs = require('node:fs');
     const path = require('node:path');
@@ -131,7 +131,7 @@ test('phone runtime hook boots DSH without symlinks and preserves restartable da
       for (let index = 0; index < 2; index++) {
         const root = path.join(parent, 'run-' + index);
         const statusPath = path.join(root, 'node-status.json');
-        const host = await startHost({ root, statusPath, runtimeRoot: ${JSON.stringify(runtime)}, moduleResolution: 'runtime-hook' });
+        const host = await startHost({ root, statusPath, runtimeRoot: ${JSON.stringify(runtime)}, mode: 'web', moduleResolution: 'runtime-hook' });
         const report = JSON.parse(fs.readFileSync(statusPath));
         if (report.status !== 'passed' || report.clientGraph.entries < 1 || report.authentication.bootstrapAssets < 1 || report.authentication.remoteReady !== true || report.authentication.sessionListRpc !== true || report.moduleResolution !== 'scoped-runtime-hook') throw new Error('NOT_READY');
         if (fs.existsSync(path.join(report.homeRoot, 'profiles/node_modules'))) throw new Error('COPIED_MODULES');
@@ -151,14 +151,14 @@ test('phone runtime hook boots DSH without symlinks and preserves restartable da
 
 test('phone host rejects a 200 HTML shell with an empty client graph', { skip: !existsSync('output/harmonyos-toolchain/dsh-runtime-device/runtime-manifest.json') }, async () => {
   const boot = fileURLToPath(new URL('entry/src/main/resources/rawfile/node-runtime/boot-server.cjs', project));
-  const runtime = join(process.cwd(), 'output/harmonyos-toolchain/dsh-runtime-device');
+  const runtime = (process.env.HARMONY_TEST_RUNTIME || join(process.cwd(), 'output/harmonyos-toolchain/dsh-runtime-device'));
   const { stdout } = await execFileAsync(process.execPath, ['--jitless', '-e', `
     const fs = require('node:fs');
     const path = require('node:path');
     const parent = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dsh-empty-graph-'));
     const root = path.join(parent, 'run');
     const { startHost } = require(${JSON.stringify(boot)});
-    startHost({ root, statusPath: path.join(root, 'node-status.json'), runtimeRoot: ${JSON.stringify(runtime)}, moduleResolution: 'runtime-hook' })
+    startHost({ root, statusPath: path.join(root, 'node-status.json'), runtimeRoot: ${JSON.stringify(runtime)}, mode: 'web', moduleResolution: 'runtime-hook' })
       .then(() => { console.error('FALSE_READY'); process.exit(1); })
       .catch(error => {
         const report = JSON.parse(fs.readFileSync(path.join(root, 'node-status.json')));

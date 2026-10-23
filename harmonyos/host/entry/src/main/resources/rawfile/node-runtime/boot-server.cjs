@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createRequire, registerHooks } = require('node:module');
 const { pathToFileURL } = require('node:url');
+const { performance } = require('node:perf_hooks');
 const { installIfNeeded } = require('./jitless/index.js');
 const { runSelfCheck } = require('./jitless/selfcheck.js');
 const { createBootTrace, registerHostReadiness } = require('./host-readiness.cjs');
@@ -289,6 +290,7 @@ async function startHost(options) {
   const statusPath = String(configuration.statusPath || '');
   if (!root || !path.isAbsolute(root)) throw new Error('INVALID_HOST_ROOT');
   const trace = createBootTrace();
+  const bootStarted = performance.now();
   const runtime = { node: process.version, platform: process.platform, arch: process.arch };
   const report = {
     runtime,
@@ -311,6 +313,8 @@ async function startHost(options) {
     report.timing = trace.snapshot();
     report.status = 'failed';
     report.error = String((error && error.message) || error);
+    const fixedCode=/^[A-Z][A-Z0-9_]{0,80}$/.test(report.error) ? report.error : 'HOST_STARTUP_FAILED';
+    report.runtimeInstall={...report.runtimeInstall,phase:'failed',errorCode:fixedCode};
     writeStatus(statusPath, report);
     throw Object.assign(new Error(report.error), { stage: report.stage });
   };
@@ -320,7 +324,36 @@ async function startHost(options) {
   let stopReadiness = null;
   let runtimeDecision = null;
   let candidateCommitted = false;
+  let startupTimer = null;
+  let expired = false;
+  let latestTiming = null;
+  let startupComplete = false;
+  const launchOffset = Number.isFinite(launch.preNodeElapsedMs) && launch.preNodeElapsedMs >= 0 ? launch.preNodeElapsedMs : 0;
+  const elapsed = () => Math.round(launchOffset + performance.now()-bootStarted);
+  const checkDeadline = () => { if(expired || elapsed()>180000 || fs.existsSync(path.join(root,'startup-timeout.json'))) throw Error('STARTUP_TIMEOUT'); };
+  const confirmReady = timing => {
+    latestTiming=timing;
+    if(timing.frontendReady !== true) { report.timing=timing;writeStatus(statusPath,report);return; }
+    if(!startupComplete) checkDeadline();
+    if(report.authentication?.remoteReady !== true || report.authentication?.sessionListRpc !== true) return;
+    if(runtimeDecision?.candidate && !candidateCommitted) {
+      report.runtimeInstall=commitRuntimeSelection(root,runtimeDecision.payload,{bootId:timing.bootId,authenticated:true,frontendReady:true,businessReady:timing.businessReady === true});
+      candidateCommitted=true;
+    }
+    startupComplete=true;
+    clearTimeout(startupTimer);
+    report.timing={...timing,totalElapsedMs:elapsed()};
+    writeStatus(statusPath,report);
+  };
   try {
+    startupTimer=setTimeout(async () => {
+      expired=true;
+      markRuntimeInstallFailed(root,Error('STARTUP_TIMEOUT'));
+      report.status='failed';report.stage='startup-timeout';report.timing={...trace.snapshot(),frontendReady:false,totalElapsedMs:elapsed()};
+      writeStatus(statusPath,report);
+      try { if(stopReadiness) await stopReadiness();if(bootedContext) await bootedContext.fiber.dispose(); } catch {}
+    },Math.max(1,180000-launchOffset));
+    startupTimer.unref();
     installNoSymlinkFallback();
     installNoHardLinkFallback();
 
@@ -335,7 +368,10 @@ async function startHost(options) {
 
     stage('runtime-install');
     writeStatus(statusPath, report);
-    runtimeDecision = await resolveRuntime({ root, launch, configuration });
+    runtimeDecision = await resolveRuntime({ root, launch, configuration, bootId:trace.snapshot().bootId, onProgress(progress) {
+      checkDeadline();report.runtimeInstall={...report.runtimeInstall,...progress};writeStatus(statusPath,report);
+    } });
+    checkDeadline();
     const runtimeRoot = runtimeDecision.runtimeRoot;
     report.runtimeRoot = runtimeRoot;
     report.runtimeSource = runtimeDecision.source;
@@ -411,6 +447,7 @@ async function startHost(options) {
       ...(tavern ? appBoot.loadOverlayPatches('dsh', path.join(runtimeRoot, 'phone-restrictions.patch.yml')) : [])
     ];
     const requestExit = async exitCode => {
+      clearTimeout(startupTimer);
       stage('stopping');
       report.exitCode = exitCode;
       writeStatus(statusPath, report);
@@ -442,14 +479,7 @@ async function startHost(options) {
       }
     );
     bootedContext = context;
-    stopReadiness = registerHostReadiness(context, trace, timing => {
-      report.timing = timing;
-      writeStatus(statusPath, report);
-      if (!candidateCommitted && runtimeDecision?.candidate && timing.frontendReady === true) {
-        commitRuntimeSelection(root, runtimeDecision.payload);
-        candidateCommitted = true;
-      }
-    }, tavern ? { mode: 'harmonyos-basic', javascript: false, ejs: false, mvu: false, userPlugins: false } : null);
+    stopReadiness = registerHostReadiness(context, trace, confirmReady, tavern ? { mode: 'harmonyos-basic', javascript: false, ejs: false, mvu: false, userPlugins: false } : null);
     const port = context.webServer && context.webServer.port;
     if (!Number.isInteger(port) || port <= 0) throw new Error('WEB_SERVER_PORT_INVALID:' + String(port));
     const entryUrl = context.connection.authenticatedUrl('http://127.0.0.1:' + port);
@@ -469,6 +499,8 @@ async function startHost(options) {
     stage('authentication');
     writeStatus(statusPath, report);
     report.authentication = await verifyAuthenticatedEntry(entryUrl, bootstrapUrls, requireRuntime('ws'));
+    checkDeadline();
+    if(latestTiming?.frontendReady) confirmReady(latestTiming);
     report.entryUrl = entryUrl;
     report.entryOrigin = 'http://127.0.0.1:' + port;
     report.status = 'passed';
@@ -482,6 +514,7 @@ async function startHost(options) {
       close: requestExit
     });
   } catch (error) {
+    clearTimeout(startupTimer);
     if (runtimeDecision?.candidate && !candidateCommitted) markRuntimeInstallFailed(root, error);
     try {
       if (stopReadiness) await stopReadiness();
@@ -496,11 +529,12 @@ async function startHost(options) {
 }
 
 if (process.argv[1] && process.argv[1].endsWith('boot-server.cjs') && process.argv[2] === '--self') {
-  const root = process.env.DSH_HOST_ROOT || fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-host-'));
+  const root = process.env.DSH_HOST_ROOT || path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-host-'))), 'host');
   startHost({
     root,
     statusPath: path.join(root, 'node-status.json'),
-    runtimeRoot: process.env.DSH_HOST_RUNTIME
+    runtimeRoot: process.env.DSH_HOST_RUNTIME,
+    mode: process.env.DSH_HOST_MODE
   }).then(host => {
     console.log('BOOT_PASSED ' + host.url.replace(/token=[^&]+/, 'token=<redacted>'));
     setTimeout(() => process.exit(0), 250);
