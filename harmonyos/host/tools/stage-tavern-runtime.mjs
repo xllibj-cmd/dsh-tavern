@@ -288,7 +288,7 @@ function copyTree(source, destination, omitModules = false) {
   const actual = realpathSync(source)
   function allowed(filename) {
     const parts = path.relative(actual, filename).split(path.sep)
-    return !parts.some(name => ['.git', '.bin', '.pnpm', '.DS_Store', '.env', '.npmrc', 'coverage', 'tests', 'test', 'node_modules'].includes(name)
+    return !parts.some(name => ['.git', '.bin', '.pnpm', '.DS_Store', '.env', '.npmrc', '.yarnrc', '.yarnrc.yml', 'coverage', 'tests', 'test', 'node_modules'].includes(name)
       && (name !== 'node_modules' || omitModules))
   }
   function inspect(directory) {

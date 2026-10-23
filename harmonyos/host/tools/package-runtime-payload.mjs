@@ -4,11 +4,13 @@
  *
  * Input is a staged HarmonyOS Tavern runtime tree. Output is a single
  * USTAR/Gzip archive plus a small manifest intended for HAP rawfile
- * packaging. No package manager, shell command or network access is used.
+ * packaging. Git HEAD is read at build time only; no shell or network access is used.
  */
 import { createHash } from 'node:crypto';
 import { createGzip } from 'node:zlib';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, realpathSync, openSync, readSync, fstatSync, closeSync, constants } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
@@ -16,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
-const defaultSource = path.join(repository, 'output/harmonyos-toolchain/dsh-tavern-runtime-v12');
+const defaultSource = '/private/tmp/dsh-harmony-runtime-v14';
 const defaultDestination = path.join(
   repository,
   'harmonyos/host/entry/src/main/resources/rawfile/runtime-payload'
@@ -45,22 +47,64 @@ function assertNoOverlap(source, destination) {
   }
 }
 
-function collectEntries(root, directory = root, entries = []) {
+function assertCanonicalPath(target, allowMissing = false) {
+  let current = path.parse(target).root;
+  for (const part of target.slice(current.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    try {
+      const info = lstatSync(current);
+      if (info.isSymbolicLink()) throw new Error('Runtime payload symlink is forbidden: ' + current);
+      if (!info.isDirectory()) throw new Error('Runtime payload non-directory: ' + current);
+    } catch (error) {
+      if (allowMissing && error.code === 'ENOENT') return;
+      throw error;
+    }
+  }
+  if (realpathSync(target) !== path.resolve(target)) throw new Error('Non-canonical runtime path: ' + target);
+}
+
+function assertPublicName(name) {
+  if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\\/\0]/.test(name)) {
+    throw new Error('Invalid payload output name');
+  }
+}
+
+function assertNotSecret(relative) {
+  const parts = relative.toLowerCase().split('/');
+  const name = parts.at(-1);
+  // Exact operational names/extensions, never broad 'key'/'profile' substring
+  // matching: packages such as object-keys and keys.js are public code.
+  if (parts.some(part => ['.ssh', '.aws', '.gnupg', '.git'].includes(part))
+      || ['data', 'profiles', 'signing'].includes(parts[0])
+      || /^\.env(?:\.|$)/.test(name)
+      || ['.npmrc', '.yarnrc', '.yarnrc.yml', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'signing-config.json', 'signingconfig.json', 'credentials.json'].includes(name)
+      || /\.(p12|pfx|p7b|jks|keystore|mobileprovision|provisionprofile)$/.test(name)) {
+    throw new Error('Runtime payload secret/private file is forbidden: ' + relative);
+  }
+}
+
+function collectEntries(root, inventory, directory = root, entries = [], totals = { files: 0, bytes: 0 }) {
   for (const name of readdirSync(directory).sort()) {
     const absolute = path.join(directory, name);
     const relative = path.relative(root, absolute).split(path.sep).join('/');
     const info = lstatSync(absolute);
+    assertNotSecret(relative);
     if (info.isSymbolicLink()) throw new Error('Runtime payload symlink is forbidden: ' + absolute);
     if (info.isDirectory()) {
       entries.push({ relative, absolute, isDirectory: true, size: 0 });
-      collectEntries(root, absolute, entries);
+      collectEntries(root, inventory, absolute, entries, totals);
       continue;
     }
     if (!info.isFile()) throw new Error('Runtime payload special file is forbidden: ' + absolute);
     if (/\.(node|dylib|dll|so)(?:\.\d+)*$/.test(name)) {
       throw new Error('Runtime payload native binary is forbidden: ' + absolute);
     }
-    entries.push({ relative, absolute, isDirectory: false, size: info.size });
+    if (relative !== 'runtime-manifest.json') {
+      totals.files++;
+      if (totals.files > inventory.files || info.size > inventory.bytes - totals.bytes) throw new Error('Runtime inventory exceeds staged manifest');
+      totals.bytes += info.size;
+    }
+    entries.push({ relative, absolute, isDirectory: false, size: info.size, info });
   }
   return entries;
 }
@@ -68,14 +112,12 @@ function collectEntries(root, directory = root, entries = []) {
 function splitTarName(relative) {
   const name = Buffer.from(relative, 'utf8');
   if (name.length <= 100) return { name: relative, prefix: '' };
-  const parts = relative.split('/');
-  while (parts.length > 1) {
-    const prefix = parts.slice(0, -1).join('/');
-    const base = parts[parts.length - 1];
+  for (let index = relative.lastIndexOf('/'); index > 0; index = relative.lastIndexOf('/', index - 1)) {
+    const prefix = relative.slice(0, index);
+    const base = relative.slice(index + 1);
     if (Buffer.from(prefix, 'utf8').length <= 155 && Buffer.from(base, 'utf8').length <= 100) {
       return { name: base, prefix };
     }
-    parts.pop();
   }
   throw new Error('Runtime payload path is too long for USTAR: ' + relative);
 }
@@ -110,21 +152,41 @@ export async function packageRuntimePayload(options = {}) {
   const destination = path.resolve(options.destination || defaultDestination);
   const archiveName = options.archiveName || 'runtime-payload.tar.gz';
   const manifestName = options.manifestName || 'runtime-payload.json';
-  const runtimeSequence = Number.isInteger(options.runtimeSequence) ? options.runtimeSequence : 13;
+  const runtimeSequence = Number.isInteger(options.runtimeSequence) ? options.runtimeSequence : 14;
+  assertPublicName(archiveName);
+  assertPublicName(manifestName);
+  if (archiveName === manifestName || archiveName + '.tmp' === manifestName || manifestName + '.tmp' === archiveName) throw new Error('Conflicting payload output names');
+  // Inspect raw components before path.resolve can hide a link followed by '..'.
+  const absoluteInput = value => path.isAbsolute(value) ? value : process.cwd() + path.sep + value;
+  assertCanonicalPath(absoluteInput(options.source || defaultSource));
+  assertCanonicalPath(absoluteInput(options.destination || defaultDestination), true);
   if (!existsSync(source) || !statSync(source).isDirectory()) throw new Error('Runtime payload source is missing: ' + source);
   assertNoOverlap(source, destination);
 
   const runtimeManifestPath = path.join(source, 'runtime-manifest.json');
+  const manifestInfo = lstatSync(runtimeManifestPath);
+  if (manifestInfo.isSymbolicLink() || !manifestInfo.isFile()) throw new Error('Runtime manifest symlink/special file');
   if (!existsSync(runtimeManifestPath)) throw new Error('Runtime manifest is missing: ' + runtimeManifestPath);
-  const runtimeManifest = JSON.parse(readFileSync(runtimeManifestPath, 'utf8'));
-  const entries = collectEntries(source);
+  const manifestContent = readFileSync(runtimeManifestPath);
+  const runtimeManifest = JSON.parse(manifestContent);
+  if (!Number.isSafeInteger(runtimeManifest.files) || runtimeManifest.files < 1
+      || !Number.isSafeInteger(runtimeManifest.bytes) || runtimeManifest.bytes < 0
+      || !/^[a-f0-9]{64}$/.test(runtimeManifest.treeSha256 || '')) throw new Error('Invalid runtime inventory');
+  const entries = collectEntries(source, runtimeManifest);
   const files = entries.filter(entry => !entry.isDirectory && entry.relative !== 'runtime-manifest.json');
   if (files.length === 0) throw new Error('Runtime payload is empty');
 
+  const sourceRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repository, encoding: 'utf8', timeout: 10000 }).trim();
   mkdirSync(destination, { recursive: true });
   const archivePath = path.join(destination, archiveName);
   const manifestPath = path.join(destination, manifestName);
   const temporaryArchive = archivePath + '.tmp';
+  for (const filename of [archivePath, manifestPath, temporaryArchive, manifestPath + '.tmp']) {
+    try {
+      const info = lstatSync(filename);
+      if (info.isSymbolicLink() || !info.isFile()) throw new Error('Runtime payload output symlink/special file: ' + filename);
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
   rmSync(temporaryArchive, { force: true });
 
   const archiveHash = createHash('sha256');
@@ -137,34 +199,55 @@ export async function packageRuntimePayload(options = {}) {
       callback(null, chunk);
     }
   });
-  const output = createWriteStream(temporaryArchive, { mode: 0o644 });
-  const archivePipeline = pipeline(gzip, hashing, output);
-
-  try {
+  // Readable.from + pipeline propagate backpressure and destroy every stream on
+  // either producer or destination failure. No orphaned drain/error promises.
+  async function* tarChunks() {
     for (const entry of entries) {
-      const header = tarHeader(entry.relative, entry.size, entry.isDirectory);
-      if (!gzip.write(header) || (entry.isDirectory && !gzip.write(Buffer.alloc(0)))) {
-        await new Promise(resolve => gzip.once('drain', resolve));
-      }
+      yield tarHeader(entry.relative, entry.size, entry.isDirectory);
       if (entry.isDirectory) continue;
-      const content = readFileSync(entry.absolute);
-      if (content.length !== entry.size) throw new Error('Runtime payload file changed while packaging: ' + entry.relative);
-      if (entry.relative !== 'runtime-manifest.json') {
-        treeHash.update(entry.relative + '\0');
-        treeHash.update(content);
-        bytes += content.length;
+      const current = lstatSync(entry.absolute);
+      if (current.isSymbolicLink() || !current.isFile() || current.ino !== entry.info.ino || current.dev !== entry.info.dev) {
+        throw new Error('Runtime payload file changed while packaging: ' + entry.relative);
       }
-      if (!gzip.write(content)) await new Promise(resolve => gzip.once('drain', resolve));
-      const padding = entry.size % 512 === 0 ? 0 : 512 - entry.size % 512;
-      if (padding !== 0 && !gzip.write(Buffer.alloc(padding))) {
-        await new Promise(resolve => gzip.once('drain', resolve));
-      }
+      const fd = openSync(entry.absolute, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+      let total = 0;
+      const isManifest = entry.relative === 'runtime-manifest.json';
+      const fileHash = isManifest ? createHash('sha256') : treeHash;
+      try {
+        const opened = fstatSync(fd);
+        if (!opened.isFile() || opened.ino !== current.ino || opened.dev !== current.dev || opened.size !== entry.size) {
+          throw new Error('Runtime payload file changed while packaging: ' + entry.relative);
+        }
+        if (!isManifest) fileHash.update(entry.relative + '\0');
+        for (;;) {
+          // Each yielded buffer is owned by the pipeline, not reused while gzip
+          // may still hold it; at most stream highWaterMarks plus one chunk live.
+          const chunk = Buffer.allocUnsafe(64 * 1024);
+          const count = readSync(fd, chunk, 0, chunk.length, null);
+          if (!count) break;
+          total += count;
+          if (total > entry.size) throw new Error('Runtime payload file changed while packaging: ' + entry.relative);
+          const content = chunk.subarray(0, count);
+          fileHash.update(content);
+          if (!isManifest) bytes += count;
+          yield content;
+        }
+        const after = fstatSync(fd), named = lstatSync(entry.absolute);
+        if (total !== entry.size || after.size !== entry.size || after.mtimeMs !== entry.info.mtimeMs
+            || after.ctimeMs !== entry.info.ctimeMs || named.isSymbolicLink()
+            || named.ino !== current.ino || named.dev !== current.dev) {
+          throw new Error('Runtime payload file changed while packaging: ' + entry.relative);
+        }
+        if (isManifest && fileHash.digest('hex') !== digest(manifestContent)) throw new Error('Runtime manifest changed while packaging');
+      } finally { closeSync(fd); }
+      const padding = (512 - entry.size % 512) % 512;
+      if (padding) yield Buffer.alloc(padding);
     }
-    if (!gzip.write(Buffer.alloc(1024))) await new Promise(resolve => gzip.once('drain', resolve));
-    gzip.end();
-    await archivePipeline;
+    yield Buffer.alloc(1024);
+  }
+  try {
+    await pipeline(Readable.from(tarChunks()), gzip, hashing, createWriteStream(temporaryArchive, { mode: 0o644 }));
   } catch (error) {
-    gzip.destroy();
     rmSync(temporaryArchive, { force: true });
     throw error;
   }
@@ -183,6 +266,10 @@ export async function packageRuntimePayload(options = {}) {
   const shortHash = archiveSha256.slice(0, 8);
   const payloadManifest = {
     schema: 1,
+    hostCompatibility: 'harmony-basic-v1',
+    sourceRevision,
+    ...(runtimeManifest.cliRuntimeLockSha256 === undefined ? {} : { cliRuntimeLockSha256: runtimeManifest.cliRuntimeLockSha256 }),
+    ...(runtimeManifest.tavernLockSha256 === undefined ? {} : { tavernLockSha256: runtimeManifest.tavernLockSha256 }),
     kind: 'harmony-tavern-runtime-payload',
     runtimeSequence,
     runtimeDirectory: `dsh-tavern-runtime-v${runtimeSequence}-${shortHash}`,
@@ -198,7 +285,7 @@ export async function packageRuntimePayload(options = {}) {
       files: files.length,
       bytes,
       treeSha256,
-      manifestSha256: digest(readFileSync(runtimeManifestPath)),
+      manifestSha256: digest(manifestContent),
     },
     profile: runtimeManifest.profile,
   };
@@ -222,7 +309,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (!['--source', '--destination', '--archive-name', '--manifest-name'].includes(name) || !process.argv[index + 1]) {
         throw new Error('Usage: package-runtime-payload.mjs [--source PATH] [--destination DIR] [--runtime-sequence N]');
       }
-      options[name.slice(2)] = process.argv[++index];
+      options[name.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = process.argv[++index];
     }
     const manifest = await packageRuntimePayload(options);
     console.log(`Packaged runtime ${manifest.runtimeDirectory}: ${manifest.runtime.files} files, archive sha256=${manifest.archive.sha256}`);
