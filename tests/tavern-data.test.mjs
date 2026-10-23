@@ -4,12 +4,27 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { migrateLegacyTavernData } from '../tavern-plugin/lib/domain/tavern-data.js'
+import { migrateLegacyTavernData, resolveTavernDataRoot } from '../tavern-plugin/lib/domain/tavern-data.js'
 
 async function json(file, value) {
   await mkdir(path.dirname(file), { recursive: true })
   await writeFile(file, JSON.stringify(value, null, 2), 'utf8')
 }
+
+test('数据根按环境选择独立手机库，默认桌面路径不变且不自动搬迁', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'dsh-tavern-data-profile-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const desktop = resolveTavernDataRoot({ dshHome: home, env: {} })
+  const phone = resolveTavernDataRoot({ dshHome: home, env: { DSH_TAVERN_DATA_PROFILE: 'tavern-mobile' } })
+  assert.equal(desktop, path.join(home, 'profile-data/tavern/data'))
+  assert.equal(phone, path.join(home, 'profile-data/tavern-mobile/data'))
+  await json(path.join(desktop, 'index.json'), { cards: ['desktop-card'] })
+  await assert.rejects(readFile(path.join(phone, 'index.json')), { code: 'ENOENT' })
+  for (const dataProfile of ['../tavern', '/tmp/other', 'unknown', '']) {
+    assert.throws(() => resolveTavernDataRoot({ dshHome: home, env: { DSH_TAVERN_DATA_PROFILE: dataProfile } }),
+      { code: 'DSH_TAVERN_DATA_PROFILE_INVALID' })
+  }
+})
 
 test('旧数据升级时备份并合并索引，冲突文件保留但不覆盖主数据', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'dsh-tavern-data-'))

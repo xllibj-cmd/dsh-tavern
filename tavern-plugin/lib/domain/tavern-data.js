@@ -135,8 +135,14 @@ async function uniqueBackupPath(backupRoot, stamp, label) {
 }
 
 export function resolveTavernDataRoot(options = {}) {
-  const dshHome = options.dshHome || process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-  return path.join(path.resolve(dshHome), 'profile-data', 'tavern', 'data')
+  const env = options.env ?? process.env
+  const dshHome = options.dshHome || env.DSH_HOME || path.join(os.homedir(), '.dsh')
+  const dataProfile = env.DSH_TAVERN_DATA_PROFILE ?? 'tavern'
+  // These are separate libraries, never migration sources for each other.
+  if (!['tavern', 'tavern-mobile'].includes(dataProfile)) {
+    throw Object.assign(new Error('未知 Tavern 数据 profile'), { code: 'DSH_TAVERN_DATA_PROFILE_INVALID' })
+  }
+  return path.join(path.resolve(dshHome), 'profile-data', dataProfile, 'data')
 }
 
 export async function migrateLegacyTavernData(options) {
