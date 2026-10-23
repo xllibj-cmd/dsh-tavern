@@ -220,8 +220,8 @@ test('real native Agent contracts check pre-step messages and request/continue p
     await mkdir(join(data,'chats'),{recursive:true});
     await writeFile(join(data,'sessions.json'),JSON.stringify({'opening-session':'native-contract'}));
     await writeFile(join(data,'chats/native-contract.json'),JSON.stringify({id:'native-contract',sessionId:'opening-session',mode:'story',requestMode:'dsh',cardPath:card.path,messages:[],mvu:{enabled:false},_storageRevision:1}));
-    const requestGuard=host.eventHandlers.get('agent/request')[0];
-    const inputGuard=host.eventHandlers.get('agent/pre-step')[0];
+    const requestGuard=host.eventHandlers.get('agent/request').find(fn => fn.toString().includes('Native agent/request'));
+    const inputGuard=host.eventHandlers.get('agent/pre-step').find(fn => fn.toString().includes('User and assistant prose'));
     let requests=0,inputs=0;
     h.ctx.on('agent/request',async(payload,next)=>{
       requests++;
@@ -242,10 +242,11 @@ test('real native Agent contracts check pre-step messages and request/continue p
     await follow('继续');
     assert.equal(requests,1);assert.equal(h.requests.length,1);
     await follow('<% run() %>');
-    assert.equal(inputs,2);assert.equal(requests,1);assert.equal(h.requests.length,1,'dynamic input must never reach the model');
+    assert.equal(inputs,2);assert.equal(requests,2);assert.equal(h.requests.length,2,'inert user prose reaches the model unchanged');
+    assert.ok(JSON.stringify(h.requests.at(-1)).includes('<% run() %>'));
     await h.checkpoint();
     await h.continueWithAgent();
-    assert.equal(requests,2);assert.equal(h.requests.length,2,'real restored native continue remains playable');
+    assert.equal(requests,3);assert.equal(h.requests.length,3,'real restored native continue remains playable');
   } finally {await h.dispose()}
 `))
 
@@ -261,9 +262,11 @@ test('phone foreground completion persists prose and explicitly skips dynamic ba
   const {createChatPersistence}=await import('./tavern-plugin/lib/domain/chat-persistence.js');
   const writer=createChatPersistence({store:createChatJournalStore({dataRoot:data})});
   const timeline=createStoryTimeline();
+  const fence=String.fromCharCode(96).repeat(3);
+  const staticProse='<script>globalThis.executed=true</script>'+fence+'js run() '+fence+' @@INJECT';
   const initial={id:'static-round',sessionId:'native-static',cardPath:card.path,cardName:'静态角色',mode:'story',requestMode:'dsh',messages:[],mvu:{enabled:false},backgroundTasks:{variables:true,posture:true,characterDesign:true},backgroundConfigVersion:1,conversationFeaturesVersion:1};
   const begun=timeline.apply({chat:initial,intent:{kind:'body.begin',turn:2,userText:'继续'}});
-  const completed=timeline.complete({chat:begun.chat,operationId:begun.value.operationId,basedOn:begun.value.basedOn,outcome:{status:'success'},apply(draft){draft.messages.push({role:'user',text:'继续'},{role:'assistant',text:'已提交的前台正文',turn:2});draft.settleStatus='pending'}});
+  const completed=timeline.complete({chat:begun.chat,operationId:begun.value.operationId,basedOn:begun.value.basedOn,outcome:{status:'success'},apply(draft){draft.messages.push({role:'user',text:'继续'},{role:'assistant',text:staticProse,turn:2});draft.settleStatus='pending'}});
   await writer.write(completed.chat);
   await writeFile(join(data,'sessions.json'),JSON.stringify({'native-static':'static-round'}));
   const end=async()=>{
@@ -279,7 +282,7 @@ test('phone foreground completion persists prose and explicitly skips dynamic ba
   assert.equal(saved.lastSettle?.status,'skipped');
   assert.equal(saved.settleStatus,'skipped');
   assert.match(saved.lastSettle.reason,/harmonyos-basic/);
-  assert.equal(saved.messages.at(-1).text,'已提交的前台正文');
+  assert.equal(saved.messages.at(-1).text,staticProse);
   assert.equal(saved.timeline.operations[begun.value.operationId].background.phase,'skipped');
   assert.equal(Object.values(saved.timeline.operations).filter(op=>op.kind==='agent').length,0);
   assert.equal(backgroundStarts,0);
@@ -295,6 +298,6 @@ test('phone foreground completion persists prose and explicitly skips dynamic ba
   const reopened=await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}});
   try{
     assert.equal((await reopened.rpc('syncSession',{sessionId:'native-static'})).sync.activity.busy,false);
-    assert.equal((await writer.read('static-round')).messages.at(-1).text,'已提交的前台正文');
+    assert.equal((await writer.read('static-round')).messages.at(-1).text,staticProse);
   }finally{await reopened.dispose()}
 `))

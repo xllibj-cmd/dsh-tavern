@@ -2328,7 +2328,10 @@ export async function apply(ctx, config = {}) {
   async function assertMobileChat(chat) {
     if (!mobileBasic || !chat) return
     if (chat.mode !== 'story' || chat.requestMode && chat.requestMode !== 'dsh') mobileCapabilities.deny('不支持该存档执行模式')
-    mobileCapabilities.assertContent(chat)
+    // Chat prose is inert data: the browser renders it as escaped text with
+    // script-src 'none'. Rejecting HTML/code fragments here would make a normal
+    // model reply unopenable. Execution surfaces are the bound card, worldbooks,
+    // presets, plugins and explicit script fields, checked by assertMobilePlay.
     await assertMobilePlay(chat.cardPath)
   }
   async function startChat(cardPath, sessionId, mode, openingId, userName, requestMode, preparationId, cardTask) {
@@ -5478,10 +5481,9 @@ export async function apply(ctx, config = {}) {
     const chat = await chatForSession(owner)
     if (!chat) return next()
     await assertMobileChat(chat)
-    mobileCapabilities.assertContent(payload.messages)
-    const decision = await next()
-    if (decision.kind === 'enter') mobileCapabilities.assertContent(decision.messages)
-    return decision
+    // User and assistant prose may legitimately contain markup or code samples.
+    // It is transported as JSON and rendered escaped; it is never evaluated.
+    return await next()
   }), { prepend: true })
   if (mobileBasic) ctx.on('agent/request', (payload, next) => phoneWork(async () => {
     // Native agent/request carries agent/turn/step/signal and returns LlmCallConfig.

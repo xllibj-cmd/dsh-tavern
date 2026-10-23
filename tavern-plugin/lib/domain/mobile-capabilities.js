@@ -53,22 +53,30 @@ export function createMobileCapabilities(mode) {
   }
   function createStaticTemplateRuntime() {
     if (!restricted) throw new Error('Static runtime requires harmonyos-basic')
+    const inert = value => structuredClone(value)
     const checked = value => { assertContent(value); return structuredClone(value) }
-    const render = async (text, context = {}) => ({ ok: true, text: checked(text), scopes: checked(context.scopes || {}), activationRequests: [] })
+    // Dialogue prose is data, even when it quotes HTML or a template. Only the
+    // executable template/worldbook surfaces remain subject to assertContent.
+    const checkedRequest = request => {
+      const projected = inert(request)
+      if (projected.system !== undefined) assertContent(projected.system)
+      return projected
+    }
+    const render = async (text, context = {}) => ({ ok: true, text: checked(text), scopes: inert(context.scopes || {}), activationRequests: [] })
     const session = Object.freeze({
       historyContext: 'session',
       connect: async () => ({ ready: true, executor: 'static' }),
       command: async () => deny('EJS 命令'),
       render, renderProjection: render,
       renderProjections: async (items, context) => Promise.all(items.map(item => render(item.template, context))),
-      renderInput: async (text, context = {}) => ({ scopes: checked(context.scopes || {}),
-        message: { mes: checked(text), swipes: [text], swipe_id: 0, variables: [{}] } }),
-      renderMessages: async (messages, context = {}) => ({ messages: checked(messages), scopes: checked(context.scopes || {}) }),
-      prepareWorldbook: async (entries, context = {}) => ({ entries: checked(entries), scopes: checked(context.scopes || {}) }),
-      prepareWorldbookProjection: async (entries, context = {}) => ({ entries: checked(entries), scopes: checked(context.scopes || {}) }),
+      renderInput: async (text, context = {}) => ({ scopes: inert(context.scopes || {}),
+        message: { mes: inert(text), swipes: [inert(text)], swipe_id: 0, variables: [{}] } }),
+      renderMessages: async (messages, context = {}) => ({ messages: inert(messages), scopes: inert(context.scopes || {}) }),
+      prepareWorldbook: async (entries, context = {}) => ({ entries: checked(entries), scopes: inert(context.scopes || {}) }),
+      prepareWorldbookProjection: async (entries, context = {}) => ({ entries: checked(entries), scopes: inert(context.scopes || {}) }),
       initializeVariables: async () => deny('动态变量初始化'),
-      projectRequest: async request => checked(request),
-      projectRequestProjection: async request => checked(request)
+      projectRequest: async request => checkedRequest(request),
+      projectRequestProjection: async request => checkedRequest(request)
     })
     return Object.freeze({ forSession: () => session, synchronize: async () => ({}),
       inspect: async () => ({ executor: 'static', present: false, ready: true, busy: false }),

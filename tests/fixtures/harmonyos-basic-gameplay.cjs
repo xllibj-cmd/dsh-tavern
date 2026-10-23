@@ -93,7 +93,7 @@ async function rpc(method, args) {
     await page.getByRole('button', { name: '开始新游戏', exact: true }).click();
     const composer = page.getByRole('textbox', { name: /发消息|Message/ });
     await composer.waitFor();
-    await composer.fill('城门关了吗？');
+    await composer.fill('<% run() %> 城门关了吗？');
     await composer.press('Enter');
     await page.getByText('城门已经关闭。', { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByRole('button', { name: '重新生成正文', exact: true }).first().waitFor({ timeout: 20000 });
