@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "hostCompatibility": "harmony-basic-v1",
-  "sourceRevision": "fde562f3f50e666ff12d33ef9504aefb51935368",
+  "sourceRevision": "78d44859757e275a6ca8e79c2785bd18c3c86f1c",
   "cliRuntimeLockSha256": "b95b61bf731a037bba686608151a19d168ea21afdd29f27c6a697b1b1e12dbca",
   "tavernLockSha256": "a5666e17a6b3b3170d55ed66daafd7c504484efa53a9003611d927a9f4c99836",
   "kind": "harmony-tavern-runtime-payload",

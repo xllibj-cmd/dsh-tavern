@@ -1,0 +1,182 @@
+{
+  "schema": 1,
+  "date": "2026-10-24",
+  "namespace": "reliability-verification-v1",
+  "status": "passed",
+  "normalLibraryTouched": false,
+  "steps": [
+    {
+      "name": "isolation-baseline-before-block",
+      "status": "passed",
+      "coldStartId": "c987f4b4-19da-4bb8-9bfc-90da7498455d",
+      "verificationNamespace": "reliability-v1",
+      "elapsedMs": 31744.720708,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "55993"
+      ],
+      "metricsColdStartId": "c987f4b4-19da-4bb8-9bfc-90da7498455d",
+      "stage": "ready",
+      "bootId": "7d856cf5-d9e2-477e-8359-0d296832a5d6",
+      "nodeToFrontendMs": 30486,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 129
+        },
+        "runtime-install": {
+          "startedMs": 130,
+          "durationMs": 17708
+        },
+        "runtime-manifest": {
+          "startedMs": 17838,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 17840,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 17841,
+          "durationMs": 0
+        },
+        "profile": {
+          "startedMs": 17841,
+          "durationMs": 60
+        },
+        "profile-resolution": {
+          "startedMs": 17901,
+          "durationMs": 1
+        },
+        "plugins": {
+          "startedMs": 17902,
+          "durationMs": 10523
+        },
+        "client-graph": {
+          "startedMs": 28425,
+          "durationMs": 1
+        },
+        "authentication": {
+          "startedMs": 28426,
+          "durationMs": 42
+        },
+        "ready": {
+          "startedMs": 28468
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      },
+      "transactionPhase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326-repair-aa1cf315",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326-repair-b5de27e4",
+      "attempts": 5,
+      "blockedCount": 1,
+      "errorCode": ""
+    },
+    {
+      "name": "native-retry-intent",
+      "action": "retry",
+      "source": "observed-native-UI-button",
+      "id": "989eb373-8687-4d92-915a-63399b54910d"
+    },
+    {
+      "name": "node-js-block-observed",
+      "path": "data/storage/el2/base/haps/entry/files/reliability-verification-v1/host-1792798562550",
+      "coldStartId": "9f375009-07b3-4aea-823f-e34a8f50f709",
+      "bootId": "4ed115e9-fffc-4b94-a2a6-2c6185842f1c",
+      "observedMs": 37357.567042
+    },
+    {
+      "name": "native-supervisor-stopped-blocked-node",
+      "schema": 1,
+      "errorCode": "STARTUP_TIMEOUT",
+      "elapsedMs": 180004,
+      "budgetMs": 180000,
+      "markerObservedMs": 180770.313625,
+      "nodeThreadStopped": true,
+      "appProcessStillAlive": true,
+      "failedUI": true,
+      "oldMetricsRemainUnready": true
+    },
+    {
+      "name": "native-timeout-cold-fallback",
+      "status": "passed",
+      "coldStartId": "87ea3052-5ce8-4ec7-8e59-dbe571ab53d0",
+      "verificationNamespace": "reliability-v1",
+      "elapsedMs": 25020.685750000004,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "60874"
+      ],
+      "metricsColdStartId": "87ea3052-5ce8-4ec7-8e59-dbe571ab53d0",
+      "stage": "ready",
+      "bootId": "957aa7ab-b151-41bc-b54a-651146641e3f",
+      "nodeToFrontendMs": 24091,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 128
+        },
+        "runtime-install": {
+          "startedMs": 129,
+          "durationMs": 11232
+        },
+        "runtime-manifest": {
+          "startedMs": 11361,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 11363,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 11364,
+          "durationMs": 0
+        },
+        "profile": {
+          "startedMs": 11364,
+          "durationMs": 66
+        },
+        "profile-resolution": {
+          "startedMs": 11430,
+          "durationMs": 3
+        },
+        "plugins": {
+          "startedMs": 11433,
+          "durationMs": 10859
+        },
+        "client-graph": {
+          "startedMs": 22292,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 22294,
+          "durationMs": 56
+        },
+        "ready": {
+          "startedMs": 22350
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      },
+      "transactionPhase": "failed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326-repair-aa1cf315",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326-repair-b5de27e4",
+      "attempts": 6,
+      "blockedCount": 1,
+      "errorCode": "STARTUP_TIMEOUT"
+    }
+  ]
+}

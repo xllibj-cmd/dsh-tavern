@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "status": "passed",
+  "hap": "output/harmonyos-toolchain/reliability-v14/dsh-tavern-reliability-78d44859-signed.hap",
+  "files": 13,
+  "bytes": 144502,
+  "entries": [
+    {
+      "path": "boot-server.cjs",
+      "bytes": 26278,
+      "sha256": "fee5b12721389d6ddf664a51caf45a92bd9a83272422bd4fcef1ff955b0ee8a0"
+    },
+    {
+      "path": "host-readiness.cjs",
+      "bytes": 3694,
+      "sha256": "ed04991c483a238b5d34e753da4d6488f25bf7471ac1b3c31a3e501154110ae0"
+    },
+    {
+      "path": "host-readiness/client.js",
+      "bytes": 4076,
+      "sha256": "d5e84f71d0f99325689991ab3ed8d01386167306ccfbe0dc063bfefbb07d8d01"
+    },
+    {
+      "path": "host-readiness/index.mjs",
+      "bytes": 101,
+      "sha256": "c5cfb935cf01c27ed74ce60d6cfdf6cfd6399ff93861aa937512bfccbdf4ea1a"
+    },
+    {
+      "path": "host-readiness/package.json",
+      "bytes": 341,
+      "sha256": "6a8bfae11cdaae6f5338ffd41c8c1534db84d3ac9212672b6a8df59ddd7fe9fe"
+    },
+    {
+      "path": "jitless/fetch-shim.js",
+      "bytes": 50511,
+      "sha256": "a761582aee4673d643315d46ad3f691e3f07ad05245eb61410818a68e2fec383"
+    },
+    {
+      "path": "jitless/http-lazy-undici.js",
+      "bytes": 7403,
+      "sha256": "780d87f4a467f5cff192eab3916e419c25cbdc61c8eba617d2b970cc3d0cee3a"
+    },
+    {
+      "path": "jitless/index.js",
+      "bytes": 5511,
+      "sha256": "3a421b1009188ac4121ea6845283fed5372afa32865426ffb767c8c3f29f3f2b"
+    },
+    {
+      "path": "jitless/NOTICE.md",
+      "bytes": 388,
+      "sha256": "203d4cfcfdf9cf352489c00d3d2eecb4557c65618b8042c1b1b108e59cd8afcd"
+    },
+    {
+      "path": "jitless/selfcheck.js",
+      "bytes": 10584,
+      "sha256": "85c3d8a2d7146cc50ccfda0f28f5e52e645a0286d4df954fcf69ed3499d82898"
+    },
+    {
+      "path": "runtime-installer.cjs",
+      "bytes": 15452,
+      "sha256": "d0e991a33dc935fc96c9daf0ed1cc2144c2e314c598e1af0eecdb49b831b7eba"
+    },
+    {
+      "path": "runtime-integrity.cjs",
+      "bytes": 5018,
+      "sha256": "ea4b5de10058d49248f3919fea2623521befada97f2ba3256b88cede0650f9ff"
+    },
+    {
+      "path": "runtime-transactions.cjs",
+      "bytes": 15145,
+      "sha256": "426ee0ad6b8ab397c5398b2dd77d379227925e701cf143d204bd27d9c998b134"
+    }
+  ]
+}

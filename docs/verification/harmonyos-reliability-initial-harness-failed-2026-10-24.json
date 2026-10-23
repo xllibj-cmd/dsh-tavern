@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "date": "2026-10-24",
+  "namespace": "reliability-verification-v1",
+  "status": "failed",
+  "normalLibraryTouched": false,
+  "steps": [
+    {
+      "name": "native-retry-intent-no-hot-switch",
+      "action": "retry",
+      "processUnchanged": true,
+      "bootId": "50b9ade1-93c5-4fe9-82cf-bdd50b130fc3",
+      "current": "dsh-tavern-runtime-v14-e5c6b326"
+    },
+    {
+      "name": "force-stop-extracting",
+      "coldStartId": "479ebb54-3e55-43ec-9c38-2449895cb8db",
+      "bootId": "e67990ca-3d0b-4ff1-81fa-80d2f832a6ed",
+      "phase": "extracting",
+      "attempts": 2,
+      "current": "dsh-tavern-runtime-v14-e5c6b326",
+      "candidate": "dsh-tavern-runtime-v14-e5c6b326-repair-4646f5f3",
+      "frontendReady": false,
+      "elapsedMs": 1192.4798329999999
+    },
+    {
+      "name": "interrupted-install-resumed",
+      "status": "passed",
+      "coldStartId": "a659fbcc-6370-4f96-baa1-113815175f56",
+      "verificationNamespace": "reliability-v1",
+      "elapsedMs": 50963.309042,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "37669"
+      ],
+      "metricsColdStartId": "a659fbcc-6370-4f96-baa1-113815175f56",
+      "stage": "ready",
+      "bootId": "99370a15-49d0-4c4f-b123-5334009dd04f",
+      "nodeToFrontendMs": 50057,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 134
+        },
+        "runtime-install": {
+          "startedMs": 135,
+          "durationMs": 35356
+        },
+        "runtime-manifest": {
+          "startedMs": 35491,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 35493,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 35494,
+          "durationMs": 0
+        },
+        "profile": {
+          "startedMs": 35494,
+          "durationMs": 50
+        },
+        "profile-resolution": {
+          "startedMs": 35544,
+          "durationMs": 2
+        },
+        "plugins": {
+          "startedMs": 35546,
+          "durationMs": 12431
+        },
+        "client-graph": {
+          "startedMs": 47977,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 47979,
+          "durationMs": 58
+        },
+        "ready": {
+          "startedMs": 48037
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      },
+      "transactionPhase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326-repair-aa1cf315",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326",
+      "attempts": 3,
+      "blockedCount": 0,
+      "errorCode": ""
+    }
+  ],
+  "errorCode": "FAULT_WINDOW_MISSED"
+}

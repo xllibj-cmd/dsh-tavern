@@ -1,0 +1,427 @@
+{
+  "schema": 1,
+  "date": "2026-10-24",
+  "namespace": "reliability-verification-v1",
+  "status": "passed",
+  "normalLibraryTouched": false,
+  "steps": [
+    {
+      "name": "native-retry-intent-no-hot-switch",
+      "action": "retry",
+      "processUnchanged": true,
+      "bootId": "50b9ade1-93c5-4fe9-82cf-bdd50b130fc3",
+      "current": "dsh-tavern-runtime-v14-e5c6b326"
+    },
+    {
+      "name": "force-stop-extracting",
+      "coldStartId": "479ebb54-3e55-43ec-9c38-2449895cb8db",
+      "bootId": "e67990ca-3d0b-4ff1-81fa-80d2f832a6ed",
+      "phase": "extracting",
+      "attempts": 2,
+      "current": "dsh-tavern-runtime-v14-e5c6b326",
+      "candidate": "dsh-tavern-runtime-v14-e5c6b326-repair-4646f5f3",
+      "frontendReady": false,
+      "elapsedMs": 1192.4798329999999
+    },
+    {
+      "name": "interrupted-install-resumed",
+      "status": "passed",
+      "coldStartId": "a659fbcc-6370-4f96-baa1-113815175f56",
+      "verificationNamespace": "reliability-v1",
+      "elapsedMs": 50963.309042,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "37669"
+      ],
+      "metricsColdStartId": "a659fbcc-6370-4f96-baa1-113815175f56",
+      "stage": "ready",
+      "bootId": "99370a15-49d0-4c4f-b123-5334009dd04f",
+      "nodeToFrontendMs": 50057,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 134
+        },
+        "runtime-install": {
+          "startedMs": 135,
+          "durationMs": 35356
+        },
+        "runtime-manifest": {
+          "startedMs": 35491,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 35493,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 35494,
+          "durationMs": 0
+        },
+        "profile": {
+          "startedMs": 35494,
+          "durationMs": 50
+        },
+        "profile-resolution": {
+          "startedMs": 35544,
+          "durationMs": 2
+        },
+        "plugins": {
+          "startedMs": 35546,
+          "durationMs": 12431
+        },
+        "client-graph": {
+          "startedMs": 47977,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 47979,
+          "durationMs": 58
+        },
+        "ready": {
+          "startedMs": 48037
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      },
+      "transactionPhase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326-repair-aa1cf315",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326",
+      "attempts": 3,
+      "blockedCount": 0,
+      "errorCode": ""
+    },
+    {
+      "name": "native-retry-intent",
+      "action": "retry",
+      "source": "observed-native-UI-button",
+      "id": "22fd7863-6b0d-4af6-9167-393b43221486"
+    },
+    {
+      "name": "force-stop-booting",
+      "coldStartId": "3b521b54-1d2f-4e8e-8586-1c6a71f9950f",
+      "bootId": "a8e1f6c6-07fd-41f2-ac42-990cdda390a2",
+      "phase": "booting",
+      "attempts": 4,
+      "current": "dsh-tavern-runtime-v14-e5c6b326-repair-aa1cf315",
+      "candidate": "dsh-tavern-runtime-v14-e5c6b326-repair-f379a07e",
+      "frontendReady": false,
+      "elapsedMs": 35729.644334
+    },
+    {
+      "name": "unconfirmed-candidate-fallback",
+      "status": "passed",
+      "coldStartId": "f8bf1e00-7520-4584-bf1a-a419870008e1",
+      "verificationNamespace": "reliability-v1",
+      "elapsedMs": 18266.678291000004,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "43094"
+      ],
+      "metricsColdStartId": "f8bf1e00-7520-4584-bf1a-a419870008e1",
+      "stage": "ready",
+      "bootId": "c24d6cc0-8fd8-4a35-9e04-24c3644a3fe1",
+      "nodeToFrontendMs": 17030,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 129
+        },
+        "runtime-install": {
+          "startedMs": 130,
+          "durationMs": 4612
+        },
+        "runtime-manifest": {
+          "startedMs": 4742,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 4744,
+          "durationMs": 0
+        },
+        "home": {
+          "startedMs": 4744,
+          "durationMs": 1
+        },
+        "profile": {
+          "startedMs": 4745,
+          "durationMs": 41
+        },
+        "profile-resolution": {
+          "startedMs": 4786,
+          "durationMs": 2
+        },
+        "plugins": {
+          "startedMs": 4788,
+          "durationMs": 10320
+        },
+        "client-graph": {
+          "startedMs": 15108,
+          "durationMs": 1
+        },
+        "authentication": {
+          "startedMs": 15109,
+          "durationMs": 42
+        },
+        "ready": {
+          "startedMs": 15151
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      },
+      "transactionPhase": "failed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326-repair-aa1cf315",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326",
+      "attempts": 4,
+      "blockedCount": 1,
+      "errorCode": "CANDIDATE_INTERRUPTED"
+    },
+    {
+      "name": "failed-candidate-still-paused",
+      "status": "passed",
+      "coldStartId": "4ad1a2fc-7a5b-479c-b5dd-866599be6361",
+      "verificationNamespace": "reliability-v1",
+      "elapsedMs": 18176.423958,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "43792"
+      ],
+      "metricsColdStartId": "4ad1a2fc-7a5b-479c-b5dd-866599be6361",
+      "stage": "ready",
+      "bootId": "ef2eaf68-5bec-4812-8fc5-aac132c398eb",
+      "nodeToFrontendMs": 16973,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 130
+        },
+        "runtime-install": {
+          "startedMs": 131,
+          "durationMs": 4408
+        },
+        "runtime-manifest": {
+          "startedMs": 4539,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 4541,
+          "durationMs": 0
+        },
+        "home": {
+          "startedMs": 4541,
+          "durationMs": 1
+        },
+        "profile": {
+          "startedMs": 4542,
+          "durationMs": 40
+        },
+        "profile-resolution": {
+          "startedMs": 4582,
+          "durationMs": 2
+        },
+        "plugins": {
+          "startedMs": 4584,
+          "durationMs": 10413
+        },
+        "client-graph": {
+          "startedMs": 14997,
+          "durationMs": 1
+        },
+        "authentication": {
+          "startedMs": 14998,
+          "durationMs": 43
+        },
+        "ready": {
+          "startedMs": 15041
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      },
+      "transactionPhase": "failed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326-repair-aa1cf315",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326",
+      "attempts": 4,
+      "blockedCount": 1,
+      "errorCode": "CANDIDATE_INTERRUPTED"
+    },
+    {
+      "name": "native-retry-intent",
+      "action": "retry",
+      "source": "observed-native-UI-button",
+      "id": "09676516-eaad-42f8-8cbb-01a87edb8ed3"
+    },
+    {
+      "name": "explicit-retry-confirmed",
+      "status": "passed",
+      "coldStartId": "a49edce2-93ab-45b0-86d3-3618229f723c",
+      "verificationNamespace": "reliability-v1",
+      "elapsedMs": 50334.007459,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "44501"
+      ],
+      "metricsColdStartId": "a49edce2-93ab-45b0-86d3-3618229f723c",
+      "stage": "ready",
+      "bootId": "5f7fb7bc-bc7a-4fbc-96b0-fe92de3d797c",
+      "nodeToFrontendMs": 49085,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 129
+        },
+        "runtime-install": {
+          "startedMs": 130,
+          "durationMs": 35466
+        },
+        "runtime-manifest": {
+          "startedMs": 35596,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 35598,
+          "durationMs": 0
+        },
+        "home": {
+          "startedMs": 35598,
+          "durationMs": 1
+        },
+        "profile": {
+          "startedMs": 35599,
+          "durationMs": 53
+        },
+        "profile-resolution": {
+          "startedMs": 35652,
+          "durationMs": 2
+        },
+        "plugins": {
+          "startedMs": 35654,
+          "durationMs": 11677
+        },
+        "client-graph": {
+          "startedMs": 47331,
+          "durationMs": 1
+        },
+        "authentication": {
+          "startedMs": 47332,
+          "durationMs": 54
+        },
+        "ready": {
+          "startedMs": 47386
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      },
+      "transactionPhase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326-repair-b5de27e4",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326-repair-aa1cf315",
+      "attempts": 5,
+      "blockedCount": 0,
+      "errorCode": ""
+    },
+    {
+      "name": "native-rollback-intent",
+      "action": "rollback",
+      "source": "observed-native-UI-button",
+      "id": "62bf5014-ebf8-444b-a2f7-867451a1450f"
+    },
+    {
+      "name": "manual-rollback-intent",
+      "status": "passed",
+      "coldStartId": "caa100a9-68f5-45a2-b13e-a3d65df08609",
+      "verificationNamespace": "reliability-v1",
+      "elapsedMs": 24583.551125000013,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "45893"
+      ],
+      "metricsColdStartId": "caa100a9-68f5-45a2-b13e-a3d65df08609",
+      "stage": "ready",
+      "bootId": "089a4664-505e-4581-8233-46b8c39c24ef",
+      "nodeToFrontendMs": 23071,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 135
+        },
+        "runtime-install": {
+          "startedMs": 136,
+          "durationMs": 10134
+        },
+        "runtime-manifest": {
+          "startedMs": 10270,
+          "durationMs": 1
+        },
+        "dsh-tree": {
+          "startedMs": 10271,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 10272,
+          "durationMs": 1
+        },
+        "profile": {
+          "startedMs": 10273,
+          "durationMs": 56
+        },
+        "profile-resolution": {
+          "startedMs": 10329,
+          "durationMs": 2
+        },
+        "plugins": {
+          "startedMs": 10331,
+          "durationMs": 10823
+        },
+        "client-graph": {
+          "startedMs": 21154,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 21156,
+          "durationMs": 43
+        },
+        "ready": {
+          "startedMs": 21199
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      },
+      "transactionPhase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326-repair-aa1cf315",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326-repair-b5de27e4",
+      "attempts": 5,
+      "blockedCount": 1,
+      "errorCode": ""
+    }
+  ],
+  "priorHarnessFailure": "FAULT_ASSERTION_FAILED"
+}

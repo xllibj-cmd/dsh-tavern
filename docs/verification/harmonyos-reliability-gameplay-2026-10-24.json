@@ -2,23 +2,23 @@
   "schema": 1,
   "status": "passed",
   "sourceRuntime": "/private/tmp/dsh-harmony-runtime-v14",
-  "startedAt": "2026-10-23T17:53:23.206Z",
+  "startedAt": "2026-10-23T23:35:45.643Z",
   "phases": [
     {
       "name": "baseline",
-      "pid": 23104,
+      "pid": 62390,
       "exitCode": 0,
       "signal": null,
       "stdoutBytes": 122,
-      "stderrBytes": 647,
+      "stderrBytes": 646,
       "status": "passed",
-      "readyMs": 9048,
-      "elapsedMs": 14354,
+      "readyMs": 10243,
+      "elapsedMs": 16095,
       "phase": "confirmed",
       "current": "dsh-tavern-runtime-v14-e5c6b326",
       "previous": null,
       "attempts": 1,
-      "verifyMs": 1031,
+      "verifyMs": 1079,
       "business": {
         "cards": 1,
         "staticWorldbooks": 1,
@@ -30,19 +30,19 @@
     },
     {
       "name": "upgrade",
-      "pid": 23164,
+      "pid": 62501,
       "exitCode": 0,
       "signal": null,
       "stdoutBytes": 0,
       "stderrBytes": 646,
       "status": "passed",
-      "readyMs": 9261,
-      "elapsedMs": 9302,
+      "readyMs": 9622,
+      "elapsedMs": 9651,
       "phase": "confirmed",
       "current": "dsh-tavern-runtime-v15-a01d85f4",
       "previous": "dsh-tavern-runtime-v14-e5c6b326",
       "attempts": 2,
-      "verifyMs": 1116,
+      "verifyMs": 1138,
       "business": {
         "cards": 1,
         "staticWorldbooks": 1,
@@ -54,13 +54,13 @@
     },
     {
       "name": "unconfirmed",
-      "pid": 23205,
+      "pid": 62589,
       "exitCode": 0,
       "signal": null,
       "stdoutBytes": 0,
       "stderrBytes": 646,
       "status": "passed",
-      "elapsedMs": 7242,
+      "elapsedMs": 7412,
       "phase": "booting",
       "current": "dsh-tavern-runtime-v15-a01d85f4",
       "candidate": "dsh-tavern-runtime-v16-4e3de0e9",
@@ -69,19 +69,19 @@
     },
     {
       "name": "fallback",
-      "pid": 23279,
+      "pid": 62623,
       "exitCode": 0,
       "signal": null,
       "stdoutBytes": 0,
-      "stderrBytes": 647,
+      "stderrBytes": 646,
       "status": "passed",
-      "readyMs": 4202,
-      "elapsedMs": 4246,
+      "readyMs": 5565,
+      "elapsedMs": 5597,
       "phase": "failed",
       "current": "dsh-tavern-runtime-v15-a01d85f4",
       "previous": "dsh-tavern-runtime-v14-e5c6b326",
       "attempts": 3,
-      "verifyMs": 1081,
+      "verifyMs": 2310,
       "business": {
         "cards": 1,
         "staticWorldbooks": 1,
@@ -93,19 +93,19 @@
     },
     {
       "name": "blocked-again",
-      "pid": 23298,
+      "pid": 62666,
       "exitCode": 0,
       "signal": null,
       "stdoutBytes": 0,
-      "stderrBytes": 647,
+      "stderrBytes": 646,
       "status": "passed",
-      "readyMs": 4182,
-      "elapsedMs": 4224,
+      "readyMs": 4292,
+      "elapsedMs": 4333,
       "phase": "failed",
       "current": "dsh-tavern-runtime-v15-a01d85f4",
       "previous": "dsh-tavern-runtime-v14-e5c6b326",
       "attempts": 3,
-      "verifyMs": 1081,
+      "verifyMs": 1095,
       "business": {
         "cards": 1,
         "staticWorldbooks": 1,
@@ -122,15 +122,15 @@
     "no HarmonyOS device/native watchdog or production model validation",
     "two fallback cold boots, not the full five-run daily acceptance",
     "no extraction power-loss or deadline fault injection in this business suite",
-    "workers do not use --jitless; no phone timing equivalence",
-    "after upgrade/fallback only saved data reads and business readiness, not another generation"
+    "workers do not use --jitless",
+    "after upgrade/fallback: saved-data read and business readiness, no additional generation"
   ],
-  "hostSourceRevision": "fde562f3f50e666ff12d33ef9504aefb51935368",
+  "hostSourceRevision": "78d44859757e275a6ca8e79c2785bd18c3c86f1c",
   "nodeVersion": "v26.5.1",
   "workerNodeArguments": [
     "--expose-internals"
   ],
-  "payloadSourceRevision": "fde562f3f50e666ff12d33ef9504aefb51935368",
+  "payloadSourceRevision": "78d44859757e275a6ca8e79c2785bd18c3c86f1c",
   "payloads": [
     {
       "runtimeDirectory": "dsh-tavern-runtime-v14-e5c6b326",
@@ -148,17 +148,12 @@
       "treeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9"
     }
   ],
-  "finishedAt": "2026-10-23T17:54:14.323Z",
-  "priorHarnessFailures": [
-    "NETWORK_SELF_CHECK_FAILED in restricted loopback sandbox",
-    "CLIENT_GRAPH_EMPTY before matching native --expose-internals prerequisite",
-    "UI picker accessible-name selector TimeoutError; fixed to exact text in picker, no timeout enlargement"
-  ],
-  "phoneAcceptance": false,
+  "finishedAt": "2026-10-23T23:37:53.823Z",
   "officialRunner": {
-    "pass": 3,
+    "pass": 114,
     "fail": 0,
     "skip": 0,
-    "env": "HARMONY_RELIABILITY_GAMEPLAY=1"
-  }
+    "scope": "13 related test files, including this 3-test real business suite"
+  },
+  "phoneAcceptance": false
 }

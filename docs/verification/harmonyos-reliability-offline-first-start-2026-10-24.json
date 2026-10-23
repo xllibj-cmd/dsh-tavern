@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "verificationNamespace": "reliability-v1",
+  "measuredAt": "2026-10-23T23:13:29.726Z",
+  "budgetMs": 180000,
+  "requiredRuns": 5,
+  "clock": "developer-host monotonic, before aa start through matching coldStartId ready receipt; stopped/live PID verified",
+  "accepted": false,
+  "samples": [
+    {
+      "status": "passed",
+      "coldStartId": "05981c9c-2d29-4376-8ed2-8b7b037e87f3",
+      "verificationNamespace": "reliability-v1",
+      "elapsedMs": 52185.330375000005,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "35366"
+      ],
+      "metricsColdStartId": "05981c9c-2d29-4376-8ed2-8b7b037e87f3",
+      "stage": "ready",
+      "bootId": "50b9ade1-93c5-4fe9-82cf-bdd50b130fc3",
+      "nodeToFrontendMs": 50363,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 123
+        },
+        "runtime-install": {
+          "startedMs": 124,
+          "durationMs": 37177
+        },
+        "runtime-manifest": {
+          "startedMs": 37301,
+          "durationMs": 1
+        },
+        "dsh-tree": {
+          "startedMs": 37302,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 37303,
+          "durationMs": 0
+        },
+        "profile": {
+          "startedMs": 37303,
+          "durationMs": 51
+        },
+        "profile-resolution": {
+          "startedMs": 37354,
+          "durationMs": 1
+        },
+        "plugins": {
+          "startedMs": 37355,
+          "durationMs": 11037
+        },
+        "client-graph": {
+          "startedMs": 48392,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 48394,
+          "durationMs": 60
+        },
+        "ready": {
+          "startedMs": 48454
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      }
+    }
+  ]
+}

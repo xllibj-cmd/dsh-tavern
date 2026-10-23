@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "date": "2026-10-24",
+  "stageComplete": true,
+  "baselineRevision": "003281f2",
+  "finalSourceRevision": "78d44859757e275a6ca8e79c2785bd18c3c86f1c",
+  "device": {
+    "sameDeviceConfirmedByUser": true,
+    "usbConnected": true,
+    "system": "OpenHarmony-7.0.0.111",
+    "availableDataSpace": "258G"
+  },
+  "install": {
+    "status": "passed",
+    "mode": "same-bundle covering install; no uninstall/clear",
+    "hapSha256": "0ec0923f2e8f144ce784e178d0331c0cd1e4fe46f7a04c8474faab89cec5c1ba",
+    "signatureCompatibility": "accepted by device covering install"
+  },
+  "preservation": {
+    "directoryPresenceBeforeAndAfter": [
+      "dsh-home",
+      "dsh-home-harmony-v1",
+      "dsh-home-harmony-v2",
+      "dsh-runtime",
+      "dsh-runtime-perf-v1",
+      "dsh-runtime-perf-v2",
+      "dsh-tavern-runtime-v12",
+      "dsh-tavern-runtime-v13-638612b6"
+    ],
+    "normalLibraryContentsRead": false
+  },
+  "offline": {
+    "userConfirmedWiFiAndMobileDataOff": true,
+    "actualAppOfflineLaunchPassed": true,
+    "finalFiveBrowserOnline": false
+  },
+  "manualBusinessConfirmation": {
+    "status": "passed",
+    "source": "direct user confirmation in current conversation",
+    "statement": "原卡、世界书、历史均正常",
+    "card": "鸿蒙测试 · 城门旅人",
+    "freshRealModelGeneration": "not verified or sent by agent"
+  },
+  "evidence": {
+    "cold-starts": "harmonyos-reliability-cold-starts-2026-10-24.json",
+    "faults": "harmonyos-reliability-faults-2026-10-24.json",
+    "watchdog": "harmonyos-reliability-watchdog-2026-10-24.json",
+    "normal-return": "harmonyos-reliability-normal-return-2026-10-24.json",
+    "upgrade": "harmonyos-reliability-upgrade-2026-10-24.json",
+    "offline-first-start": "harmonyos-reliability-offline-first-start-2026-10-24.json",
+    "initial-harness-failed": "harmonyos-reliability-initial-harness-failed-2026-10-24.json"
+  },
+  "artifactEvidence": "harmonyos-reliability-artifact-2026-10-24.json",
+  "artifactScope": {
+    "faultsAndFirstInstall": "5d4274b1 build; transaction engine unchanged in final build",
+    "nativeBlockedJsWatchdogAndFiveNormalColdStarts": "78d44859757e275a6ca8e79c2785bd18c3c86f1c"
+  },
+  "earlyFailures": {
+    "lockedAbilityAttempt": {
+      "schema": 1,
+      "verificationNamespace": "reliability-v1",
+      "measuredAt": "2026-10-23T22:58:28.559Z",
+      "budgetMs": 180000,
+      "requiredRuns": 5,
+      "clock": "developer-host monotonic, before aa start through matching coldStartId ready receipt; stopped/live PID verified",
+      "accepted": false,
+      "samples": [
+        {
+          "status": "failed",
+          "coldStartId": "2d2bf388-033c-40d9-944e-7bb47500c60e",
+          "verificationNamespace": "reliability-v1",
+          "elapsedMs": 239.77141600000004,
+          "frontendReady": false,
+          "manualReconnect": false,
+          "processStopped": true,
+          "processStarted": false,
+          "reason": "ability-start-failed"
+        }
+      ]
+    },
+    "lockReason": {
+      "publicAbilityErrorCode": "10106102",
+      "reason": "device screen locked; system cannot unlock automatically in developer mode",
+      "hostStarted": false,
+      "isolationDirectoryCreated": false
+    },
+    "existingDirectoryMkdir": "fixed in 5d4274b1; strict mock regression added",
+    "intermediateResourceCache": "zero-length jitless/index.js in first incremental 5d artifact; fresh build and all-13 bootstrap verification added",
+    "faultHarness": "initial shell JSON/mv failed; retained failed evidence; actual native intent buttons used thereafter",
+    "arktsObjectSpread": "SDK rejected; replaced with explicit fields in 78d44859"
+  },
+  "limits": [
+    "Same phone verification, not new phone verification",
+    "Fresh real-model generation not verified",
+    "Existing heavy materialization baseline and candidate both timed out at unchanged 120000ms; remains unpassed outside stage acceptance suite",
+    "Native watchdog fired at 180004ms (4ms scheduler latency); failed candidate, not a successful startup",
+    "Embedded Node thread shares app process; Worker is not process isolation"
+  ]
+}

@@ -1,76 +1,80 @@
-# 安装升级可靠性：本轮记录（2026-10-24）
+# 安装升级可靠性：本轮验收（2026-10-24）
 
-## 状态
+## 结论与范围
 
-**实现与本机验证已交付，整阶段未完成。** 本轮 HDC 实查返回 `[Empty]`，没有连接设备，未安装、未操作正常手机库、未进行同机隔离断网或五次冷启动验收。历史 v13 的 28.131 秒首启及五次成绩不计入本轮。
+**本阶段验收完成。** 事务/完整性故障测试、同机隔离断网验收、正常库业务恢复、后台返回及包含全量校验的连续五次冷启动均通过。用户最终确认：“原卡、世界书、历史均正常”。不把历史成绩计入本轮，不宣称新机或新的真实模型生成已验证。
 
-起点：`codex/harmonyos-native-probe @ 003281f2`。运行代码构建版本：`fde562f3f50e666ff12d33ef9504aefb51935368`（其后的测试/文档提交不改变该 HAP）。
+基线 `codex/harmonyos-native-probe @ 003281f2`；最终运行代码 `78d44859757e275a6ca8e79c2785bd18c3c86f1c`。后续文档/证据提交不改变该HAP。没有新增玩法、网页安装RPC、任意路径/命令执行接口或动态插件入口。
 
-## 产物、环境与签名
+## 最终交付与环境
 
-- Mac arm64，macOS 27.0.1，开发机 Node v26.5.1。DevEco 内置 Node/JBR/SDK 负责构建；手机嵌入式 Node 版本以原生版本入口和真机指标为准，不用开发机 Node 代替。
-- 签名 HAP：`entry/build/default/outputs/default/entry-default-signed.hap`，188380579 bytes，SHA-256 `7676c2e95b8081cd0917a0e8172657fcc3b8990eefe0d90fcaef2b78d5262c57`。
-- 固定交付副本：仓库 `output/harmonyos-toolchain/reliability-v14/dsh-tavern-reliability-fde562f3-signed.hap`，旁附 `.sha256`；已重新读取核对与构建HAP相同，避免后续构建覆盖。
-- SDK `hap-sign-tool verify-app`：签名、原生 codesign 和 SHA-256 digest 验证成功，debug profile。仅提取公开证书链，未读取私钥/密码。
-- 开发证书 SHA-256：`15ff5a2ba19e4b6747ce08ab3f8ddf9c2c4d367bf7d269ce4ec060c1ab74f003`。沿用现有构建签名配置；**尚未通过本轮同签名覆盖安装证明与已安装应用兼容**。
-- 内置运行时：`dsh-tavern-runtime-v14-e5c6b326`，归档 SHA-256 `e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff`；31230 文件、260444199 展开字节。清单另记录源码提交、两份依赖锁哈希和 `harmony-basic-v1`。
-- 已逐字节核对 HAP 中四个运行时 JS 侧文件与源码相同；仅一个 `libnode.so.137`。ArkTS/native 构建与签名成功；SDK 有“API可能抛异常”警告，不代表真机已验证。
-- 脱敏机器记录：`../../docs/verification/harmonyos-reliability-local-2026-10-24.json`。不提交签名配置、私钥、profile、原始手机日志或认证 URL。
+- 签名HAP：仓库 `output/harmonyos-toolchain/reliability-v14/dsh-tavern-reliability-78d44859-signed.hap`，188391173 bytes，附 `.sha256`。
+- SHA-256：`0ec0923f2e8f144ce784e178d0331c0cd1e4fe46f7a04c8474faab89cec5c1ba`。
+- SDK `verify-app`、native codesign及digest均通过；同机覆盖安装成功，同包名 `io.github.flizzywine.dshtavern.host`。debug证书公开指纹 `15ff5a2ba19e4b6747ce08ab3f8ddf9c2c4d367bf7d269ce4ec060c1ab74f003`。未读取私钥、密码或模型密钥。
+- Mac arm64/macOS27.0.1，开发机Node26.5.1；DevEco SDK/JBR构建成功。SDK异常声明警告保留，不作为运行失败或成功证据。
+- 同一手机，系统本轮查询 `OpenHarmony-7.0.0.111`，可用258G。USB连接，用户操作关闭Wi-Fi和移动数据；最终五次浏览器指标均 `browserOnline:false`。不是新手机验证。
+- 运行时 `dsh-tavern-runtime-v14-e5c6b326`；归档哈希 `e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff`，58402274 bytes；31230文件/260444199展开字节。树哈希 `f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9`；清单记录源码、依赖锁和 `harmony-basic-v1`。
+- 最终HAP全部13个bootstrap文件与源码逐字节/哈希一致，无空文件、额外项、链接或重复项；仅一个libnode.so.137。构建现在自动执行此门禁。
 
-## 已执行本机测试
+## 本机定向测试
 
-| 范围 | 结果与边界 |
+最终代码官方runner：**114 pass / 0 fail / 0 skip，13个相关文件，128469ms**。不跑全仓库测试。范围：安装、事务、完整性、归档、载荷、审查回归、原生UI、宿主/认证回执、冷启动采集器、HAP产物、阻塞监督及真实业务升级回退。
+
+- 真实子进程SIGKILL覆盖准备/解包/发布/试启动；确认落盘与选择镜像之间的中断用checkpoint注入；重复确认、暂停失败候选、显式重试均覆盖。
+- 缺文件、等长篡改、额外文件、坏清单、链接/FIFO、越界路径、重复条目、结束块截断、展开上限、空间不足/写入ENOSPC均覆盖；空间故障为注入，未写满真实手机磁盘。旧版本与home标记保留。
+- 错误bootId、未认证、陈旧/不完整业务回执不晋升。确认先持久化，再对外就绪。
+- 实际macOS app-boot/Tavern/Chrome/native Session＋合成模型，五阶段分别启动独立进程：基线10243ms、升级9622ms、未确认候选退出、回退5565ms、再次冷启动4292ms。基线真实生成合成回复且世界书进入输入；升级/回退后恢复同卡/book/session/chatId。没有每阶段重新生成。
+- 此业务升级用同tar不同gzip哈希构造版本身份，证明事务和保存兼容，不证明代码差异升级；worker未启用jitless，不替代手机证据。
+
+复验可按本轮13个文件运行（参见tests/harmonyos-*.test.mjs中对应范围），业务用例需显式设置 `HARMONY_RELIABILITY_GAMEPLAY=1`、`HARMONY_TEST_RUNTIME=/private/tmp/dsh-harmony-runtime-v14` 和 `DSH_BOOT_MODULE=/private/tmp/dsh-harmony-runtime-v14/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js`，不把默认skip计为通过。
+
+## 同机隔离与故障验收
+
+所有故障仅在debug固定 `reliability-verification-v1`，独立运行时/缓存/状态/home；正常库无故障注入。下表首装与事务故障使用5d4274b1构建，事务引擎与最终版相同；最终版额外验证原生阻塞监督和正常五次启动。没有宣称全部故障均在同一个最终HAP重跑。
+
+| 实际操作 | 结果 |
 | --- | --- |
-| 安装/归档/完整性/事务/审查回归/原生 UI 行为 | 58 pass / 0 fail / 0 skip；真实临时文件，UI为ArkTS方法VM边界测试，不是ArkWeb真机 |
-| 宿主/认证/回执/冷启动采集器 | 30 pass / 0 fail / 0 skip；真实web宿主和本机回环，采集器命令边界使用替身，不是30次真机启动 |
-| 崩溃恢复 | 准备/解包/发布/试启动四边界真实子进程 SIGKILL；确认落盘至选择镜像中断另有checkpoint故障注入；保留旧版本与home标记 |
-| 故障 | 缺失、等长篡改、额外文件、坏清单、链接/FIFO、路径越界、截断结束块、重复项、展开上限、空间不足及写入ENOSPC；未写满真实磁盘 |
-| 回执 | 错误bootId、未认证、不完整回执与超时标记拒绝确认；真实Connection/业务RPC门禁由宿主测试覆盖 |
-| 180秒后重连 | 原始confirmReady方法体在注入时钟下执行，成功首启后的重连不再误触首启期限；不替代真机阻塞监督测试 |
+| 断网隔离首装 | 52.185s，认证/页面/真实Connection/业务回执通过且持久confirmed |
+| 解包时强停 | 在extracting阶段1.192s观察并强停；当前成功版本未改 |
+| 下次冷启动恢复 | 50.963s，重新安装并确认，旧目录及数据标记保留 |
+| 候选booting未就绪强停 | 35.730s时强停；下次18.267s回退，CANDIDATE_INTERRUPTED，失败hash暂停 |
+| 再次正常冷启动 | 18.176s，无自动重试，attempts不变 |
+| 原生按钮显式重试 | 50.334s，新repair目录确认；一次性意图消费 |
+| 原生按钮回退 | 24.584s，选经过校验的上一成功版本，无热切换 |
+| 最终HAP候选JS真实阻塞 | verification-blocking-js阶段无限循环；ArkUI监督180004ms写STARTUP_TIMEOUT并停止Node，界面撤销就绪 |
+| 超时后下次冷启动 | 25.021s，回退旧成功版本，保留超时错误与数据标记 |
 
-相关命令（在仓库根运行，不跑全量测试）：
+180004ms是失败期限触发的4ms调度延迟，不是≤180s成功启动成绩。Node线程停止后应用进程仍在，没有同进程Node重初始化；嵌入式Node和Worker均不构成进程隔离。
 
-```sh
-DSH_BOOT_MODULE=/private/tmp/dsh-harmony-runtime-v14/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js \
-node bin/test-tavern.mjs tests/harmonyos-runtime-install.test.mjs tests/harmonyos-runtime-integrity.test.mjs \
- tests/harmonyos-runtime-archive.test.mjs tests/harmonyos-runtime-payload.test.mjs \
- tests/harmonyos-runtime-transactions.test.mjs tests/harmonyos-runtime-review.test.mjs tests/harmonyos-runtime-ui.test.mjs
-HARMONY_TEST_RUNTIME=/private/tmp/dsh-harmony-runtime-v14 \
-DSH_BOOT_MODULE=/private/tmp/dsh-harmony-runtime-v14/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js \
-node bin/test-tavern.mjs tests/harmonyos-host.test.mjs tests/harmonyos-host-readiness.test.mjs tests/harmonyos-cold-starts.test.mjs
-```
+## 正常库回归与最终五次冷启动
 
-## 真实业务升级/失败回退（本机）
+同签名覆盖安装；首次正常升级68.479s≤180s（5d构建）。旧v13及全部旧home/运行时目录保留。最终78d构建五次独立冷启动：
 
-官方runner显式启用真实集成：3 pass / 0 fail / 0 skip；加上前述88项，本轮相关测试共91项通过。
+| 次数 | 从启动至持久业务就绪 | 其中全量校验 |
+| --- | ---: | ---: |
+| 1 | 31.340s | 16.906s |
+| 2 | 17.451s | 3.798s |
+| 3 | 17.726s | 3.780s |
+| 4 | 18.582s | 4.072s |
+| 5 | 17.566s | 3.865s |
 
-新夹具走实际安装事务，不使用runtimeRoot捷径；五阶段各起独立进程，真实app-boot/Tavern/Chrome/Session，仅模型为合成实现。baseline 9048ms、upgrade 9261ms、fallback 4202ms、再次冷启动4182ms就绪；中间无前端回执的候选保持booting并退出，未晋升，下次回退到v15，失败hash保持暂停，attempts保持3。
+五次均≤60s，唯一coldStartId/bootId、旧PID停止与新PID存活、自动Connection和业务回执匹配；每次代码全树校验计入成绩，不扫描home。当前v14、上一成功v13。
 
-baseline创建普通角色卡和常驻静态世界书，真实发送合成请求并检查世界书进入模型输入与回复写入native Session。upgrade及两次回退后冷启动检查原卡/book/session/chatId不变，真实业务就绪回执成功；未在每步重复生成新对话。
+后台返回：PID、bootId及host目录不变，frontendReady保持true。自动主页面检查未立即看到测试卡标题/开场文本，保留原始false观察，不当作数据丢失或擅改为true；随后用户手动打开“鸿蒙测试 · 城门旅人”并确认原卡、静态世界书、历史正常。未打开凭据设置、未代发模型请求；本轮新的真实模型生成不在已验证范围。
 
-证据：`../../docs/verification/harmonyos-reliability-gameplay-2026-10-24.json`。升级候选仅以同tar不同gzip哈希生成版本身份，验证事务与保存兼容，不代表代码差异升级验证。该组worker未启用 `--jitless`（仅 `--expose-internals`）；不覆盖手机、ArkWeb、前后台、原生阻塞监督或完整五次日常冷启动。升级/回退后验证数据读取与就绪，没有再次生成，不能据此宣称后续生成已验收。调试时出现的客户端图/选择器失败已定位为夹具启动参数及UI定位问题，修复后上述整轮通过，未扩大超时；之前失败原记录保留在本机临时目录。
+## 早期失败与已知未通过项
 
-运行完整业务用例时显式启用（不计默认skip为通过）：
+1. 系统锁屏错误10106102发生于宿主启动前，不计首启成功；用户解锁后继续。
+2. 真机递归mkdir对已有目录抛13900015，修复已有根/缓存目录处理并补严格模拟回归。
+3. 首个增量5d HAP的jitless/index.js为0字节，验签不能发现此类合法打包错误。保留原缓存、全新构建并增加13文件产物门禁；原fde HAP该文件非空，不混淆两个问题。
+4. 初版故障驱动shell JSON引号及移动应用文件被拒，为测试驱动失败；保留失败记录后改用真实原生按钮与新意图UUID读回。SDK不支持的对象展开已用显式字段替代。
+5. 原P2开发树基线10394ms就绪，本轮被新增校验拒绝 `.bin/anthropic-ai-sdk` 链接；不是已证明的历史性能问题。干净v14 web profile通过，未放宽30秒门槛。
+6. **既有重型物化仍未通过**：相同源与相同脚本、独立新输出、相同120000ms期限，基线120008ms/候选120003ms均ETIMEDOUT。根因未全部定位；不跳过、不扩大超时、不宣称全仓库测试通过。本轮用固定哈希已有归档物化到全新/tmp树，不覆盖旧目录；不把此未通过项隐藏成历史已解决。
 
-```sh
-HARMONY_RELIABILITY_GAMEPLAY=1 \
-DSH_BOOT_MODULE=/private/tmp/dsh-harmony-runtime-v14/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js \
-node bin/test-tavern.mjs tests/harmonyos-reliability-gameplay.test.mjs
-```
+## 证据与操作
 
-## 既有超时的同条件对照
+主索引：`../../docs/verification/harmonyos-reliability-device-2026-10-24.json`；同目录保存cold-starts、faults、watchdog、normal-return、upgrade、offline-first-start、artifact、local、gameplay脱敏记录及初版驱动失败记录。只保存安全摘要，不提交认证URL、原始手机日志、私钥或签名配置。
 
-- 原P2开发目录：基线完整宿主可在10394ms就绪；本轮因 `.bin/anthropic-ai-sdk` 链接被全量校验拒绝。此处是新增完整性策略与开发夹具的差异，**不是已经证明的历史性能问题**。干净v14依赖树以明确web模式运行相同真实宿主回归通过，未扩大30秒门槛。
-- 原重型物化目录：从003281f2导出的物化脚本与当前脚本相同，同源、各自新目标、相同120秒期限；两轮分别120008ms、120003ms，均ETIMEDOUT。该用例仍未通过；不以skip或扩大超时掩盖。本机源有dataless文件，尚未将物化超时的全部根因定位完毕。
-- iCloud/dataless曾导致空模块与本地构建缓存读取失败。运行时从固定哈希的旧v12开发归档重新物化到全新 `/private/tmp/dsh-harmony-runtime-v14`，去除操作配置文件后重新计算清单；旧目录未覆盖。`tools/prepare-reliability-runtime.mjs` 记录固定输入与清单来源。构建工具链恢复了与锁哈希匹配的既有libnode副本；未下载或替换签名材料。
+兼容与修复操作见 `INSTALLATION-OPERATIONS.md`。schema2事务是唯一依据，选择文件仅镜像；不要按旧P2手工改镜像来回退。历史v13首启28.131s和旧冷启动保留为历史，不替代本轮。
 
-## 真机待办（任一缺失不完成）
-
-1. USB重新连接同一手机、解锁，确认包名/系统版本/剩余空间；本轮不宣称新机通过。
-2. 同包名同签名覆盖安装，保留正常home与全部旧运行时，不卸载、不清数据。
-3. 仅固定debug测试命名空间执行断网首装（由用户切网络）、安装中强停、候选失败回退、显式重试；分别证明≤180秒与阻塞时的原生180秒监督。
-4. 正常库验证测试角色卡、静态世界书、会话恢复及后台返回；真实模型请求仅用户主动发送，不读/代填密钥。
-5. 正常库连续5次独立进程冷启动，含每次全量校验各≤60秒，且启动ID、业务就绪与存活进程相符。
-6. 保存逐项脱敏证据；收尾既有重型物化用例的未通过状态。
-
-没有新增玩法、网页安装RPC、任意路径或命令接口，没有把Worker称为进程隔离。仅本地提交，不推送。
+保留数据、不卸载、不清数据、不读取密钥；按功能本地提交，**不推送**。

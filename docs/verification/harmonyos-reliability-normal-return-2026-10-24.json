@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "date": "2026-10-24",
+  "status": "passed",
+  "normalLibraryFaultInjected": false,
+  "verificationProof": [
+    {
+      "coldStartId": "b1c52611-2e48-4d33-a011-31c054abbd41",
+      "bootId": "1d5a51e0-e084-4481-af48-a77e57e0a468",
+      "verifyMs": 3865,
+      "phase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326",
+      "previous": "dsh-tavern-runtime-v13-638612b6",
+      "browserOnline": false
+    },
+    {
+      "coldStartId": "76aeb6f2-b669-48d6-b5ad-38ddef7a135a",
+      "bootId": "01819c1d-e04a-43e6-b4da-584bbb068f23",
+      "verifyMs": 4072,
+      "phase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326",
+      "previous": "dsh-tavern-runtime-v13-638612b6",
+      "browserOnline": false
+    },
+    {
+      "coldStartId": "8dbec4ce-72ee-430f-9b71-82efc5c893ea",
+      "bootId": "01daeda2-2e6d-475c-a921-3c5d05d04ac1",
+      "verifyMs": 3780,
+      "phase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326",
+      "previous": "dsh-tavern-runtime-v13-638612b6",
+      "browserOnline": false
+    },
+    {
+      "coldStartId": "b0a5d7c3-d853-4752-b21f-2a36a0d5c646",
+      "bootId": "69e330d9-155c-4ef8-a66a-ecc09cfb2944",
+      "verifyMs": 3798,
+      "phase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326",
+      "previous": "dsh-tavern-runtime-v13-638612b6",
+      "browserOnline": false
+    },
+    {
+      "coldStartId": "d1000a6d-3bc6-467f-96df-90b830cd9277",
+      "bootId": "38dfede9-edd4-4290-baa6-154fdf5cffca",
+      "verifyMs": 16906,
+      "phase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326",
+      "previous": "dsh-tavern-runtime-v13-638612b6",
+      "browserOnline": false
+    }
+  ],
+  "backgroundReturn": {
+    "pidUnchanged": true,
+    "bootIdUnchanged": true,
+    "hostDirectoryUnchanged": true,
+    "frontendReady": true
+  },
+  "ui": {
+    "nativeStatusEntryVisible": true,
+    "testCardTitleVisible": false,
+    "testIntroVisible": false,
+    "credentialControlsOpened": false
+  },
+  "manualBusinessConfirmation": {
+    "status": "passed",
+    "source": "direct user confirmation in current conversation",
+    "statement": "原卡、世界书、历史均正常",
+    "card": "鸿蒙测试 · 城门旅人",
+    "freshRealModelGeneration": "not verified or sent by agent"
+  }
+}

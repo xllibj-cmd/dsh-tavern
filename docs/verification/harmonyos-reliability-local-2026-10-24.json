@@ -1,22 +1,22 @@
 {
   "schema": 1,
   "measuredAt": "2026-10-24",
-  "stageComplete": false,
-  "sourceRevision": "fde562f3f50e666ff12d33ef9504aefb51935368",
+  "stageComplete": true,
+  "sourceRevision": "78d44859757e275a6ca8e79c2785bd18c3c86f1c",
   "hap": {
-    "path": "harmonyos/host/entry/build/default/outputs/default/entry-default-signed.hap",
-    "bytes": 188380579,
-    "sha256": "7676c2e95b8081cd0917a0e8172657fcc3b8990eefe0d90fcaef2b78d5262c57",
+    "path": "output/harmonyos-toolchain/reliability-v14/dsh-tavern-reliability-78d44859-signed.hap",
+    "bytes": 188391173,
+    "sha256": "0ec0923f2e8f144ce784e178d0331c0cd1e4fe46f7a04c8474faab89cec5c1ba",
     "signatureVerification": "hap-sign-tool verify-app success; codesign and digest passed",
     "certificateSha256": "15ff5a2ba19e4b6747ce08ab3f8ddf9c2c4d367bf7d269ce4ec060c1ab74f003",
     "profileType": "debug",
-    "sameSignatureCoverInstall": "not tested this round",
-    "deliveryPath": "output/harmonyos-toolchain/reliability-v14/dsh-tavern-reliability-fde562f3-signed.hap"
+    "sameSignatureCoverInstall": "passed on same phone this round",
+    "deliveryPath": "output/harmonyos-toolchain/reliability-v14/dsh-tavern-reliability-78d44859-signed.hap"
   },
   "payload": {
     "schema": 1,
     "hostCompatibility": "harmony-basic-v1",
-    "sourceRevision": "fde562f3f50e666ff12d33ef9504aefb51935368",
+    "sourceRevision": "78d44859757e275a6ca8e79c2785bd18c3c86f1c",
     "cliRuntimeLockSha256": "b95b61bf731a037bba686608151a19d168ea21afdd29f27c6a697b1b1e12dbca",
     "tavernLockSha256": "a5666e17a6b3b3170d55ed66daafd7c504484efa53a9003611d927a9f4c99836",
     "kind": "harmony-tavern-runtime-payload",
@@ -76,36 +76,35 @@
     }
   },
   "bootstrapSha256": {
-    "runtime-transactions.cjs": "426ee0ad6b8ab397c5398b2dd77d379227925e701cf143d204bd27d9c998b134",
-    "runtime-integrity.cjs": "ea4b5de10058d49248f3919fea2623521befada97f2ba3256b88cede0650f9ff",
+    "boot-server.cjs": "fee5b12721389d6ddf664a51caf45a92bd9a83272422bd4fcef1ff955b0ee8a0",
+    "host-readiness.cjs": "ed04991c483a238b5d34e753da4d6488f25bf7471ac1b3c31a3e501154110ae0",
+    "host-readiness/client.js": "d5e84f71d0f99325689991ab3ed8d01386167306ccfbe0dc063bfefbb07d8d01",
+    "host-readiness/index.mjs": "c5cfb935cf01c27ed74ce60d6cfdf6cfd6399ff93861aa937512bfccbdf4ea1a",
+    "host-readiness/package.json": "6a8bfae11cdaae6f5338ffd41c8c1534db84d3ac9212672b6a8df59ddd7fe9fe",
+    "jitless/fetch-shim.js": "a761582aee4673d643315d46ad3f691e3f07ad05245eb61410818a68e2fec383",
+    "jitless/http-lazy-undici.js": "780d87f4a467f5cff192eab3916e419c25cbdc61c8eba617d2b970cc3d0cee3a",
+    "jitless/index.js": "3a421b1009188ac4121ea6845283fed5372afa32865426ffb767c8c3f29f3f2b",
+    "jitless/NOTICE.md": "203d4cfcfdf9cf352489c00d3d2eecb4557c65618b8042c1b1b108e59cd8afcd",
+    "jitless/selfcheck.js": "85c3d8a2d7146cc50ccfda0f28f5e52e645a0286d4df954fcf69ed3499d82898",
     "runtime-installer.cjs": "d0e991a33dc935fc96c9daf0ed1cc2144c2e314c598e1af0eecdb49b831b7eba",
-    "boot-server.cjs": "b876a2b8f6a0b922a532f9e5a0fb4f1ad265de485b79bdddb4391d493a81a222"
+    "runtime-integrity.cjs": "ea4b5de10058d49248f3919fea2623521befada97f2ba3256b88cede0650f9ff",
+    "runtime-transactions.cjs": "426ee0ad6b8ab397c5398b2dd77d379227925e701cf143d204bd27d9c998b134"
   },
   "libnodeCopies": 1,
   "localTests": {
-    "installerIntegrityTransactionsPayloadUI": {
-      "pass": 58,
-      "fail": 0,
-      "skip": 0
-    },
-    "hostReadinessColdStartCollector": {
-      "pass": 30,
-      "fail": 0,
-      "skip": 0
-    },
-    "realBusinessUpgradeAndFallback": {
-      "pass": 3,
-      "fail": 0,
-      "skip": 0
-    },
-    "totalPass": 91
+    "relatedFiles": 13,
+    "pass": 114,
+    "fail": 0,
+    "skip": 0,
+    "durationMs": 128469,
+    "fullRepositorySuiteRun": false
   },
   "device": {
-    "hdcTargets": "[Empty]",
-    "installedThisRound": false,
-    "offlineIsolation": "pending",
-    "normalLibraryRegression": "pending",
-    "fiveColdStarts": "pending"
+    "evidence": "harmonyos-reliability-device-2026-10-24.json",
+    "sameDevice": true,
+    "offlineIsolation": "passed",
+    "normalLibraryRegression": "passed with user confirmation",
+    "fiveColdStarts": "passed on final artifact"
   },
   "baselineComparison": {
     "heavyStaging": {
@@ -126,10 +125,10 @@
     "evidence": "harmonyos-reliability-gameplay-2026-10-24.json",
     "scope": "macOS real host + synthetic model + 5 separate processes; same tar different gzip identity; no phone acceptance",
     "readyMs": {
-      "baseline": 9048,
-      "upgrade": 9261,
-      "fallback": 4202,
-      "blocked-again": 4182
+      "baseline": 10243,
+      "upgrade": 9622,
+      "fallback": 5565,
+      "blocked-again": 4292
     }
   }
 }

@@ -52,3 +52,12 @@ node harmonyos/host/tools/verify-cold-starts.mjs --hdc "$HDC" --runs 5 --budget-
 ```
 
 第一条单次首启采集不会输出“五次验收PASS”，退出状态非零应按单次sample解释；五次验收只接受第二条的五个唯一启动标识和完整业务回执。断网由用户切换；不能仅凭USB或本机HTTP成功宣称断网。
+
+
+## 构建产物门禁与固定阻塞监督验收
+
+开发机构建还需Python3供ZIP产物检查使用；`build.mjs`打包后自动运行`verify-host-artifact.mjs`，核对全部13个bootstrap文件非空、哈希/长度与源码匹配，拒绝缺失/额外/重复/链接项。签名通过不代替该检查。最终交付和本轮成绩见VERIFICATION-RELIABILITY.md。
+
+仅在上述固定隔离debug入口、已用原生按钮写入下一次retry意图后，可额外传 `--ps harmonyVerificationFault block-startup-js`，验证候选进入持久booting后真正阻塞Node事件循环。此固定故障无任意代码/路径参数；release、正常库或非候选均不生效。原生180秒监督停止Node，界面显示STARTUP_TIMEOUT；彻底关闭后正常启动隔离入口（不再传fault）验证回退。不要在同一进程重建Node，也不要对正常库实施此故障。
+
+本轮实际原生期限触发180004ms，随后冷启动25.021s回退；4ms调度延迟单独记录，不作为成功启动成绩。
