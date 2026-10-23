@@ -48,3 +48,70 @@ test('staged phone runtime contains no native platform payload', { skip: !exists
     await rm(destination, { recursive: true, force: true });
   }
 });
+
+// Minimal synthetic runtime: no user profile, credentials, signing material or device IO.
+async function candidateFixture() {
+  const fs = await import('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'dsh-candidate-'));
+  const input = join(root, 'source');
+  async function put(name, content) {
+    const file = join(input, name);
+    await fs.mkdir(join(file, '..'), { recursive: true });
+    await fs.writeFile(file, content);
+  }
+  await put('node_modules/@deepseek-ai/dsh/package.json', '{"version":"0.1.5-rc.2"}');
+  await put('node_modules/@deepseek-ai/node-addon-system/lib/flock.js', '// upstream fixture');
+  const client = 'node_modules/@deepseek-ai/dsh-client-modules/lib/index.js';
+  await put(client, readFileSync(join(source, client)));
+  const metadata = 'node_modules/@deepseek-ai/dsh-client-modules/lib/index.d.ts';
+  await put(metadata, 'export declare const runtimeMetadata: unique symbol;');
+  const typeGraph = 'node_modules/@deepseek-ai/dsh-client-modules/lib/typert.js';
+  await put(typeGraph, 'export const TYPERT = { package: "fixture", face: "host", schemas: [] };');
+  return { root, input, client, metadata, typeGraph };
+}
+
+test('candidate staging patches only registry JS, audits hashes and preserves runtime metadata', { skip: !existsSync(source) }, async () => {
+  const f = await candidateFixture();
+  try {
+    const destination = join(f.root, 'candidate');
+    await execFileAsync(process.execPath, [script, '--source', f.input, '--destination', destination, '--client-modules-lazy-map']);
+    const manifest = JSON.parse(readFileSync(join(destination, 'runtime-manifest.json')));
+    assert.equal(manifest.patches?.[0]?.version, 'client-modules-lazy-map-v1');
+    const { createHash } = await import('node:crypto');
+    const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+    assert.equal(manifest.patches[0].beforeSha256, hash(join(f.input, f.client)));
+    assert.equal(manifest.patches[0].afterSha256, hash(join(destination, f.client)));
+    assert.notEqual(manifest.patches[0].beforeSha256, manifest.patches[0].afterSha256);
+    for (const name of [f.metadata, f.typeGraph]) assert.equal(hash(join(f.input, name)), hash(join(destination, name)));
+    assert.doesNotMatch(readFileSync(join(f.input, f.client), 'utf8'), /DSH_OHOS_CLIENT_MODULES_LAZY_MAP_V1/);
+    await execFileAsync(process.execPath, [script, '--source', f.input, '--destination', join(f.root, 'unpatched')]);
+    assert.equal(hash(join(f.root, 'unpatched', f.client)), hash(join(f.input, f.client)), 'opt-in only');
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('lazy candidate rejects missing/protected/existing destination and drift before writing', { skip: !existsSync(source) }, async () => {
+  const f = await candidateFixture();
+  try {
+    const fs = await import('node:fs/promises');
+    // Destructive legacy defaults must never be exercised in the real workspace,
+    // even when this guard regresses. Relocate both the default and protected P2
+    // path in a disposable copy while retaining actual host assets/config paths.
+    const isolated = join(f.root, 'stage-isolated.mjs');
+    const p2 = join(f.root, 'p2');
+    const text = readFileSync(script, 'utf8')
+      .replace(/const host = .*;/, `const host = ${JSON.stringify(join(root, 'harmonyos/host'))};`)
+      .replaceAll("join(repository, 'output/harmonyos-toolchain/dsh-runtime-device')", JSON.stringify(p2));
+    await fs.writeFile(isolated, text);
+    const args = [isolated, '--source', f.input, '--client-modules-lazy-map'];
+    for (const destination of [null, f.input, f.root, p2, join(p2, 'nested')]) {
+      await assert.rejects(execFileAsync(process.execPath, [...args, ...(destination ? ['--destination', destination] : [])]), /candidate destination/i);
+    }
+    await fs.symlink(f.input, join(f.root, 'alias'));
+    await assert.rejects(execFileAsync(process.execPath, [...args, '--destination', join(f.root, 'alias/nested')]), /candidate destination/i);
+    await fs.appendFile(join(f.input, f.client), '\n// drift');
+    const destination = join(f.root, 'drift-candidate');
+    await assert.rejects(execFileAsync(process.execPath, [...args, '--destination', destination]), /baseline SHA256 mismatch/);
+    assert.equal(existsSync(destination), false);
+    assert.equal(existsSync(destination + '.staging'), false);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});

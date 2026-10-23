@@ -7,15 +7,51 @@
  * DSH version, lock digest, file count, and applied shims in runtime-manifest.json.
  */
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const host = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const repository = resolve(host, '../..');
 const source = optionValue('--source') || join(repository, 'output/harmonyos-toolchain/dsh-runtime');
 const destination = optionValue('--destination') || join(repository, 'output/harmonyos-toolchain/dsh-runtime-device');
 const lockFile = join(repository, 'config/cli-runtime/package-lock.json');
+const lazyMaps = process.argv.includes('--client-modules-lazy-map');
+const loopbackNetwork = process.argv.includes('--native-loopback-network');
+if (loopbackNetwork && !lazyMaps) throw new Error('Native loopback patch requires an explicit lazy-map candidate');
+const clientModulesPath = 'node_modules/@deepseek-ai/dsh-client-modules/lib/index.js';
+const patches = [];
+let clientModulesPatch;
+let connectionPatch;
+const connectionPath = 'node_modules/@deepseek-ai/dsh-client-connection/lib/client.js';
+
+// Resolve symlinked existing parents even for a not-yet-created candidate path.
+function canonicalPath(input) {
+  if (existsSync(input)) return realpathSync(input);
+  const parent = dirname(input);
+  return parent === input ? input : join(canonicalPath(parent), input.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
+}
+function overlaps(a, b) {
+  return a === b || a.startsWith(b + sep) || b.startsWith(a + sep);
+}
+if (lazyMaps) {
+  const protectedRoots = [source, join(repository, 'output/harmonyos-toolchain/dsh-runtime'),
+    join(repository, 'output/harmonyos-toolchain/dsh-runtime-device')].map(canonicalPath);
+  const candidate = canonicalPath(destination);
+  if (!optionValue('--destination') || existsSync(destination) || existsSync(destination + '.staging')
+      || protectedRoots.some(root => overlaps(candidate, root))) {
+    throw new Error('Lazy maps require an explicit, new, non-overlapping candidate destination');
+  }
+  const { patchClientModules } = await import(pathToFileURL(join(host, 'payload/client-modules-lazy-patch.mjs')));
+  // Fail closed before creating a staging tree, not after publication.
+  clientModulesPatch = patchClientModules(readFileSync(join(source, clientModulesPath), 'utf8'));
+  patches.push({ path: clientModulesPath, ...clientModulesPatch.audit });
+  if (loopbackNetwork) {
+    const { patchLoopbackConnection } = await import(pathToFileURL(join(host, 'payload/loopback-connection-patch.mjs')));
+    connectionPatch = patchLoopbackConnection(readFileSync(join(source, connectionPath), 'utf8'));
+    patches.push({ path: connectionPath, ...connectionPatch.audit });
+  }
+}
 
 function optionValue(name) {
   const index = process.argv.indexOf(name);
@@ -36,7 +72,29 @@ rmSync(staging, { recursive: true, force: true });
 mkdirSync(resolve(staging, '..'), { recursive: true });
 cpSync(source, staging, { recursive: true, verbatimSymlinks: false });
 
+if (clientModulesPatch) {
+  const target = join(staging, clientModulesPath);
+  // Check the copied bytes too; a source change during copy cannot bypass the guard.
+  const copiedDigest = createHash('sha256').update(readFileSync(target)).digest('hex');
+  if (copiedDigest !== clientModulesPatch.audit.beforeSha256) {
+    rmSync(staging, { recursive: true, force: true });
+    throw new Error('Client modules changed during staging');
+  }
+  writeFileSync(target, clientModulesPatch.code);
+}
+
+if (connectionPatch) {
+  const target = join(staging, connectionPath);
+  if (createHash('sha256').update(readFileSync(target)).digest('hex') !== connectionPatch.audit.beforeSha256) {
+    rmSync(staging, { recursive: true, force: true });
+    throw new Error('Client connection changed during staging');
+  }
+  writeFileSync(target, connectionPatch.code);
+}
+
 const nodeModules = join(staging, 'node_modules');
+// Phone candidates never run CLI tools or publish development-machine links.
+if (lazyMaps) rmSync(join(nodeModules, '.bin'), { recursive: true, force: true });
 const prunedDirectories = [
   'node-pty',
   '@img',
@@ -97,6 +155,7 @@ walk(staging);
 
 const manifest = {
   schema: 1,
+  ...(lazyMaps ? { patches } : {}),
   dshVersion,
   lockSha256: createHash('sha256').update(readFileSync(lockFile)).digest('hex'),
   treeSha256: hash.digest('hex'),
@@ -107,11 +166,15 @@ const manifest = {
   preparedAt: new Date().toISOString()
 };
 writeFileSync(join(staging, 'runtime-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-rmSync(destination, { recursive: true, force: true });
+if (!lazyMaps) rmSync(destination, { recursive: true, force: true });
+else if (existsSync(destination)) throw new Error('Candidate destination appeared during staging');
 mkdirSync(resolve(destination, '..'), { recursive: true });
-// renameSync would need the parent to exist and the destination absent; a move through
-// a sibling keeps the published tree absent until the complete staging tree is ready.
-cpSync(staging, destination, { recursive: true });
-rmSync(staging, { recursive: true, force: true });
+// The candidate has already passed baseline/audit validation. Never merge into
+// or delete an existing candidate; a failed copy is not a deployable runtime.
+if (lazyMaps) renameSync(staging, destination);
+else {
+  cpSync(staging, destination, { recursive: true });
+  rmSync(staging, { recursive: true, force: true });
+}
 console.log(`staged DSH ${dshVersion}: ${files} files, ${bytes} bytes -> ${destination}`);
 console.log(`tree sha256=${manifest.treeSha256}`);
