@@ -149,3 +149,10 @@ test('phone host rejects a 200 HTML shell with an empty client graph', { skip: !
   `], { timeout: 20000, maxBuffer: 1024 * 1024 });
   assert.match(stdout, /EMPTY_GRAPH_REJECTED/);
 });
+
+test('ArkTS reports a stopped embedded host instead of leaving stale polling state', async () => {
+  const page = await read('entry/src/main/ets/pages/Index.ets');
+  assert.match(page, /status\.state === 'stopped'/);
+  assert.match(page, /请重新打开应用/);
+  assert.doesNotMatch(page, /AppStorage\.delete\([^\n]*harmonyHostRoot/);
+});

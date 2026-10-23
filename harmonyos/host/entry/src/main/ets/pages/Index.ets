@@ -119,6 +119,12 @@ struct Index {
       if (status.nodeStatus !== '') {
         const report = JSON.parse(status.nodeStatus) as HostReport;
         this.hostReport = this.redacted(JSON.stringify(report, null, 2));
+        if (status.state === 'stopped' || report.status === 'stopped') {
+          this.clearPolling();
+          this.entryUrl = '';
+          this.entryOrigin = '';
+          this.append('Node 宿主已停止；请重新打开应用');
+        }
         if (report.status === 'passed' && report.entryUrl !== undefined && report.entryUrl !== '' &&
             report.entryOrigin !== undefined && report.entryOrigin !== '' && this.entryUrl === '') {
           this.entryUrl = report.entryUrl;
