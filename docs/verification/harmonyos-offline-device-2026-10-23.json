@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "measuredAt": "2026-10-23T14:33:51.095Z",
+  "device": {
+    "system": "OpenHarmony 7.0.0.111",
+    "bundle": "io.github.flizzywine.dshtavern.host"
+  },
+  "artifact": {
+    "kind": "signed-hap",
+    "bytes": 188329121,
+    "sha256": "e0ec6b1c4f7bac9cc25e0a1565e8039991925aab74af2dcdcab43020b5f1b8b4",
+    "payloadSha256": "638612b6afb26e37d80a974f3da1d91dfc326f8f523c9f3201bc0955157f6a0c",
+    "runtimeDirectory": "dsh-tavern-runtime-v13-638612b6"
+  },
+  "firstStart": {
+    "status": "passed",
+    "elapsedMs": 28131.119958,
+    "budgetMs": 180000,
+    "frontendReady": true,
+    "manualReconnect": false,
+    "runtimeInstallMs": 13699
+  },
+  "coldStarts": {
+    "required": 5,
+    "budgetMs": 60000,
+    "accepted": true,
+    "samples": [
+      { "elapsedMs": 13816.582875 },
+      { "elapsedMs": 13097.858666999999 },
+      { "elapsedMs": 12448.039915999998 },
+      { "elapsedMs": 13147.828792 },
+      { "elapsedMs": 12988.310291999995 }
+    ]
+  },
+  "preserved": [
+    "dsh-home",
+    "dsh-home-harmony-v1",
+    "dsh-home-harmony-v2",
+    "dsh-runtime",
+    "dsh-runtime-perf-v1",
+    "dsh-runtime-perf-v2",
+    "dsh-tavern-runtime-v12"
+  ],
+  "notVerified": [
+    "real-model-request",
+    "manual-file-picker-import",
+    "other-devices",
+    "imagekit-attachments",
+    "lock-screen-long-generation"
+  ]
+}
