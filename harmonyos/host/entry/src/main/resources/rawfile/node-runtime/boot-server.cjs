@@ -284,6 +284,15 @@ function installProfileModuleResolution(profileRoot, installAnchor) {
   });
 }
 
+// Fixed fault injection for the DEBUG-only native verification Want. Even a
+// forged launch flag cannot select a normal home or an already-confirmed boot.
+function isIsolatedStartupBlock(root, launch, decision) {
+  return typeof root === 'string' && path.isAbsolute(root) && path.resolve(root) === root &&
+    path.basename(path.dirname(root)) === 'reliability-verification-v1' &&
+    /^host-[0-9]+$/.test(path.basename(root)) &&
+    launch?.harmonyVerificationFault === 'block-startup-js' && decision?.candidate === true;
+}
+
 async function startHost(options) {
   const configuration = options && typeof options === 'object' ? options : {};
   const root = String(configuration.root || '');
@@ -381,6 +390,14 @@ async function startHost(options) {
         runtimeDirectory: runtimeDecision.payload.runtimeDirectory,
         payloadSha256: runtimeDecision.payload.archive.sha256
       };
+    }
+    if (isIsolatedStartupBlock(root, launch, runtimeDecision)) {
+      stage('verification-blocking-js');
+      writeStatus(statusPath, report);
+      // Deliberately block ONLY the candidate Node thread. ArkUI's independent
+      // monotonic 180s supervisor must persist its marker and stop the isolate.
+      // No timer/Promise in this thread may make the test pass on its behalf.
+      while (true) { /* native node::Stop must interrupt V8 */ }
     }
     stage('runtime-manifest');
     writeStatus(statusPath, report);
@@ -546,6 +563,7 @@ if (process.argv[1] && process.argv[1].endsWith('boot-server.cjs') && process.ar
 
 module.exports = {
   startHost,
+  isIsolatedStartupBlock,
   verifyAuthenticatedEntry,
   verifyRemoteReady,
   installProfileModuleResolution,

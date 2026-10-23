@@ -23,6 +23,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>('harmonyAbilityStartedAt', startedAt);
     const verification = BuildProfile.DEBUG &&
       want.parameters?.['harmonyVerificationNamespace'] === 'reliability-v1';
+    AppStorage.setOrCreate<string>('harmonyVerificationFault', verification &&
+      want.parameters?.['harmonyVerificationFault'] === 'block-startup-js' ? 'block-startup-js' : '');
     // Only this fixed DEBUG namespace is accepted; never consume a Want path.
     const parent = this.context.filesDir + (verification ? '/reliability-verification-v1' : '');
     const root = parent + '/host-' + Date.now();
@@ -61,7 +63,9 @@ export default class EntryAbility extends UIAbility {
       const temporary = root + '/startup-timeout.json.tmp';
       const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
-        fs.writeSync(file.fd, JSON.stringify({ schema: 1, errorCode: 'STARTUP_TIMEOUT' }));
+        fs.writeSync(file.fd, JSON.stringify({ schema: 1, errorCode: 'STARTUP_TIMEOUT',
+          elapsedMs: Math.max(0, systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) - startedAt),
+          budgetMs: 180000 }));
         fs.fsyncSync(file.fd);
       } finally { fs.closeSync(file); }
       fs.renameSync(temporary, root + '/startup-timeout.json');

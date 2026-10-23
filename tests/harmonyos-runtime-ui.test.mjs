@@ -192,7 +192,7 @@ test('Ability deadline counts pre-Node time, publishes timeout receipt before st
     assert.equal(f.calls.some(([op]) => op === 'stop'), false);
     f.setNow(180100); f.ability.onForeground();
     const marker = join(f.storage.get('harmonyHostRoot'), 'startup-timeout.json');
-    assert.deepEqual(JSON.parse(disk.readFileSync(marker)), { schema: 1, errorCode: 'STARTUP_TIMEOUT' });
+    assert.deepEqual(JSON.parse(disk.readFileSync(marker)), { schema: 1, errorCode: 'STARTUP_TIMEOUT', elapsedMs: 180000, budgetMs: 180000 });
     const publication = f.calls.findIndex(([op, , dest]) => op === 'rename' && dest === marker);
     assert.ok(publication >= 0 && publication < f.calls.findIndex(([op]) => op === 'stop'));
     await f.appear();
@@ -366,4 +366,76 @@ test('fresh cold launches share verified cache without re-mkdir or recopy, and r
       assert.equal(f.context.resourceManager.openFiles.size, 0);
     } finally { f.cleanup(); }
   }
+});
+
+test('startup blocking fault requires DEBUG, exact verification namespace and exact fixed Want value', async () => {
+  const cases = [
+    [true, 'reliability-v1', 'block-startup-js', 'block-startup-js'],
+    [false, 'reliability-v1', 'block-startup-js', ''],
+    [true, undefined, 'block-startup-js', ''],
+    [true, 'reliability-v2', 'block-startup-js', ''],
+    [true, '../../arbitrary', 'block-startup-js', ''],
+    [true, 'reliability-v1', undefined, ''],
+    [true, 'reliability-v1', 'other-fault', ''],
+    [true, 'reliability-v1', '/arbitrary/script.js', ''],
+    [true, 'reliability-v1', 'while(true){}', ''],
+    [true, 'reliability-v1', null, ''],
+    [true, 'reliability-v1', { value: 'block-startup-js' }, '']
+  ];
+  for (const [debug, namespace, fault, expected] of cases) {
+    const f = fixture({ debug });
+    try {
+      // A new Want must clear any stale in-process fault value.
+      f.storage.set('harmonyVerificationFault', 'block-startup-js');
+      f.ability.onCreate({ parameters: { harmonyVerificationNamespace: namespace, harmonyVerificationFault: fault } });
+      assert.equal(f.storage.get('harmonyVerificationFault'), expected);
+      await f.appear();
+      assert.equal(f.calls.filter(([op]) => op === 'start').length, 1);
+      const launch = JSON.parse(disk.readFileSync(join(f.page.rootPath, 'launch.json')));
+      assert.equal(launch.harmonyVerificationFault, expected);
+    } finally { f.cleanup(); }
+  }
+});
+
+test('launch independently drops tampered fault storage outside the DEBUG isolation gate', async () => {
+  for (const [debug, namespace, storedFault] of [
+    [false, 'reliability-v1', 'block-startup-js'],
+    [true, undefined, 'block-startup-js'],
+    [true, 'reliability-v1', 'arbitrary-script-or-path']
+  ]) {
+    const f = fixture({ debug });
+    try {
+      f.ability.onCreate({ parameters: { harmonyVerificationNamespace: namespace } });
+      f.storage.set('harmonyVerificationFault', storedFault);
+      await f.appear();
+      const launch = JSON.parse(disk.readFileSync(join(f.page.rootPath, 'launch.json')));
+      assert.equal(launch.harmonyVerificationFault, '');
+    } finally { f.cleanup(); }
+  }
+});
+
+test('fixed startup fault is cleared on the next cold launch without an explicit fault Want', async () => {
+  const f = fixture();
+  try {
+    f.coldLaunch({ harmonyVerificationNamespace: 'reliability-v1', harmonyVerificationFault: 'block-startup-js' });
+    await f.appear();
+    const previousRoot = f.page.rootPath;
+    assert.equal(JSON.parse(disk.readFileSync(join(previousRoot, 'launch.json'))).harmonyVerificationFault, 'block-startup-js');
+    f.coldLaunch({ harmonyVerificationNamespace: 'reliability-v1' }); await f.appear();
+    assert.notEqual(f.page.rootPath, previousRoot);
+    assert.equal(f.storage.get('harmonyVerificationFault'), '');
+    assert.equal(JSON.parse(disk.readFileSync(join(f.page.rootPath, 'launch.json'))).harmonyVerificationFault, '');
+  } finally { f.cleanup(); }
+});
+
+test('native timeout marker records actual monotonic dispatch elapsed and fixed budget, with no raw diagnostics', () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: { harmonyVerificationNamespace: 'reliability-v1', harmonyVerificationFault: 'block-startup-js' } });
+    f.setNow(180450);
+    [...f.timers.values()][0].fn();
+    const marker = JSON.parse(disk.readFileSync(join(f.storage.get('harmonyHostRoot'), 'startup-timeout.json')));
+    assert.deepEqual(marker, { schema: 1, errorCode: 'STARTUP_TIMEOUT', elapsedMs: 180350, budgetMs: 180000 });
+    assert.equal(f.calls.filter(([op]) => op === 'stop').length, 1);
+  } finally { f.cleanup(); }
 });

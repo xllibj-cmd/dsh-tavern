@@ -4,6 +4,7 @@ import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import probe from 'libdsh_probe.so';
+import BuildProfile from 'BuildProfile';
 
 interface PreparationFailure {
   code?: number;
@@ -384,10 +385,16 @@ struct Index {
       }
       const payloadDirectory = await this.prepareRuntimePayload(context);
       this.assertStartupActive();
+      // Defense in depth: only the fixed DEBUG isolation root may carry this
+      // fixed fault. No Want script, path or arbitrary storage string is forwarded.
+      const verificationFault = BuildProfile.DEBUG &&
+        parent === context.filesDir + '/reliability-verification-v1' &&
+        AppStorage.get<string>('harmonyVerificationFault') === 'block-startup-js' ? 'block-startup-js' : '';
       const launchFile = fs.openSync(root + '/launch.json', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
         fs.writeSync(launchFile.fd, JSON.stringify({
           coldStartId: AppStorage.get<string>('harmonyColdStartId') || '',
+          harmonyVerificationFault: verificationFault,
           preNodeElapsedMs: Math.max(0, systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) -
             (AppStorage.get<number>('harmonyAbilityStartedAt') || 0)),
           runtimePayload: payloadDirectory + '/runtime-payload.tar.gz',
