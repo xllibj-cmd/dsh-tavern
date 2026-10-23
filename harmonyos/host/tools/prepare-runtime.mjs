@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { access, readFile, mkdir, cp } from 'node:fs/promises';
+import { access, readFile, mkdir, cp, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -28,6 +28,7 @@ try {
   for (const [part, value] of [['MAJOR', 24], ['MINOR', 2], ['PATCH', 0]])
     if (!new RegExp(`#define NODE_${part}_VERSION\\s+${value}\\b`).test(version)) throw new Error('HEADERS_VERSION_MISMATCH');
   const destination = path.join(project, 'entry/libs/arm64-v8a');
+  await rm(destination, { recursive: true, force: true });
   await mkdir(destination, { recursive: true });
   await cp(path.join(source, lock.library.filename), path.join(destination, lock.library.filename));
   // Extract the verified archive directly: copying a cloud-synced extraction tree

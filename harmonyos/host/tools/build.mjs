@@ -1,5 +1,5 @@
 import { access, copyFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, readdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +34,11 @@ function run(args) {
   if (result.status !== 0) process.exit(result.status || 1);
 }
 run(['tools/prepare-runtime.mjs']);
+run(['tools/package-runtime-payload.mjs']);
+const nativeLibraries = readdirSync(path.join(project, 'entry/libs/arm64-v8a'));
+if (nativeLibraries.length !== 1 || nativeLibraries[0] !== 'libnode.so.137') {
+  throw new Error('UNEXPECTED_NATIVE_LIBRARIES: ' + nativeLibraries.join(', '));
+}
 run([path.join(contents, 'tools/ohpm/bin/pm-cli.js'), 'install']);
 run([path.join(contents, 'tools/hvigor/bin/hvigorw.js'), '--mode', 'module', '-p', 'product=default',
   '-p', 'module=entry@default', 'assembleHap', '--no-daemon']);

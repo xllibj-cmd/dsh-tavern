@@ -18,6 +18,9 @@ test-results/
 output/
 .pnpm-store/
 
+# Generated HarmonyOS runtime payload archive
+harmonyos/host/entry/src/main/resources/rawfile/runtime-payload/runtime-payload.tar.gz
+
 # 本地代码分析资料、快照和缓存
 .ua/
 
