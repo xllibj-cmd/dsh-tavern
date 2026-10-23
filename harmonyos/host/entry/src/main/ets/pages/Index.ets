@@ -5,6 +5,11 @@ import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import probe from 'libdsh_probe.so';
 
+interface PreparationFailure {
+  code?: number;
+  message?: string;
+}
+
 interface BridgeStatus {
   state: string;
   nodeStatus: string;
@@ -315,7 +320,7 @@ struct Index {
     }
     const destination = payloadDirectory + '/' + sha256;
     if (await this.payloadValid(destination, manifestText, sha256, bytes)) { return destination; }
-    fs.mkdirSync(payloadDirectory, true);
+    if (!fs.accessSync(payloadDirectory)) { fs.mkdirSync(payloadDirectory, true); }
     // A failed/corrupted cache is never trusted just because its manifest matches.
     // Keep both files invisible until the complete pair has passed verification.
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -356,8 +361,8 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
       const root = AppStorage.get<string>('harmonyHostRoot') || parent + '/host-' + Date.now();
-      fs.mkdirSync(root, true);
       this.rootPath = root;
+      if (!fs.accessSync(root)) { fs.mkdirSync(root, true); }
       AppStorage.setOrCreate<string>('harmonyHostRoot', root);
       this.refreshNodeStatus();
       const files: Array<[string, string]> = [
@@ -396,9 +401,12 @@ struct Index {
       this.pollTimer = setInterval(() => this.refreshNodeStatus(), 500);
       this.append('Node host boot requested');
     } catch (error) {
-      const message = (error as Error).message;
+      const failure = error as PreparationFailure;
+      const osCode = failure.code;
+      const fallback = typeof osCode === 'number' && Number.isSafeInteger(osCode) && osCode >= 0 ?
+        'HOST_PREPARATION_FS_' + osCode : 'HOST_PREPARATION_FAILED';
       const code = AppStorage.get<boolean>('harmonyStartupTimedOut') ? 'STARTUP_TIMEOUT' :
-        (this.safeCode(message) || 'HOST_PREPARATION_FAILED');
+        (this.safeCode(failure.message) || fallback);
       AppStorage.setOrCreate<string>('harmonyPreparationError', code);
       this.nodeState = 'failed';
       this.refreshInstallMetrics();

@@ -50,7 +50,16 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
   const positions = new Map();
   const fs = {
     OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 }, WhenceType: { SEEK_SET: 0 },
-    accessSync: disk.existsSync, mkdirSync: (p, recursive = false) => disk.mkdirSync(p, { recursive }),
+    accessSync: disk.existsSync,
+    // HarmonyOS fileIo does not inherit Node's recursive-mkdir idempotence.
+    mkdirSync(p, recursive = false) {
+      calls.push(['mkdir', p]);
+      if (disk.existsSync(p)) {
+        calls.push(['mkdir-existing', p]);
+        throw Object.assign(new Error('File exists'), { code: 13900015 });
+      }
+      disk.mkdirSync(p, { recursive });
+    },
     openSync: p => ({ fd: disk.openSync(p, 'w') }), closeSync: f => disk.closeSync(typeof f === 'number' ? f : f.fd),
     writeSync: (fd, value) => disk.writeSync(fd, typeof value === 'string' ? value : Buffer.from(value)),
     async write(fd, value) { progress.push(JSON.parse(JSON.stringify(page.runtimeInstall))); return disk.writeSync(fd, Buffer.from(value).subarray(0, 17000)); },
