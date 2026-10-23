@@ -337,7 +337,7 @@ async function startHost(options) {
     if(!startupComplete) checkDeadline();
     if(report.authentication?.remoteReady !== true || report.authentication?.sessionListRpc !== true) return;
     if(runtimeDecision?.candidate && !candidateCommitted) {
-      report.runtimeInstall=commitRuntimeSelection(root,runtimeDecision.payload,{bootId:timing.bootId,authenticated:true,frontendReady:true,businessReady:timing.businessReady === true});
+      report.runtimeInstall={...report.runtimeInstall,...commitRuntimeSelection(root,runtimeDecision.payload,{bootId:timing.bootId,authenticated:true,frontendReady:true,businessReady:timing.businessReady === true})};
       candidateCommitted=true;
     }
     startupComplete=true;

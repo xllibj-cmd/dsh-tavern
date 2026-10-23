@@ -119,3 +119,42 @@ test('boot readiness gate accepts reconnect after 180s only following completed 
   context.startupComplete = false;
   assert.throws(() => context.ack({ frontendReady: true }), /STARTUP_TIMEOUT/);
 });
+
+test('candidate confirmation keeps measured verification and progress while publishing confirmed selection', () => {
+  const source = readFileSync(new URL('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs', import.meta.url), 'utf8');
+  const begin = source.indexOf('  const checkDeadline =');
+  const end = source.indexOf('\n  try {', begin);
+  assert.ok(begin >= 0 && end > begin);
+  const commits = [], published = [];
+  const payload = { runtimeDirectory: 'dsh-tavern-runtime-v14-12345678' };
+  const context = { fs: { existsSync: () => false }, path, root: '/synthetic/host-1', expired: false,
+    elapsed: () => 200, startupComplete: false, latestTiming: null,
+    report: { authentication: { remoteReady: true, sessionListRpc: true }, runtimeInstall: {
+      phase: 'booting', verifyMs: 123, files: 4, bytes: 10, totalFiles: 8, totalBytes: 20,
+      currentRuntimeDirectory: 'dsh-tavern-runtime-v13-87654321', candidateRuntimeDirectory: payload.runtimeDirectory
+    } },
+    runtimeDecision: { candidate: true, payload }, candidateCommitted: false, startupTimer: 1,
+    commitRuntimeSelection(root, value, receipt) {
+      commits.push({ root, value, receipt: structuredClone(receipt) });
+      return { phase: 'confirmed', currentRuntimeDirectory: payload.runtimeDirectory,
+        candidateRuntimeDirectory: '', errorCode: '' };
+    },
+    clearTimeout() {}, writeStatus(_path, report) { published.push(structuredClone(report)); },
+    statusPath: '/synthetic/host-1/node-status.json' };
+  vm.createContext(context);
+  vm.runInContext(source.slice(begin, end) + '\nglobalThis.ack = confirmReady;', context);
+  context.ack({ bootId: 'candidate-boot', frontendReady: true, businessReady: true });
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].root, '/synthetic/host-1');
+  assert.equal(commits[0].value, payload);
+  assert.deepEqual(commits[0].receipt, { bootId: 'candidate-boot', authenticated: true, frontendReady: true, businessReady: true });
+  assert.deepEqual(published.at(-1).runtimeInstall, {
+    phase: 'confirmed', verifyMs: 123, files: 4, bytes: 10, totalFiles: 8, totalBytes: 20,
+    currentRuntimeDirectory: 'dsh-tavern-runtime-v14-12345678', candidateRuntimeDirectory: '', errorCode: ''
+  });
+  assert.equal(context.candidateCommitted, true);
+  assert.equal(context.startupComplete, true);
+  context.ack({ bootId: 'candidate-boot', frontendReady: true, businessReady: true });
+  assert.equal(commits.length, 1, 'repeated readiness must not recommit the candidate');
+  assert.equal(published.at(-1).runtimeInstall.verifyMs, 123);
+});
