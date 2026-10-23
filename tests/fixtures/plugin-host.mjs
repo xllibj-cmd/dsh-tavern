@@ -3,10 +3,11 @@ import { Readable } from 'node:stream'
 
 // Host adapters only: apply(), HTTP dispatch, storage, and projections stay real.
 // Call from an isolated child process with its own DSH_HOME.
-export async function createPluginHost({ withTools = false } = {}) {
+export async function createPluginHost({ withTools = false, config = {} } = {}) {
   globalThis.fetch = async () => new Response('/* test asset */', { headers: { 'content-type': 'text/css' } })
   const { apply } = await import('../../tavern-plugin/lib/index.js')
   const routes = new Map(), events = new Set(), disposers = []
+  const eventHandlers = new Map()
   const services = new Map([
     ['settings', { describe: () => [] }], ['llm', {}],
     ['tokenMeter', { _foldEvent() {} }], ['skills', { registerProvider() {} }],
@@ -20,20 +21,25 @@ export async function createPluginHost({ withTools = false } = {}) {
       registeredTools.set(tool.name, tool)
     }
   })
-  const dispose = async () => { for (const callback of disposers.reverse()) await callback() }
+  const dispose = async () => { for (const callback of disposers.splice(0).reverse()) await callback() }
   try {
     await apply({
       get: name => services.get(name),
       inject(names, callback) { if (names.every(name => services.has(name))) return callback(this) },
       llm: services.get('llm'),
       effect(callback) { const stop = callback(); if (typeof stop === 'function') disposers.push(stop) },
-      on: name => events.add(name),
+      on(name, handler, options) {
+        events.add(name)
+        const handlers = eventHandlers.get(name) || []
+        if (options?.prepend) handlers.unshift(handler); else handlers.push(handler)
+        eventHandlers.set(name, handlers)
+      },
       provide: (name, value) => services.set(name, value)
-    })
+    }, config)
     await new Promise(resolve => setImmediate(resolve))
   } catch (error) { await dispose(); throw error }
   return {
-    services, events, registeredTools, dispose,
+    services, events, eventHandlers, registeredTools, dispose,
     async rpc(method, args = {}) {
       const req = Readable.from([Buffer.from(JSON.stringify(args))])
       Object.assign(req, { method: 'POST', url: '/api/dsh-tavern/' + method, headers: {} })

@@ -1,0 +1,250 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+
+// Real apply + real HTTP RPC. Only host services/dependency resolution are adapted.
+// Every child gets a private synthetic DSH_HOME; no installed user profile is read.
+async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' }) {
+  const root = await mkdtemp(join(tmpdir(), 'tavern-mobile-rpc-'))
+  try {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { registerHooks, createRequire } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      import { mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
+      import { join } from 'node:path';
+      const requireHost = createRequire(process.env.DSH_BOOT_MODULE);
+      registerHooks({resolve(specifier, context, next) {
+        try { return next(specifier, context); } catch (error) {
+          if (!specifier.startsWith('@deepseek-ai/') || !['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND'].includes(error.code)) throw error;
+          return {url:pathToFileURL(requireHost.resolve(specifier)).href,shortCircuit:true};
+        }
+      }});
+      const { createPluginHost } = await import('./tests/fixtures/plugin-host.mjs');
+      const data = join(process.env.DSH_HOME,'profile-data/tavern/data');
+      const payload = (name, raw) => ({kind:'text',name:name+'.json',text:JSON.stringify(raw)});
+      const host = await createPluginHost({config:${JSON.stringify(config)}});
+      try { ${body} } finally { await host.dispose(); }
+    `], { env: { ...process.env, DSH_HOME: root }, encoding: 'utf8', timeout: 60000 })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+  } finally { await rm(root, { recursive: true, force: true }) }
+}
+
+test('real RPC imports ordinary JSON/PNG cards, static worldbooks and starts a plain game', () => profile(`
+  const { capabilities } = await host.rpc('getMobileCapabilities');
+  assert.equal(capabilities.javascript, false);
+  const source = payload('plain',{name:'普通角色',first_mes:'你好',extensions:{}});
+  const imported = (await host.rpc('importCard',{payload:source})).card;
+  assert.equal(imported.compatibility.playable,true);
+  assert.equal(await readFile(join(data,'originals/cards/plain.json'),'utf8'),source.text);
+  const book = payload('book',{name:'静态世界书',entries:{0:{uid:0,key:['城门'],content:'日落关闭',constant:true,disable:false}}});
+  const worldBook = (await host.rpc('importWorldBook',{payload:book})).worldBook;
+  assert.equal(await readFile(join(data,'originals',worldBook.path),'utf8'),book.text);
+  await host.rpc('bindWorldBook',{cardPath:imported.path,source:{kind:'standalone',path:worldBook.path}});
+  const opened = await host.rpc('startChat',{path:imported.path,mode:'story'});
+  assert.equal(opened.view.tavernMvuRuntime,null);
+  assert.deepEqual(opened.view.tavernHelperScripts,[]);
+  assert.equal(opened.view.mobileCapabilities.ejs,false);
+  assert.equal(opened.view.tavernRuntimePolicy.trustedCardMode,false);
+  const { pngWithCard } = await import('./tavern-plugin/lib/domain/card-assets.js');
+  const png = pngWithCard(Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000049454e44ae426082','hex'),source.text);
+  const pngPayload = {kind:'png',name:'picture.png',b64:Buffer.from(source.text).toString('base64'),fileB64:png.toString('base64')};
+  const picture = (await host.rpc('importCard',{payload:pngPayload})).card;
+  assert.equal(picture.compatibility.playable,true);
+  assert.deepEqual(await readFile(join(data,'originals/cards/picture.png')),png);
+  const pngOpened = await host.rpc('startChat',{path:picture.path,mode:'story'});
+  assert.equal(pngOpened.view.tavernMvuRuntime,null);
+`))
+
+test('complex cards remain lossless in storage but direct opening and execution RPC fail closed', () => profile(`
+  const unsafeCards = [
+    {name:'JS',extensions:{tavern_helper:{scripts:[{id:'x',type:'script',content:'globalThis.executed=true',enabled:false}]}}},
+    {name:'EJS',first_mes:'<% globalThis.executed=true %>'},
+    {name:'MVU',extensions:{mvu:{enabled:true}}},
+    {name:'未知',extensions:{future_plugin:{version:1}}},
+    {name:'HTML',first_mes:'<script>globalThis.executed=true</script>'}
+  ];
+  for (const [index,raw] of unsafeCards.entries()) {
+    const source = payload('complex-'+index,raw);
+    const card = (await host.rpc('importCard',{payload:source})).card;
+    assert.equal(card.compatibility.playable,false);
+    assert.equal(card.compatibility.originalPreserved,true);
+    assert.ok(card.compatibility.reasons.length);
+    const before = await readFile(join(data,'originals',card.path),'utf8');
+    assert.equal(before,source.text);
+    for (const method of ['startChat','getCardOpenings','createOpeningPreparation']) {
+      await assert.rejects(host.rpc(method,{path:card.path,mode:'story',mobileCapabilities:undefined}),/harmonyos-basic/);
+    }
+    assert.equal(await readFile(join(data,'originals',card.path),'utf8'),before);
+    const stored = JSON.parse(await readFile(join(data,'resources',card.path),'utf8'));
+    assert.deepEqual(stored.raw,raw);
+  }
+  for (const method of ['executeFullTemplateCommand','initializeOpeningTemplate','callOpeningRuntime',
+    'claimTavernScriptWork','startTavernScriptWork','completeTavernHelperEvent','generateTavernHelper',
+    'setCardPlugins','setGamePlugin','startPluginTask','callPluginHandler','importCardUpload',
+    'importGameSave','replayTurn','continue','futureExecutionRpc']) {
+    await assert.rejects(host.rpc(method,{mobileCapabilities:'desktop'}),/harmonyos-basic/);
+  }
+  assert.equal(globalThis.executed,undefined);
+  assert.equal((await host.rpc('listCards')).cards.length,unsafeCards.length);
+  assert.equal((await readdir(join(data,'chats')).catch(e => e.code === 'ENOENT' ? [] : Promise.reject(e))).length,0);
+`))
+
+test('old cards and subsequently changed bound/global worldbooks cannot bypass startChat', () => profile(`
+  const card = (await host.rpc('importCard',{payload:payload('plain',{name:'普通角色',first_mes:'你好'})})).card;
+  const source = payload('book',{name:'书',entries:{0:{uid:0,content:'静态',key:['城门'],disable:false}}});
+  const book = (await host.rpc('importWorldBook',{payload:source})).worldBook;
+  await host.rpc('bindWorldBook',{cardPath:card.path,source:{kind:'standalone',path:book.path}});
+  await writeFile(join(data,'resources',book.path),JSON.stringify({entries:{0:{uid:0,content:'<%= run() %>'}}}));
+  await assert.rejects(host.rpc('startChat',{path:card.path,mode:'story'}),/harmonyos-basic/);
+  await writeFile(join(data,'resources',book.path),source.text);
+  const global = (await host.rpc('importWorldBook',{payload:payload('global',{entries:{0:{uid:0,content:'静态'}}})})).worldBook;
+  const { createFileResourceStore } = await import('./tavern-plugin/lib/domain/file-resources.js');
+  await createFileResourceStore({dataRoot:data}).setGlobalWorldBook(global.path,true);
+  // Secondary metadata is omitted by merging; the raw source must still be checked.
+  await writeFile(join(data,'resources',global.path),JSON.stringify({entries:{0:{uid:0,content:'静态'}},extensions:{unknown_plugin:true}}));
+  await assert.rejects(host.rpc('startChat',{path:card.path,mode:'story'}),/harmonyos-basic/);
+  const badBook = payload('bad-book',{entries:{0:{uid:0,content:'静态',extensions:{unknown:true}}}});
+  await assert.rejects(host.rpc('importWorldBook',{payload:badBook}),/harmonyos-basic/);
+  await assert.rejects(readFile(join(data,'originals/worldbooks/bad-book.json')), {code:'ENOENT'});
+  await mkdir(join(data,'resources/cards'),{recursive:true});
+  const raw = {name:'旧卡',first_mes:'<script>run()</script>',extensions:{unknown:'retained'}};
+  await writeFile(join(data,'resources/cards/old.json'),JSON.stringify(raw));
+  await assert.rejects(host.rpc('startChat',{path:'cards/old.json',mode:'story'}),/harmonyos-basic/);
+  assert.deepEqual(JSON.parse(await readFile(join(data,'resources/cards/old.json'),'utf8')),raw);
+`))
+
+test('native request/continue rechecks persisted chats before reaching next middleware', () => profile(`
+  const plain = (await host.rpc('importCard',{payload:payload('plain',{name:'普通角色',first_mes:'你好'})})).card;
+  const unsafe = (await host.rpc('importCard',{payload:payload('unsafe',{name:'脚本卡',extensions:{tavern_helper:{scripts:[]}}})})).card;
+  await mkdir(join(data,'chats'),{recursive:true});
+  const saved = path => ({id:'legacy',sessionId:'native',mode:'story',requestMode:'dsh',cardPath:path,messages:[],mvu:{enabled:false},_storageRevision:1});
+  await writeFile(join(data,'sessions.json'),JSON.stringify({native:'legacy'}));
+  await writeFile(join(data,'chats/legacy.json'),JSON.stringify(saved(plain.path)));
+  const guard = host.eventHandlers.get('agent/request')[0];
+  let reached = 0;
+  const next = () => { reached++; return 'native-next'; };
+  const request = {agent:{session:{id:'native'}},turn:2,step:1,signal:new AbortController().signal};
+  assert.equal(await guard(request,next),'native-next');
+  assert.equal(Object.hasOwn(request,'messages'),false,'native agent/request supplies config coordinates, not messages');
+  const { createChatJournalStore } = await import('./tavern-plugin/lib/domain/chat-journal-store.js');
+  const { createChatPersistence } = await import('./tavern-plugin/lib/domain/chat-persistence.js');
+  const writer = createChatPersistence({store:createChatJournalStore({dataRoot:data})});
+  await writer.update('legacy', chat => ({...chat,cardPath:unsafe.path}));
+  await assert.rejects(guard(request,next),/harmonyos-basic/);
+  assert.equal(reached,1);
+`))
+
+test('default desktop keeps imports unrestricted and does not add mobile view restrictions', () => profile(`
+  assert.equal((await host.rpc('getMobileCapabilities')).capabilities.restricted,false);
+  const source = payload('desktop',{name:'桌面扩展卡',extensions:{future_extension:{retained:true}}});
+  const card = (await host.rpc('importCard',{payload:source})).card;
+  assert.equal(card.compatibility,undefined);
+  assert.equal(await readFile(join(data,'originals',card.path),'utf8'),source.text);
+`, {}))
+
+test('mobile backend refuses a second storage owner; disposed backend reopens the same saved library', () => profile(`
+  const source = payload('saved',{name:'保留的角色',first_mes:'你好'});
+  await host.rpc('importCard',{payload:source});
+  await assert.rejects(createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}}),/存储所有者/);
+  await host.dispose();
+  const reopened = await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}});
+  try { assert.equal((await reopened.rpc('listCards')).cards[0].name,'保留的角色'); }
+  finally { await reopened.dispose(); }
+`))
+
+
+test('phone owner also refuses a second backend with default configuration', () => profile(`
+  await assert.rejects(createPluginHost({config:{}}), /存储所有者/);
+  await host.rpc('importCard',{payload:payload('still-owned',{name:'仍可写',first_mes:'你好'})});
+`))
+
+test('shutdown drains fileResources RPC before releasing ownership and rejects new requests', () => profile(`
+  const fs = await import('node:fs');
+  const {syncBuiltinESMExports} = await import('node:module');
+  const originalWrite = fs.default.promises.writeFile;
+  let entered, release;
+  const waiting = new Promise(resolve => {entered=resolve});
+  const gate = new Promise(resolve => {release=resolve});
+  fs.default.promises.writeFile = async (file,...args) => {
+    if(String(file)===join(data,'originals/cards/inflight.json')) {entered();await gate;}
+    return originalWrite(file,...args);
+  };
+  syncBuiltinESMExports();
+  let pending, stopping, reopened;
+  try {
+    pending=host.rpc('importCard',{payload:payload('inflight',{name:'在途导入',first_mes:'你好'})});
+    await waiting;
+    let stopped=false;
+    stopping=host.dispose().then(()=>{stopped=true});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(stopped,false,'dispose must wait for the real fileResources writer');
+    await assert.rejects(createPluginHost({config:{}}), /存储所有者/);
+    await assert.rejects(createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}}), /存储所有者/);
+    await assert.rejects(host.rpc('importCard',{payload:payload('late',{name:'不得写入'})}), /503|关闭|停止/);
+    release();
+    assert.equal((await pending).card.path,'cards/inflight.json');
+    await stopping;
+    reopened=await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}});
+    assert.equal((await reopened.rpc('listCards')).cards.length,1);
+    assert.equal(await readFile(join(data,'originals/cards/inflight.json'),'utf8'),payload('inflight',{name:'在途导入',first_mes:'你好'}).text);
+    await assert.rejects(readFile(join(data,'originals/cards/late.json')),{code:'ENOENT'});
+  } finally {
+    release();
+    await pending?.catch(()=>{});await stopping?.catch(()=>{});
+    fs.default.promises.writeFile=originalWrite;syncBuiltinESMExports();
+    await reopened?.dispose();
+  }
+`))
+
+test('full apply constructs the phone backend without updater sub-stores and permits opening reads', () => profile(`
+  host.services.get('llm').listProviders=()=>[];
+  for(const method of ['getResourceWorkspace','getUserPreferenceProfile','getDisplayPreferences','getTavernSettings','getCardOrganization']) {
+    await host.rpc(method);
+  }
+  for(const method of ['updateCard','setConversationBackgroundConfig','executeFullTemplateCommand','setCardPlugins','getUpdateStatus','checkUpdate','startUpdate','cancelUpdate']) {
+    await assert.rejects(host.rpc(method),/harmonyos-basic/);
+  }
+`))
+
+
+test('real native Agent contracts check pre-step messages and request/continue persisted ownership', () => profile(`
+  const {createInitializationNative}=await import('./tests/fixtures/conversation-initialization-native.mjs');
+  const h=await createInitializationNative(process.env.DSH_BOOT_MODULE,{assembleStablePrefix:false});
+  try {
+    const card=(await host.rpc('importCard',{payload:payload('native-contract',{name:'普通角色',first_mes:'你好'})})).card;
+    await mkdir(join(data,'chats'),{recursive:true});
+    await writeFile(join(data,'sessions.json'),JSON.stringify({'opening-session':'native-contract'}));
+    await writeFile(join(data,'chats/native-contract.json'),JSON.stringify({id:'native-contract',sessionId:'opening-session',mode:'story',requestMode:'dsh',cardPath:card.path,messages:[],mvu:{enabled:false},_storageRevision:1}));
+    const requestGuard=host.eventHandlers.get('agent/request')[0];
+    const inputGuard=host.eventHandlers.get('agent/pre-step')[0];
+    let requests=0,inputs=0;
+    h.ctx.on('agent/request',async(payload,next)=>{
+      requests++;
+      assert.equal(Object.hasOwn(payload,'messages'),false);
+      assert.ok(payload.agent.session);
+      assert.ok(Number.isInteger(payload.turn)&&Number.isInteger(payload.step));
+      return requestGuard(payload,next);
+    },{prepend:true});
+    h.ctx.on('agent/pre-step',async(payload,next)=>{
+      inputs++;
+      assert.ok(Array.isArray(payload.messages));
+      return inputGuard(payload,next);
+    },{prepend:true});
+    const follow=async text=>{
+      h.target.agent.followup({id:crypto.randomUUID(),role:'user',content:[{type:'text',text}],source:{kind:'human'}});
+      await h.target.agent.whenIdle();
+    };
+    await follow('继续');
+    assert.equal(requests,1);assert.equal(h.requests.length,1);
+    await follow('<% run() %>');
+    assert.equal(inputs,2);assert.equal(requests,1);assert.equal(h.requests.length,1,'dynamic input must never reach the model');
+    await h.checkpoint();
+    await h.continueWithAgent();
+    assert.equal(requests,2);assert.equal(h.requests.length,2,'real restored native continue remains playable');
+  } finally {await h.dispose()}
+`))

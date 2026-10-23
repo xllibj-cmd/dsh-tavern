@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { sceneSaveKeyMap } from './domain/scene-save.js'
 import { createGameSaveSnapshot } from './domain/game-save-snapshot.js'
 import { createGameSaveResources } from './domain/game-save-resources.js'
@@ -144,6 +145,7 @@ import { createCandidateTasks } from './domain/candidate-tasks.js'
 import { extractEpubText } from './domain/epub-text.js'
 import { createFileResourceStore, normalizeResourcePath, resourceKind, stripPngTextChunks } from './domain/file-resources.js'
 import { createMobileCardImport } from './domain/mobile-card-import.js'
+import { createMobileCapabilities } from './domain/mobile-capabilities.js'
 import { createForegroundHandoff } from './domain/foreground-handoff.js'
 import { createForegroundFrameBuilder } from './domain/agent-input-frame.js'
 import { retireForegroundFrames } from './domain/foreground-frame-retirement.js'
@@ -244,11 +246,69 @@ import { prompt as promptFile, SYSTEM_PROMPT_DEFINITIONS, SYSTEM_PROMPT_NAMES } 
 // RPC：同源 HTTP 路由 /api/dsh-tavern/<method>（客户端 fetch 调用）
 // DSH 生命周期负责回合状态；模型工具只处理按需读取和明确修改。
 
-export async function apply(ctx) {
+export async function apply(ctx, config = {}) {
+  // Profile-owned, validated before startup effects; RPC input cannot override it.
+  const mobileCapabilities = createMobileCapabilities(config.mobileCapabilities)
+  const mobileBasic = mobileCapabilities.declaration.restricted
+  // Cordis disposes effects concurrently. The phone's one storage owner must
+  // outlive every producer and final journal/diagnostic flush, including on a
+  // failed apply(). Desktop effects retain their existing lifecycle.
+  const installEffect = ctx.effect.bind(ctx)
+  const phoneDisposers = []
+  let ownedProfileData = null
+  let phoneClosing = false
+  const phoneRequests = new Set()
+  const phoneRequestScope = new AsyncLocalStorage()
+  function phoneWork(operation) {
+    if (!mobileBasic || phoneRequestScope.getStore()?.active) return operation()
+    if (phoneClosing) return Promise.reject(Object.assign(new Error('Tavern 后端正在关闭，停止接收请求'), { code: 'DSH_TAVERN_STORAGE_CLOSED' }))
+    const scope = { active: true }
+    const task = Promise.resolve().then(() => phoneRequestScope.run(scope, operation))
+    phoneRequests.add(task)
+    task.then(done, done)
+    function done() { scope.active = false; phoneRequests.delete(task) }
+    return task
+  }
+  function phoneHttpHandler(handler) {
+    return async (req, res) => {
+      try { return await phoneWork(() => handler(req, res)) }
+      catch (error) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ ok: false, error: error.message, errorCode: error.code }))
+      }
+    }
+  }
+  function effect(setup, label) {
+    if (!mobileBasic) return installEffect(setup, label)
+    return installEffect(() => {
+      const cleanup = setup()
+      if (typeof cleanup === 'function') { phoneDisposers.push({ cleanup, label }); return }
+      return cleanup
+    }, label)
+  }
+  if (mobileBasic) installEffect(() => async () => {
+    phoneClosing = true
+    // Includes HTTP body reads, fileResources writes and direct/Remote dispatch.
+    await Promise.allSettled([...phoneRequests])
+    const all = phoneDisposers.splice(0).reverse()
+    const flush = item => /flush diagnostic|finish queued Chat snapshots/.test(item.label || '')
+    const errors = []
+    for (const item of [...all.filter(item => !flush(item)), ...all.filter(flush)]) {
+      try { await item.cleanup() } catch (error) { errors.push(error) }
+    }
+    if (ownedProfileData) await ownedProfileData.close()
+    if (errors.length) throw new AggregateError(errors, 'Phone storage shutdown failed')
+  }, 'dsh-tavern: phone producers then durable storage')
+
+  const dataRoot = resolveTavernDataRoot()
+  // Reject a second backend before migrations, user-plugin sync or any other writer.
+  const profileData = createProfileDataStore({ dataRoot, mobileCapabilities: mobileBasic ? 'harmonyos-basic' : undefined })
+  if (mobileBasic) ownedProfileData = profileData
+
   const persistence = ctx.get('sessionPersistence')
   try {
     const restoreSubprocess = await installHostSubprocessPatch({ persistence })
-    ctx.effect(() => restoreSubprocess)
+    effect(() => restoreSubprocess)
   } catch (error) {
     console.warn('dsh-tavern: Windows 后台窗口补丁未安装：' + error.message)
   }
@@ -267,8 +327,8 @@ export async function apply(ctx) {
   const llm = ctx.get('llm')
   const agentRegistry = ctx.get('agents')
   const sessionStore = ctx.get('sessions')
-  ctx.effect(() => installTavernTokenMeter(ctx.get('tokenMeter')))
-  ctx.effect(() => installHostProjectionReplay(ctx.get('sessionProjections')))
+  effect(() => installTavernTokenMeter(ctx.get('tokenMeter')))
+  effect(() => installHostProjectionReplay(ctx.get('sessionProjections')))
   if (llm === undefined || agentRegistry === undefined || sessionStore === undefined) {
     console.error('dsh-tavern: 缺少 llm、agents 或 sessions 服务')
     return
@@ -293,7 +353,7 @@ export async function apply(ctx) {
     }, 50)
     timer.unref?.(); compactionTimers.set(sessionId, timer)
   }
-  ctx.effect(() => () => { compactionAbort.abort(); for (const timer of compactionTimers.values()) clearTimeout(timer) })
+  effect(() => () => { compactionAbort.abort(); for (const timer of compactionTimers.values()) clearTimeout(timer) })
 	const tavernScriptDispatch = createTavernScriptDispatch({
     publishSignal: function (sessionId, signal) { sessionSignals.publish(sessionId, signal) },
     // A page in front of the player executes card scripts itself; otherwise
@@ -303,7 +363,7 @@ export async function apply(ctx) {
   })
   async function promptTemplateRuntime(sessionId) { return fullTemplateRuntime.forSession(sessionId) }
   const commands = ctx.get('commands')
-  if (commands) ctx.effect(function* () {
+  if (commands && !mobileBasic) effect(function* () {
     for (const name of ['ejs', 'ejs-refresh']) yield commands.register({
       name, description: name === 'ejs' ? '执行提示词模板' : '刷新提示词模板世界书',
       ...(name === 'ejs' ? {input:{hint:'模板正文或 block=true JavaScript'}} : {}),
@@ -316,13 +376,13 @@ export async function apply(ctx) {
     })
   })
   const sourceRoot = fileURLToPath(new URL('../../', import.meta.url))
-  const dataRoot = resolveTavernDataRoot()
   // Folders in <data>/plugins become profile patch entries, so both plugin halves load without editing Tavern.
-  try { await syncUserPlugins({ dataRoot }) } catch (error) { console.warn('dsh-tavern: 同步用户插件失败', error?.message || error) }
-  ctx.effect(() => watchUserPlugins({ dataRoot }))
+  if (!mobileBasic) {
+    try { await syncUserPlugins({ dataRoot }) } catch (error) { console.warn('dsh-tavern: 同步用户插件失败', error?.message || error) }
+    effect(() => watchUserPlugins({ dataRoot }))
+  }
   const cardMemory = createCardMemory({ dataRoot })
   const stablePrefixStorage = createSessionStablePrefixStorage(dataRoot + '/session-prefixes')
-  const profileData = createProfileDataStore({ dataRoot })
   const displayRuntimeStore = createDisplayRuntimeStore({ store: profileData })
   const gameFootprint = createGameFootprint({ dataRoot })
   const deletedSessionIds = new Set()
@@ -330,7 +390,7 @@ export async function apply(ctx) {
   catch (error) { console.warn('dsh-tavern: 清理已删除游戏的原生会话失败', error?.message || error) }
   // Oldest floor each browser session has viewed; the template window covers it.
   const templateHistoryFrom = new Map()
-  const fullTemplateRuntime = createServerTemplateRuntime({ store: profileData,
+  const fullTemplateRuntime = mobileBasic ? mobileCapabilities.createStaticTemplateRuntime() : createServerTemplateRuntime({ store: profileData,
     rpc: (method, args) => dispatchMethod(method, args, true),
     onDiagnostic: diagnostic => console.warn('dsh-tavern: 服务端模板进程异常:', diagnostic)
   })
@@ -346,6 +406,7 @@ export async function apply(ctx) {
   // Every scheduling caller already has this committed chat. Do not read a
   // full history projection again just to check its mode or settlement status.
   function scheduleTemplateSync(chat, metadata) {
+    if (mobileBasic) return
     if (/^candidate\.mailbox\.|^background\.candidate\.(begin|bind)$/.test(str(metadata?.source))) {
       templateSync.unchanged(chat.sessionId,chat._storageRevision)
       return
@@ -355,8 +416,8 @@ export async function apply(ctx) {
       blocked: ['pending', 'running'].includes(chat.settleStatus)
     })
   }
-  ctx.effect(() => () => templateSync.dispose())
-  ctx.effect(() => () => fullTemplateRuntime.dispose())
+  effect(() => () => templateSync.dispose())
+  effect(() => () => fullTemplateRuntime.dispose())
   const cardOrganization = createCardOrganization(profileData)
   const worldbookRecallLog = createWorldbookRecallLog({ store: profileData })
   const guideLibrary = createGuideLibrary({ store: profileData })
@@ -378,7 +439,7 @@ export async function apply(ctx) {
   }
   const tavernExtensionSettings = createTavernExtensionSettings(profileData)
   const mvuDiagnostics = createMvuDiagnosticStore(profileData)
-  ctx.effect(() => () => mvuDiagnostics.dispose(), 'dsh-tavern: flush diagnostic logs')
+  effect(() => () => mvuDiagnostics.dispose(), 'dsh-tavern: flush diagnostic logs')
   const apiDiagnostics = createTavernApiDiagnostics(profileData)
   const compatibilityDiagnostics = createTavernCompatibilityDiagnosticStore(profileData)
   const requestPerformance = createRequestPerformance()
@@ -445,7 +506,8 @@ export async function apply(ctx) {
     }
     return values
   }
-  const applicationUpdater = createApplicationUpdater({
+  // Updating/spawning an installer is unavailable in the managed phone profile.
+  const applicationUpdater = mobileBasic ? null : createApplicationUpdater({
     dataRoot,
     sourceRoot,
     hostDependencyAnchor: fileURLToPath(import.meta.url),
@@ -499,8 +561,8 @@ export async function apply(ctx) {
       new FileSystemSkillProvider(ctx, control, { providerName: 'tavern-interactive-files', includeDefaultRoots: false, customSkillDirs: [dataRoot + '/skills'], bundledSkillDir: sourceRoot + '/presets/tavern/skills' }),
       new FileSystemSkillProvider(ctx, control, { providerName: 'tavern-background-files', includeDefaultRoots: false, bundledSkillDir: sourceRoot + '/presets/tavern-background/skills' })
     ]
-    ctx.effect(() => tavernSkills.subscribe(control.invalidate))
-    ctx.effect(() => () => Promise.all(providers.map(provider => provider.dispose())))
+    effect(() => tavernSkills.subscribe(control.invalidate))
+    effect(() => () => Promise.all(providers.map(provider => provider.dispose())))
     ctx.on('fs/observed', (target, _observation, actor) => {
       if (actor?.name === 'write' || actor?.name === 'edit') providers.forEach(provider => provider.observeHostMutation(target.displayPath))
     })
@@ -575,7 +637,7 @@ export async function apply(ctx) {
 
   // ---------- 模型调用 ----------
   const helperGenerationTasks = createHelperGenerationTasks()
-  ctx.effect(() => () => helperGenerationTasks.dispose())
+  effect(() => () => helperGenerationTasks.dispose())
   function modelSelection(sessionId) {
     // 会话级选择优先：与官方 api-proxy 相同的读取路径
     if (typeof sessionId === 'string' && sessionId !== '') {
@@ -724,7 +786,13 @@ export async function apply(ctx) {
     const workspace = chat?.cardDefinitionSnapshot || await readCardWorkspace(cardPath)
     if (workspace === undefined) return undefined
     const extensions = cardPreparation.present({ card: workspace, as: 'card-extensions' })
-    return withGlobalRegexScripts(extensions, await tavernExtensionSettings.read())
+    const combined = withGlobalRegexScripts(extensions, await tavernExtensionSettings.read())
+    if (mobileBasic) {
+      mobileCapabilities.assertContent(workspace)
+      mobileCapabilities.assertContent({ regexScripts: combined.regexScripts, helperScripts: combined.helperScripts })
+      if (combined.mvuResources?.length) mobileCapabilities.deny('MVU 资源')
+    }
+    return combined
   }
   async function readScript(scriptOrCardPath) {
     if (str(scriptOrCardPath) === '') return undefined
@@ -856,7 +924,7 @@ export async function apply(ctx) {
     return chat
   }
   const chatJournalStore = createChatJournalStore({ dataRoot, legacyData: profileData, now: Date.now, logger: console, backgroundSnapshots: true, newConversations: true, migrateLegacy: process.env.DSH_TAVERN_COMPATIBLE_STORAGE === '1' })
-  ctx.effect(() => () => chatJournalStore.flushMaintenance(), 'dsh-tavern: finish queued Chat snapshots')
+  effect(() => () => chatJournalStore.flushMaintenance(), 'dsh-tavern: finish queued Chat snapshots')
   const chatPersistence = createChatPersistence({ store: chatJournalStore, normalize: normalizeChat, now: Date.now })
   async function readChat(chatId) {
     const chat = await chatPersistence.read(chatId)
@@ -1006,7 +1074,7 @@ export async function apply(ctx) {
       return !activity.busy && !['pending', 'running'].includes(activity.phase)
     }
   })
-  ctx.effect(() => () => saveMaintenance.dispose(), 'dsh-tavern: save maintenance')
+  effect(() => () => saveMaintenance.dispose(), 'dsh-tavern: save maintenance')
   const historyRecall = createHistoryRecall()
   const foregroundRecallScopes = new WeakMap()
   async function recallHistoryForSession(sessionId, args, scope, audience) {
@@ -1049,11 +1117,57 @@ export async function apply(ctx) {
     return card
   }
   async function importCard(input) {
+    if (mobileBasic) {
+      if (!['text', 'png'].includes(input?.kind) || !/\.(?:json|png)$/i.test(str(input?.name))) mobileCapabilities.deny('仅支持普通 JSON/PNG 角色卡')
+      if (str(input.text).length + str(input.b64).length + str(input.fileB64).length > 36 * 1024 * 1024) mobileCapabilities.deny('角色卡过大')
+      const workspace = cardPreparation.create({ kind: 'import', payload: input })
+      const reasons = []
+      try { mobileCapabilities.assertContent(workspace.raw) }
+      catch (error) { if (error.code !== 'TAVERN_MOBILE_CAPABILITY_DENIED') throw error; reasons.push(error.message) }
+      if (input.kind === 'png') {
+        try { assertMobilePng(input) }
+        catch (error) { if (error.code !== 'TAVERN_MOBILE_CAPABILITY_DENIED') throw error; reasons.push(error.message) }
+      }
+      // Preserve both raw source and working document. Do not collect/import
+      // character assets or enable any card extension in the restricted profile.
+      const stored = await storeImportedCard({ payload: input, collected: null })
+      return { ...stored, compatibility: { mode: 'harmonyos-basic', playable: reasons.length === 0,
+        originalPreserved: true, reasons } }
+    }
     // A CHARX is stored as PNG or JSON; the material any card file carries goes to its character material.
     return await storeImportedCard(cardImport(input))
   }
+  function assertMobilePng(input) {
+    // Do not send untrusted compressed PNG metadata through the general asset
+    // importer. Basic cards allow only uncompressed chara/ccv3 text chunks.
+    const bytes = Buffer.from(str(input.fileB64), 'base64')
+    if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) mobileCapabilities.deny('PNG 签名无效')
+    let offset = 8, found = false
+    while (offset + 12 <= bytes.length) {
+      const length = bytes.readUInt32BE(offset), end = offset + 12 + length
+      if (end > bytes.length) mobileCapabilities.deny('PNG 块越界')
+      const type = bytes.toString('ascii', offset + 4, offset + 8)
+      if (['zTXt', 'iTXt'].includes(type)) mobileCapabilities.deny('暂不支持压缩或国际化 PNG 元数据')
+      if (type === 'tEXt') {
+        const separator = bytes.indexOf(0, offset + 8)
+        if (separator < offset + 8 || separator >= end - 4) mobileCapabilities.deny('PNG 文本块无效')
+        const keyword = bytes.toString('ascii', offset + 8, separator)
+        if (!['chara', 'ccv3'].includes(keyword)) mobileCapabilities.deny('未知 PNG 文本扩展')
+        const b64 = bytes.toString('latin1', separator + 1, end - 4)
+        mobileCapabilities.assertContent(cardPreparation.create({ kind: 'import', payload: { kind: 'png', b64 } }).raw)
+        found = true
+      }
+      if (type === 'IEND') {
+        if (!found || end !== bytes.length) mobileCapabilities.deny('PNG 缺少角色数据或含尾随数据')
+        return
+      }
+      offset = end
+    }
+    mobileCapabilities.deny('PNG 缺少结束块')
+  }
   // A CHARX, DSH card or card bundle read from disk: its packs first, so a failure leaves no card behind.
   async function importCardArchiveFile(file, name) {
+    if (mobileBasic) mobileCapabilities.deny('不支持角色卡归档或其内置插件')
     const label = /\.dshcard$/i.test(name) ? 'DSH 人物卡' : 'CHARX'
     const zip = await openZipFile(file, { label })
     try {
@@ -1197,8 +1311,9 @@ export async function apply(ctx) {
     context.signal?.throwIfAborted()
     return generateHelper(config, { ...context, presetSnapshot, presetRegexScripts: activeSnapshot?.regexScripts || [], callModel: opts => callModel({ ...opts, background: true, signal: context.signal }) })
   }
-  ctx.effect(() => () => openingPreparation.dispose())
+  effect(() => () => openingPreparation.dispose())
   async function getCardOpenings(cardPath, userName, requestMode, previewTransport) {
+    if (mobileBasic) await assertMobilePlay(cardPath)
     const startedAt = performance.now(), stages = {}
     let success = false
     async function timedStage(stage, operation) {
@@ -1958,7 +2073,7 @@ export async function apply(ctx) {
     catch (error) { return {available:true,error:String(error.message || error)} }
   }
   const liveCardUpdate = createLiveCardUpdate({readGlobals:readPromptTemplateGlobalVariables})
-  ctx.effect(() => () => liveCardUpdate.dispose())
+  effect(() => () => liveCardUpdate.dispose())
   const inputFieldsProjection = createInputFieldsProjection()
   const incrementalReplyView = createIncrementalReplyView({ readChanges: (id, revision) => chatPersistence.readChangedSlice(id, revision, 'settlement') })
   const sessionResources = createSessionResourceAccess({ read: async ({chatId, revision, kind}) => {
@@ -1971,6 +2086,7 @@ export async function apply(ctx) {
     return record ? projectTavernHelperWorldbook(record.view) : null
   } })
   async function view(chat, card, persistedProjection = false, options = {}) {
+    if (mobileBasic) await assertMobileChat(chat)
     const resourceRevision = options.resourceRevision ?? chat._storageRevision
     const deferResources = options.deferResources === true && chat.mode !== 'card'
       && Number.isSafeInteger(resourceRevision) && !!chat.cardDefinitionSnapshot
@@ -2090,7 +2206,8 @@ export async function apply(ctx) {
       tavernHelperScriptDiagnostics: helperRuntime.diagnostics,
       tavernRemoteAssetPins: Array.isArray(cardExtensions.remoteAssetPins) ? cardExtensions.remoteAssetPins : [],
       tavernHelperWorldbook: helperWorldbook,
-      tavernRuntimePolicy: { trustedCardMode: runtimeSettings.trustedCardMode, frameSizing: cardExtensions.frameSizing },
+      tavernRuntimePolicy: { trustedCardMode: mobileBasic ? false : runtimeSettings.trustedCardMode, frameSizing: cardExtensions.frameSizing },
+      ...(mobileBasic ? { mobileCapabilities: mobileCapabilities.declaration } : {}),
       releaseCapabilities: TAVERN_RELEASE_CAPABILITIES,
       presentationWarnings: (Array.isArray(chat.presentationWarnings) ? chat.presentationWarnings : []).concat(
         chat.importHistory?.rescue ? [rescueHistoryNotice(chat.importHistory.rescue)] : [],
@@ -2173,7 +2290,52 @@ export async function apply(ctx) {
     })
     return result.sort(function (left, right) { return Number(left.turn) - Number(right.turn) })
   }
+  async function assertMobilePlay(cardPath) {
+    if (!mobileBasic) return
+    const workspace = await fileResources.readCard(normalizeResourcePath(cardPath, 'card'))
+    if (!workspace) throw new Error('人物卡不存在: ' + cardPath)
+    // Check lossless source, not the projected fields which omit unknown extensions.
+    mobileCapabilities.assertContent(cardPreparation.isWorkspace(workspace) ? workspace.raw : workspace)
+    const original = await fileResources.originalCardPayload(cardPath)
+    if (original) {
+      if (original.kind === 'png') assertMobilePng(original)
+      mobileCapabilities.assertContent(cardPreparation.create({ kind: 'import', payload: original }).raw)
+    }
+    const card = await readCard(cardPath)
+    await readCardExtensions(cardPath)
+    const bound = await worldBooks.bound(cardPath, card)
+    mobileCapabilities.assertContent(bound)
+    // Merging keeps primary metadata. Inspect each source too, so a secondary
+    // world's unknown top-level extensions cannot disappear in the merged view.
+    const sources = [...await fileResources.globalWorldBookSources(), bound?.source,
+      ...(bound?.mergedSources || []).map(item => item.source)].filter(Boolean)
+    for (const source of sources) {
+      if (source.kind === 'standalone') {
+        const text = await fileResources.readText(source.path)
+        if (text === undefined) mobileCapabilities.deny('世界书来源不可读')
+        mobileCapabilities.assertContent(JSON.parse(text))
+      } else if (source.kind === 'card') {
+        const raw = await fileResources.readCard(source.cardPath)
+        if (!raw) mobileCapabilities.deny('内置世界书来源不可读')
+        mobileCapabilities.assertContent(raw)
+      }
+    }
+    mobileCapabilities.assertContent(await runtimePresets.fullSnapshot())
+    mobileCapabilities.assertContent({ plugins: (await castAssets.read(cardPath)).plugins || [] })
+    if (await readScript(cardPath)) mobileCapabilities.deny('基础模式暂不支持绑定剧本')
+  }
+  async function assertMobileChat(chat) {
+    if (!mobileBasic || !chat) return
+    if (chat.mode !== 'story' || chat.requestMode && chat.requestMode !== 'dsh') mobileCapabilities.deny('不支持该存档执行模式')
+    mobileCapabilities.assertContent(chat)
+    await assertMobilePlay(chat.cardPath)
+  }
   async function startChat(cardPath, sessionId, mode, openingId, userName, requestMode, preparationId, cardTask) {
+    if (mobileBasic) {
+      if (mode && !['story', 'play'].includes(mode) || requestMode && requestMode !== 'dsh' || preparationId) mobileCapabilities.deny('仅支持普通卡开局，不接受执行模式或外部准备草稿')
+      await assertMobilePlay(cardPath)
+      if (sessionId) await assertMobileChat(await chatForSession(sessionId))
+    }
     // Plain greetings have no interactive preview draft, but need the same
     // game-local worldbook snapshot as scripted openings.
     if (!preparationId && groupOfMode(mode || 'story') === 'play') {
@@ -2503,7 +2665,7 @@ export async function apply(ctx) {
   }
 
   const backgroundRetirement = createBackgroundSessionRetirement(profileData, { readState: taskStateReader.forSession, isRunning: id => agentRegistry.get(id)?.status === 'running' })
-  ctx.effect(() => installRetiredBackgroundFilter(ctx.get('subagents'), backgroundRetirement, ctx.get('sessionQuery')))
+  effect(() => installRetiredBackgroundFilter(ctx.get('subagents'), backgroundRetirement, ctx.get('sessionQuery')))
   const runtimePresetSnapshots = new Map()
   const BACKGROUND_TOOLS = [...WORLD_BOOK_FILTER_TOOLS, POSTURE_SUBMIT_TOOL, CHARACTER_DESIGN_READ_TOOL, CHARACTER_DESIGN_SAVE_TOOL, CHARACTER_DESIGN_REUSE_TOOL, MVU_SUBMIT_UPDATE_TOOL, CANDIDATE_SUBMIT_TOOL, SCRIPT_READ_TOOL, SCRIPT_POINT_TOOL, LEDGER_SUBMIT_TOOL]
   const backgroundAgentRunner = createBackgroundAgentRunner({
@@ -2599,7 +2761,7 @@ export async function apply(ctx) {
       await projectForegroundWorldbook({ chat, card, userText: '', purpose: 'prefilter', signal })
     }
   })
-  ctx.effect(() => () => worldbookPrefilter.dispose())
+  effect(() => () => worldbookPrefilter.dispose())
   const publishCharacterDesign = createCharacterDesignPublisher({ worldBooks, readCard })
   const characterDesignDocuments = createCharacterDesignDocumentTools({
     publishWorldbook: publishCharacterDesign,
@@ -2644,7 +2806,7 @@ export async function apply(ctx) {
     diagnostics: mvuDiagnostics,
     characterDesign: characterDesignDocuments
   })
-  ctx.effect(() => () => backgroundAgentRunner.dispose(), 'dsh-tavern: dispose resident background agents')
+  effect(() => () => backgroundAgentRunner.dispose(), 'dsh-tavern: dispose resident background agents')
   const sceneIllustrations = TAVERN_RELEASE_CAPABILITIES.sceneImages ? createSceneIllustrations({
     prompt: runtimePrompt,
     onDiagnostic: imageHostDiagnostic,
@@ -2671,7 +2833,7 @@ export async function apply(ctx) {
     runAgent: input => backgroundAgentRunner.run(input),
     onStorageError: () => console.error('dsh-tavern: 生图状态保存失败，请检查数据目录权限')
   }) : null
-  if (sceneIllustrations !== null) ctx.effect(() => () => sceneIllustrations.dispose(), 'dsh-tavern: dispose scene image agents')
+  if (sceneIllustrations !== null) effect(() => () => sceneIllustrations.dispose(), 'dsh-tavern: dispose scene image agents')
   // Public extension service for third-party DSH plugins (docs/plugin-api.md).
   const pluginMedia = createPluginMedia({ store: profileData })
   const pluginData = createPluginData({ store: profileData })
@@ -2939,7 +3101,7 @@ export async function apply(ctx) {
   const checkedCompactionPressure = new WeakSet()
   const compactionDisposers = new Set()
   const collectedCompactionEngines = new FinalizationRegistry(dispose => compactionDisposers.delete(dispose))
-  ctx.effect(() => () => {
+  effect(() => () => {
     for (const dispose of compactionDisposers) { collectedCompactionEngines.unregister(dispose); dispose() }
     compactionDisposers.clear()
   })
@@ -3057,6 +3219,7 @@ export async function apply(ctx) {
   }
   ctx.on('agent/pre-step', async (payload, next) => {
     const id = payload.agent.session.id, background = backgroundAgentRunner.requestContext(id)
+    if (mobileBasic) await assertMobileChat(await chatForSession(background?.parentSessionId || id))
     const chat = background ? null : await sessionStateForSession(id)
     if (chat && ['story', 'script'].includes(chat.mode)) await retireOldForegroundFrames(payload.agent, payload.turn)
     if (background && ['image', 'phone'].includes(background.task)) return next()
@@ -3090,6 +3253,7 @@ export async function apply(ctx) {
     try {
       worldBook = await playWorldBook(chat, card)
     } catch (error) {
+      if (mobileBasic) throw error
       console.warn('dsh-tavern: 动态世界书读取失败，已跳过:', str(error && error.message || error))
       return { context: '', refs: [], diagnostics: [{ kind: 'worldbook-template', code: 'worldbook-read-failed' }] }
     }
@@ -3108,7 +3272,7 @@ export async function apply(ctx) {
         chat
       })
     } catch (error) {
-      if (error.code === 'FULL_TEMPLATE_UNAVAILABLE') throw error
+      if (mobileBasic || error.code === 'FULL_TEMPLATE_UNAVAILABLE') throw error
       console.warn('dsh-tavern: 动态世界书解析失败，已跳过:', str(error && error.message || error))
       return { context: '', refs: [], diagnostics: [{ kind: 'worldbook-template', code: 'projection-failed' }] }
     }
@@ -3136,7 +3300,7 @@ export async function apply(ctx) {
     },
     onError:error=>console.warn('dsh-tavern: 候选上下文提前准备失败:',str(error.message||error))
   })
-  ctx.effect(()=>()=>candidateWorldbookPreparation.dispose())
+  effect(()=>()=>candidateWorldbookPreparation.dispose())
   const candidateGenerator = createCandidateGenerator({
     backgroundTasks: async chat => normalizeBackgroundTasks((await backgroundConfigForSession(chat.sessionId))?.backgroundTasks),
     store: {
@@ -3314,6 +3478,7 @@ export async function apply(ctx) {
     }
     const chat = selected && ['story', 'script'].includes(selected.chat.mode || 'story') && selected.chat.requestMode !== 'sillytavern'
       ? normalizeChat(selected.chat) : await chatForSession(sessionId)
+    if (mobileBasic) await assertMobileChat(chat)
     if (chat?._storageRevision !== undefined) surfaceSyncedRevisions.set(str(sessionId), chat._storageRevision)
     return chat
   }
@@ -3748,7 +3913,7 @@ export async function apply(ctx) {
   const unsubscribeMvuRuntimeReady = tavernScriptDispatch.subscribeSettled(function (sessionId) {
     void mvuSettlementReconciler.wake(sessionId)
   })
-  ctx.effect(() => function () {
+  effect(() => function () {
     unsubscribeMvuRuntimeReady()
     mvuSettlementReconciler.dispose()
     settlementJobs.dispose()
@@ -4072,7 +4237,8 @@ export async function apply(ctx) {
   })
 
   // ---------- HTTP RPC（客户端同源 fetch） ----------
-  async function dispatch(method, args) {
+  function dispatch(method, args) { return phoneWork(() => dispatchAccepted(method, args)) }
+  async function dispatchAccepted(method, args) {
     performanceDiagnostics.browser(args?._performance)
     const started = performance.now()
     // A deleted game's card frames may still call in; do not recreate its diagnostics.
@@ -4099,7 +4265,7 @@ export async function apply(ctx) {
   })
 
   const cardResponseTest = createCardResponseTest({ api: gameplayApi, store: profileData, chatForSession })
-  ctx.effect(() => () => cardResponseTest.dispose())
+  effect(() => () => cardResponseTest.dispose())
 
   const conversationMigration = createConversationMigration({
     store: chatJournalStore,
@@ -4112,11 +4278,30 @@ export async function apply(ctx) {
       for (const [sessionId, chatId] of Object.entries(map)) if (chatId === id) sessionSignals.publish(sessionId, {kind:'tavern-state',version:'storage-migration:'+Date.now()})
     }).catch(error => console.warn('dsh-tavern: 迁移状态通知失败:', error.message)) }
   })
-  ctx.effect(() => () => conversationMigration.dispose())
+  effect(() => () => conversationMigration.dispose())
 
   async function dispatchMethod(method, args, serverTemplate = false) {
+    if (mobileBasic) {
+      // An explicit small surface, not a blacklist of today's script RPC names.
+      // Future RPC methods remain closed until reviewed for this profile.
+      const allowed = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'getCardOpenings',
+        'importCard', 'importWorldBook', 'listWorldBooks', 'getWorldBook', 'exportWorldBook',
+        'getWorldBookBinding', 'getWorldBookAssociations', 'bindWorldBook', 'setWorldBookBindings', 'unbindWorldBook',
+        'getHostCompatibility', 'getSessionPatchStatus', 'getSessionPatchClient', 'confirmSessionPatch',
+        'getSettings', 'getModels', 'getDisplayPreferences', 'getTavernSettings', 'getCardOrganization',
+        'getResourceWorkspace', 'getUserPreferenceProfile', 'getConversationBackgroundConfig',
+        'getConversationBackgroundModel', 'getBackgroundModelReasoning', 'getCandidatePreferences',
+        'listSessions', 'getSession', 'getSessionActivity',
+        'startChat', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
+        'createOpeningPreparation', 'retainOpeningPreparation', 'releaseOpeningPreparation', 'saveOpeningSelection'])
+      if (!allowed.has(method)) mobileCapabilities.deny('RPC ' + method + ' 未获静态能力许可')
+      if (args?.sessionId && !['importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
+      if (method === 'createOpeningPreparation') await assertMobilePlay(args?.path)
+      if (method === 'importWorldBook') mobileCapabilities.assertContent(JSON.parse(str(args?.payload?.text)))
+    }
     if (method.startsWith('gameplay.')) return await gameplayApi.call(method.slice(9), args || {})
     switch (method) {
+      case 'getMobileCapabilities': return { capabilities: mobileCapabilities.declaration }
       case 'getStorageMigration':
       case 'migrateStorage': {
         const chatId = (await readSessionMap())[str(args?.sessionId)]
@@ -4855,14 +5040,21 @@ export async function apply(ctx) {
     }
   }))
 
+  const httpServer = ctx.get('webServer')
   registerTavernHttpRoutes({
-    ctx,
+    ctx: mobileBasic ? {
+      effect,
+      get: name => name === 'webServer' && httpServer ? {
+        server: httpServer.server,
+        register: route => httpServer.register({ ...route, handler: phoneHttpHandler(route.handler) })
+      } : ctx.get(name)
+    } : ctx,
     castAssets,
     speech,
     exportCardCharx,
     assetPacks,
     uploads,
-    exposeHandler: handle => { tavernHttpHandle = handle },
+    exposeHandler: handle => { tavernHttpHandle = mobileBasic ? phoneHttpHandler(handle) : handle },
     pluginAssets: createPluginAssets({ pluginsDir: userPluginPaths(dataRoot).plugins }),
     dispatch,
     fileResources,
@@ -4879,7 +5071,7 @@ export async function apply(ctx) {
     tavernStaticResources,
   })
   // Card scripts run on the server by default; DSH_TAVERN_SERVER_SCRIPTS=0 leaves them to the page.
-  if (process.env.DSH_TAVERN_SERVER_SCRIPTS !== '0') {
+  if (!mobileBasic && process.env.DSH_TAVERN_SERVER_SCRIPTS !== '0') {
     serverScripts = createServerScriptExecutor({
       handle: (req, res) => tavernHttpHandle(req, res),
       // Keep the runtime through a whole settlement, not just one dispatched event.
@@ -4893,7 +5085,7 @@ export async function apply(ctx) {
       },
       subscribeSignals: (sessionId, listener) => sessionSignals.subscribe(sessionId, [], listener)
     })
-    ctx.effect(() => () => serverScripts?.dispose(), 'dsh-tavern: server script runtime')
+    effect(() => () => serverScripts?.dispose(), 'dsh-tavern: server script runtime')
   }
 
   function contentText(message) {
@@ -5241,6 +5433,29 @@ export async function apply(ctx) {
     turnOrchestrator,
     userMessageForTurn,
   })
+
+  if (mobileBasic) ctx.on('agent/pre-step', (payload, next) => phoneWork(async () => {
+    const id = payload.agent.session.id
+    const owner = backgroundAgentRunner.requestContext(id)?.parentSessionId || id
+    const chat = await chatForSession(owner)
+    if (!chat) return next()
+    await assertMobileChat(chat)
+    mobileCapabilities.assertContent(payload.messages)
+    const decision = await next()
+    if (decision.kind === 'enter') mobileCapabilities.assertContent(decision.messages)
+    return decision
+  }), { prepend: true })
+  if (mobileBasic) ctx.on('agent/request', (payload, next) => phoneWork(async () => {
+    // Native agent/request carries agent/turn/step/signal and returns LlmCallConfig.
+    // It has no messages; proposed/admitted messages are checked at pre-step.
+    const id = payload.agent?.session?.id
+    const owner = backgroundAgentRunner.requestContext(id)?.parentSessionId || id
+    const chat = owner ? await chatForSession(owner) : null
+    if (chat) {
+      await assertMobileChat(chat)
+    }
+    return next()
+  }), { prepend: true })
 
   // ---------- 模型可选工具 ----------
   const tools = ctx.get('tools')
