@@ -188,7 +188,16 @@ struct Index {
       AppStorage.setOrCreate<boolean>('harmonyFrontendReady', false);
       this.entryUrl = '';
       this.entryOrigin = '';
-      this.runtimeInstall = { ...this.runtimeInstall, phase: 'failed', errorCode: 'STARTUP_TIMEOUT' };
+      const previous = this.runtimeInstall;
+      this.runtimeInstall = {
+        phase: 'failed', errorCode: 'STARTUP_TIMEOUT',
+        currentRuntimeDirectory: previous.currentRuntimeDirectory,
+        previousRuntimeDirectory: previous.previousRuntimeDirectory,
+        candidateRuntimeDirectory: previous.candidateRuntimeDirectory,
+        files: previous.files, bytes: previous.bytes,
+        totalFiles: previous.totalFiles, totalBytes: previous.totalBytes,
+        verifyMs: previous.verifyMs
+      };
       this.hostReport = JSON.stringify(this.runtimeInstall, null, 2);
       return;
     }
