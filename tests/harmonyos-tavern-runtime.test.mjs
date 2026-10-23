@@ -11,7 +11,7 @@ import { stageTavernRuntime } from '../harmonyos/host/tools/stage-tavern-runtime
 
 const repository = fileURLToPath(new URL('../', import.meta.url))
 
-test('candidate staging refuses P2 paths, overlapping trees, and existing destinations without deleting data', async () => {
+test('candidate staging refuses P2 paths, overlapping trees, and existing destinations without deleting data', { skip: !existsSync(path.join(repository, 'output/harmonyos-toolchain/dsh-runtime')) }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'tavern-stage-guard-'))
   try {
     const source = path.join(root, 'candidate-source')

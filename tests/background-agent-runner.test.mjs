@@ -21,6 +21,7 @@ test('人物设计读取工具在生图会话中只注册一次，跨任务保�
       await options.setup({
         systemPrompt: { section() {}, suppressRuntimeContext() {} }, on() {},
         tools: {
+          view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } },
           restrict() {},
           register(tool) {
             registered.set(tool.name, tool)
@@ -73,7 +74,7 @@ test('人物设计阶段独立提高温度，结束后恢复结算温度', async
         await options.setup({
           systemPrompt: { section() {}, suppressRuntimeContext() {} },
           on(name, listener) { listeners.push({ name, listener }) },
-          tools: { restrict() {}, register(tool) { registered.set(tool.name, tool) } }
+          tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register(tool) { registered.set(tool.name, tool) } }
         })
         async function sampleTemperature() {
           const request = await listeners.filter(entry => entry.name === 'agent/request').reduceRight(
@@ -146,7 +147,7 @@ test('后台固定背景只保存一次，连续候选、结算和恢复均进�
     let assemble, pending
     await options.setup({
       systemPrompt: { variable(name, value) { variables.set(name, value) }, section(value) { sections.push(value) }, suppressRuntimeContext() {} },
-      tools: { restrict() {}, register() {} }, on(name, fn) { if (name === 'system-prompt/assemble') assemble = fn }
+      tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register() {} }, on(name, fn) { if (name === 'system-prompt/assemble') assemble = fn }
     })
     return {
       agent: {
@@ -229,7 +230,7 @@ test('生图常驻会话隔离后台任务与游戏，先保存编号且恢复�
     const session = resume ? sessions.get(id) : { id, header: options.meta, events: [], append(type, data) { this.events.push({ type, data }) } }
     assert.ok(session)
     sessions.set(id, session)
-    await options.setup({ systemPrompt: { section(value) { personas.set(id, typeof value.text === 'function' ? value.text() : value.text) }, variable() {}, suppressRuntimeContext() {} }, tools: { restrict() {}, register() {} }, on() {} })
+    await options.setup({ systemPrompt: { section(value) { personas.set(id, typeof value.text === 'function' ? value.text() : value.text) }, variable() {}, suppressRuntimeContext() {} }, tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register() {} }, on() {} })
     return { agent: { session, followup(message) {
       session.append('user/message', { message })
       session.append('assistant/message', { message: { content: [{ type: 'text', text: '完成' }] } })
@@ -298,7 +299,7 @@ for (const rewindFails of [false, true]) test('后台 Surface 回退失败时停
       const listeners = []
       await options.setup({
         systemPrompt: { section() {}, variable() {}, suppressRuntimeContext() {} },
-        tools: { restrict() {}, register() {} },
+        tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register() {} },
         on(name, listener) { listeners.push({ name, listener }) }
       })
       const events = structuredClone(sourceEvents)
@@ -374,7 +375,7 @@ test('整段回退失败时改用新的后台会话，旧会话退休 (#164)', a
       async whenIdle() { await work }
     }
   }
-  const setupCtx = () => ({ systemPrompt: { section() {}, variable() {}, suppressRuntimeContext() {} }, tools: { restrict() {}, register() {} }, on() {} })
+  const setupCtx = () => ({ systemPrompt: { section() {}, variable() {}, suppressRuntimeContext() {} }, tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register() {} }, on() {} })
   const agents = {
     get(id) { return id === parent.id ? parent : undefined },
     async resume(options) {
@@ -415,7 +416,7 @@ test('常驻后台会话在下一任务替换世界书，任务内固定且不�
     resolveCurrentWorldbook: async () => current,
     agents: { get: () => ({ session: { header: {} } }), async create(options) {
       creates++
-      await options.setup({ systemPrompt: { section(value) { sections.push(value) }, suppressRuntimeContext() {} }, tools: { restrict() {}, register() {} }, on(name, callback) { if (name === 'system-prompt/assemble') assemble = callback } })
+      await options.setup({ systemPrompt: { section(value) { sections.push(value) }, suppressRuntimeContext() {} }, tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register() {} }, on(name, callback) { if (name === 'system-prompt/assemble') assemble = callback } })
       return { agent: { session, followup(message) { prompts.push(message.content[0].text); pending = (async () => {
         current = '任务中途变化'
         const result = await assemble({}, { agent: { session } }, async () => ({ sections: [], tools: [] }))
@@ -449,7 +450,7 @@ for (const task of ['settlement', 'image']) test(task + ' 已有会话在明确�
   const runner = createBackgroundAgentRunner({
     resolveStablePrefixRevision: async () => revision, resolveStablePrefix: async () => { backgroundReads++; return background },
     agents: { get: () => ({ session: { header: {} } }), async create(options) {
-      await options.setup({ systemPrompt: { section(value) { sections.push(value) }, suppressRuntimeContext() {} }, tools: { restrict() {}, register() {} }, on(event, callback) { if (event === 'system-prompt/assemble') assemble = callback } })
+      await options.setup({ systemPrompt: { section(value) { sections.push(value) }, suppressRuntimeContext() {} }, tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register() {} }, on(event, callback) { if (event === 'system-prompt/assemble') assemble = callback } })
       return { agent: { session, followup() { pending = (async () => {
         const result = await assemble({}, { agent: { session } }, async () => ({ sections: [], tools: [] }))
         seen.push(completeSystem(sections))
@@ -492,7 +493,7 @@ test('插件结算工具：随后台会话固定注册，只在结算任务里�
       async create(options) {
         await options.setup({
           systemPrompt: { section() {}, suppressRuntimeContext() {} }, on() {},
-          tools: { restrict() {}, register(tool) { registered.set(tool.name, tool); return () => registered.delete(tool.name) } }
+          tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register(tool) { registered.set(tool.name, tool); return () => registered.delete(tool.name) } }
         })
         const session = { id: 'background-plugin-tools', events: [], append(type, data) { this.events.push({ type, data }) } }
         return { agent: { session,
@@ -540,7 +541,7 @@ test('插件后台任务：独立的一次性会话，插件工具注册在这�
         created.push(options)
         await options.setup({
           systemPrompt: { section() {}, suppressRuntimeContext() {} }, on() {},
-          tools: { restrict() {}, register(tool) { registered.set(tool.name, tool); return () => registered.delete(tool.name) } }
+          tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register(tool) { registered.set(tool.name, tool); return () => registered.delete(tool.name) } }
         })
         const session = { id: 'plugin-task', events: [], append(type, data) { this.events.push({ type, data }) } }
         return { agent: { session,

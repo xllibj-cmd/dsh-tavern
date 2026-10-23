@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 const require = createRequire(import.meta.url);
 const { createBootTrace } = require('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/host-readiness.cjs');
 
@@ -65,7 +65,7 @@ test('client observer reports only after React mount and actual Connection gener
   unmount();
 });
 
-test('readiness route keeps Connection authentication and rejects stale boot receipts end to end', { timeout: 30000 }, async () => {
+test('readiness route keeps Connection authentication and rejects stale boot receipts end to end', { timeout: 30000, skip: !existsSync('output/harmonyos-toolchain/dsh-runtime-device/runtime-manifest.json') }, async () => {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
   const boot = new URL('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs', import.meta.url);

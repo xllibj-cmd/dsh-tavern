@@ -21,7 +21,7 @@ function harness({ work = async () => {}, flush = async () => {}, dispose = asyn
         calls.push(['create', options.sessionId])
         const activeTools = new Map(); tools.set(options.sessionId, activeTools)
         await options.setup({ systemPrompt: { section() {}, variable() {}, suppressRuntimeContext() {} },
-          tools: { restrict() {}, register(definition) { activeTools.set(definition.name, definition); return () => activeTools.delete(definition.name) } }, on() {} })
+          tools: { view() { return { restrictableNames: new Set(['skill', 'tavern_read_skill_reference', 'web_search']) } }, restrict() {}, register(definition) { activeTools.set(definition.name, definition); return () => activeTools.delete(definition.name) } }, on() {} })
         const session = { id: options.sessionId, header: options.meta, events: [], append(type, data) { this.events.push({ type, data }) } }
         let idle = Promise.resolve(), cancellation
         const child = { session,
