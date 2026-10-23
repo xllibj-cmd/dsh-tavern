@@ -248,3 +248,53 @@ test('real native Agent contracts check pre-step messages and request/continue p
     assert.equal(requests,2);assert.equal(h.requests.length,2,'real restored native continue remains playable');
   } finally {await h.dispose()}
 `))
+
+
+test('phone foreground completion persists prose and explicitly skips dynamic background settlement', () => profile(`
+  host.services.get('llm').listProviders=()=>[];
+  let backgroundStarts=0;
+  host.services.get('agents').create=async()=>{backgroundStarts++;throw Error('phone must not create background Agent or restrict missing skill')};
+  host.services.get('llm').stream=()=>{backgroundStarts++;throw Error('phone must not call a background model')};
+  const card=(await host.rpc('importCard',{payload:payload('static-round',{name:'静态角色',first_mes:'你好'})})).card;
+  const {createStoryTimeline}=await import('./tavern-plugin/lib/domain/story-timeline.js');
+  const {createChatJournalStore}=await import('./tavern-plugin/lib/domain/chat-journal-store.js');
+  const {createChatPersistence}=await import('./tavern-plugin/lib/domain/chat-persistence.js');
+  const writer=createChatPersistence({store:createChatJournalStore({dataRoot:data})});
+  const timeline=createStoryTimeline();
+  const initial={id:'static-round',sessionId:'native-static',cardPath:card.path,cardName:'静态角色',mode:'story',requestMode:'dsh',messages:[],mvu:{enabled:false},backgroundTasks:{variables:true,posture:true,characterDesign:true},backgroundConfigVersion:1,conversationFeaturesVersion:1};
+  const begun=timeline.apply({chat:initial,intent:{kind:'body.begin',turn:2,userText:'继续'}});
+  const completed=timeline.complete({chat:begun.chat,operationId:begun.value.operationId,basedOn:begun.value.basedOn,outcome:{status:'success'},apply(draft){draft.messages.push({role:'user',text:'继续'},{role:'assistant',text:'已提交的前台正文',turn:2});draft.settleStatus='pending'}});
+  await writer.write(completed.chat);
+  await writeFile(join(data,'sessions.json'),JSON.stringify({'native-static':'static-round'}));
+  const end=async()=>{
+    for(const handler of host.eventHandlers.get('session/event')) await handler({id:'native-static'},{type:'turn/end',data:{turn:2,reason:{kind:'completed'}}});
+  };
+  await end();
+  let saved;
+  for(let attempt=0;attempt<100;attempt++){
+    saved=await writer.read('static-round');
+    if(saved.lastSettle?.status==='skipped')break;
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.equal(saved.lastSettle?.status,'skipped');
+  assert.equal(saved.settleStatus,'skipped');
+  assert.match(saved.lastSettle.reason,/harmonyos-basic/);
+  assert.equal(saved.messages.at(-1).text,'已提交的前台正文');
+  assert.equal(saved.timeline.operations[begun.value.operationId].background.phase,'skipped');
+  assert.equal(Object.values(saved.timeline.operations).filter(op=>op.kind==='agent').length,0);
+  assert.equal(backgroundStarts,0);
+  const sync=await host.rpc('syncSession',{sessionId:'native-static',kind:'candidate'});
+  assert.equal(sync.sync.activity.busy,false);
+  assert.equal(sync.sync.task,null);
+  await host.rpc('markConversationOpened',{sessionId:'native-static'});
+  await end();await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(backgroundStarts,0);
+  assert.equal((await writer.read('static-round')).lastSettle.status,'skipped');
+  for(const method of ['castForTurns','pluginMediaTurns','sceneImageStatus','submitTask','retrySettle'])await assert.rejects(host.rpc(method,{sessionId:'native-static'}),/harmonyos-basic/);
+  await host.dispose();
+  const reopened=await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}});
+  try{
+    assert.equal((await reopened.rpc('syncSession',{sessionId:'native-static'})).sync.activity.busy,false);
+    assert.equal((await writer.read('static-round')).messages.at(-1).text,'已提交的前台正文');
+  }finally{await reopened.dispose()}
+`))

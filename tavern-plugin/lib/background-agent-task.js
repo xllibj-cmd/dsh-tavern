@@ -189,7 +189,11 @@ export function createBackgroundAgentTask(options) {
           }
         })
       }
-      childCtx.tools.restrict({ allow: state.input.task === 'phone' ? [] : state.input.task === 'image' ? ['skill', 'tavern_read_skill_reference'] : ['skill', 'tavern_read_skill_reference', 'web_search'] })
+      const requestedGlobalTools = state.input.task === 'phone' ? [] : state.input.task === 'image' ? ['skill', 'tavern_read_skill_reference'] : ['skill', 'tavern_read_skill_reference', 'web_search']
+      // A deployment may disable an optional global tool (the phone profile disables
+      // tool-skill). Restrict only names the live service actually registered.
+      const knownGlobalTools = childCtx.tools.view(childCtx).restrictableNames
+      childCtx.tools.restrict({ allow: requestedGlobalTools.filter(name => knownGlobalTools.has(name)) })
       childCtx.on('system-prompt/assemble', async function (_assembly, _context, next) {
         const assembly = await next()
         prependSystemInstruction(assembly, options.systemAppend?.())

@@ -2217,7 +2217,8 @@ export async function apply(ctx, config = {}) {
       foregroundError: chat.foregroundError || null,
       lastWorldBookRecall: chat.lastWorldBookRecall || null,
       activity,
-      settleStatus: activity.busy ? 'running' : (activity.phase === 'failed' && activity.role === 'settlement' ? 'error' : 'done'),
+      ...(mobileBasic ? { settlement: chat.lastSettle || null } : {}),
+      settleStatus: mobileBasic && chat.settleStatus === 'skipped' ? 'skipped' : activity.busy ? 'running' : (activity.phase === 'failed' && activity.role === 'settlement' ? 'error' : 'done'),
       settleError: activity.reason === 'interrupted' ? '后台结算已中断，请重试结算。' : (chat.settleError || null),
       settlementTurn: settlementTurn(chat),
       scriptProgress: scriptProgress,
@@ -3827,7 +3828,39 @@ export async function apply(ctx, config = {}) {
     }
     return { text, result, mvuResult, mvuTarget, backgroundTasksSettings }
   }
+  async function skipMobileSettlement(chatId, signal) {
+    signal?.throwIfAborted()
+    const snapshot = await readChat(chatId)
+    if (!snapshot) return
+    await assertMobileChat(snapshot)
+    // Prose was committed by foreground.finalize. No Agent, script event,
+    // plugin task, MVU delivery, posture or optional model work is needed.
+    await updateChat(chatId, current => {
+      signal?.throwIfAborted()
+      const operations = Object.values(current.timeline?.operations || {})
+      const pending = operations.filter(operation =>
+        operation.kind === 'body' && operation.status === 'completed'
+          && operation.committedBranchId === current.timeline.branchId
+          && operation.background?.role === 'settlement'
+          && ['pending', 'running', 'failed'].includes(operation.background.phase)
+        || operation.kind === 'agent' && operation.role === 'settlement'
+          && ['running', 'deferred', 'failed'].includes(operation.status))
+      if (!pending.length && current.settleStatus === 'skipped') return undefined
+      const ts = Date.now(), reason = 'harmonyos-basic-static-only'
+      for (const operation of pending) {
+        if (operation.kind === 'body') operation.background = { phase: 'skipped', role: 'settlement', reason, updatedAt: ts }
+        else Object.assign(operation, { previousStatus: operation.status, status: 'skipped', reason, completedAt: ts })
+      }
+      current.settleStatus = 'skipped'
+      current.settleError = null
+      current.lastSettle = { status: 'skipped', reason, ts,
+        summary: '手机基础模式不运行 MVU、姿态、角色设计或插件结算；前台正文已独立保存。' }
+      if (current.timeline) current.timeline.updatedAt = ts
+      return current
+    }, { source: 'settlement.mobile-skipped' })
+  }
   async function runSettlementCycle(chatId, signal) {
+    if (mobileBasic) return skipMobileSettlement(chatId, signal)
     const state = await taskStateReader.read(chatId).catch(() => null)
     const gameId = str(state?.sessionId)
     const onStart = label => pluginSettlementProgress.begin(gameId, label)
@@ -3872,6 +3905,7 @@ export async function apply(ctx, config = {}) {
       const latest = await chatPersistence.readSessionState(chatId)
       if (!signal.aborted && latest) {
         saveMaintenance.noteWrite(chatId, Number(latest._storageRevision))
+        if (mobileBasic) return
         void mvuSettlementReconciler.wake(latest.sessionId)
         void candidateWorldbookPreparation.warm(latest.sessionId)
         void worldbookPrefilter.start(chatId)
@@ -3879,7 +3913,7 @@ export async function apply(ctx, config = {}) {
         void sceneIllustrations?.autoGenerate(latest.sessionId).catch(error => console.warn('dsh-tavern: 自动生图未执行:', str(error?.message || error)))
       }
     } catch {
-      if (!signal.aborted) void mvuSettlementReconciler.scan()
+      if (!mobileBasic && !signal.aborted) void mvuSettlementReconciler.scan()
     }
   }
   function queueSettlement(chatId) { return settlementJobs.start(chatId) }
@@ -4131,7 +4165,7 @@ export async function apply(ctx, config = {}) {
     tasks: backgroundTasks,
     queueBackground: queueSettlement,
     waitBackground: chatId => Promise.all([settlementJobs.pending(chatId), pluginTaskJobs.get(chatId)]),
-    prefilterWorldbook: chatId => worldbookPrefilter.start(chatId),
+    prefilterWorldbook: mobileBasic ? undefined : chatId => worldbookPrefilter.start(chatId),
     cancelPrefilter: chatId => worldbookPrefilter.cancel(chatId),
     waitReconcile: async sessionId => { await reconciling.get(str(sessionId))?.catch(() => {}) },
     clearFailedTurns: async function (sessionId) {
@@ -4186,6 +4220,10 @@ export async function apply(ctx, config = {}) {
         }
       } catch (error) { console.warn('dsh-tavern: 对话预设恢复失败', chat.id, error) }
       await syncChatSummary(chat)
+    }
+    if (mobileBasic) {
+      for (const chatId of activeChatIds) await queueSettlement(chatId)
+      return
     }
     await foregroundHandoff.recover(activeChatIds)
     await candidateTasks.recover(activeChatIds)
@@ -4291,7 +4329,7 @@ export async function apply(ctx, config = {}) {
         'getSettings', 'getModels', 'getDisplayPreferences', 'getTavernSettings', 'getCardOrganization',
         'getResourceWorkspace', 'getUserPreferenceProfile', 'getConversationBackgroundConfig',
         'getConversationBackgroundModel', 'getBackgroundModelReasoning', 'getCandidatePreferences',
-        'listSessions', 'getSession', 'getSessionActivity',
+        'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
         'startChat', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
         'createOpeningPreparation', 'retainOpeningPreparation', 'releaseOpeningPreparation', 'saveOpeningSelection'])
       if (!allowed.has(method)) mobileCapabilities.deny('RPC ' + method + ' 未获静态能力许可')
