@@ -1,0 +1,180 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { sessionEvents } from './session-events.js'
+
+const KINDS = new Set(['saveBodyEdit','regenBody','rollbackTurn','undoRollbackTurn','replayTurn'])
+const TERMINAL = new Set(['completed','failed','interrupted'])
+const COMMITS = {
+  saveBodyEdit: ['foreground.body-edit'], regenBody: ['foreground.regen-commit'],
+  rollbackTurn: ['rollback','rollback.interrupted'], undoRollbackTurn: ['rollback.undo']
+}
+function canonical(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
+  if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',') + '}'
+  return JSON.stringify(value)
+}
+const digest = value => createHash('sha256').update(canonical(value)).digest('hex')
+const entries = chat => chat?.dialogueCommands?.entries || {}
+const publicRecord = record => record && { requestId:record.requestId,kind:record.kind,status:record.status,resultId:record.resultId,error:record.error || '' }
+
+export function dialogueTarget(chat, session) {
+  const last = chat.messages?.at(-1)
+  return { chatId:chat.id,sessionId:chat.sessionId,branchId:chat.timeline?.branchId || '',revision:Number(chat.timeline?.revision)||0,
+    commandRevision:Number(chat.dialogueRevision)||0,turn:Number(last?.turn)||0,messageCount:chat.messages?.length || 0,
+    body:digest(last ? [last.id||'',last.role,last.sourceText??last.text??'',last.swipeId||0] : []),
+    nativeSeq:session ? sessionEvents(session).length : 0 }
+}
+
+/** Domain journal: the persistence header decorator is part of the actual story
+ * transaction, including bounded journal patches. It never reports RPC success. */
+export function createDialogueCommands({read,forSession,update,session,project,recover,present,isRunning=()=>false,now=Date.now}) {
+  const scope = new AsyncLocalStorage(), active = new Map(), recovering = new Map()
+  function decorateHeader(previous, next, metadata={}) {
+    if (!previous) return next
+    const old = entries(previous)
+    const ownWrite = metadata.source === 'dialogue.command.state'
+    const table = ownWrite ? structuredClone(entries(next)) : structuredClone(old)
+    next.dialogueRevision = Math.max(Number(previous.dialogueRevision)||0,Number(next.dialogueRevision)||0)
+    if (!Object.keys(table).length && !previous.dialogueCommands && !next.dialogueCommands) return next
+    next.dialogueCommands = {schema:1,entries:table}
+    const owner = scope.getStore()
+    for (const record of Object.values(table)) {
+      const local = owner?.chatId === previous.id && owner.requestId === record.requestId
+      const direct = local && COMMITS[record.kind]?.includes(metadata.source)
+      const replayCommit = record.kind === 'replayTurn' && metadata.source === 'foreground.commit' &&
+        Object.values(next.nativeCommits || {}).some(commit=>commit?.requestId === record.requestId)
+      if (direct || replayCommit) {
+        if (record.status !== 'running') throw new Error('对话操作已失效，拒绝迟到写入')
+        record.status='committed';record.committedAt=now();record.resultId='dialogue:'+record.requestId
+        if (metadata.dialogueResult) record.result=structuredClone(metadata.dialogueResult)
+        next.dialogueRevision++
+      }
+    }
+    // Receipt writes are metadata, not a new story action that invalidates undo.
+    if (ownWrite && next.rollbackUndo?.ready && previous.rollbackUndo?.storageRevision === previous._storageRevision) {
+      next.rollbackUndo={...next.rollbackUndo,storageRevision:previous._storageRevision+1}
+    }
+    return next
+  }
+  async function state(chatId, requestId, mutate) {
+    return update(chatId,current=>{
+      const record=entries(current)[requestId]
+      if (!record) throw new Error('找不到持久对话操作')
+      mutate(record,current);record.updatedAt=now()
+      return current
+    },{source:'dialogue.command.state',touchUpdatedAt:false})
+  }
+  async function response(chatId, requestId) {
+    const chat=await read(chatId),record=entries(chat)[requestId]
+    return record ? {command:publicRecord(record),view:await present(chat),...(record.result?{operationResult:structuredClone(record.result)}:{})} : null
+  }
+  async function rejectBeforeAcceptance(chat,envelope,hash,error) {
+    await update(chat.id,current=>{
+      if(!entries(current)[envelope.requestId]) current.dialogueCommands={schema:1,entries:{...entries(current),[envelope.requestId]:{
+        requestId:envelope.requestId,sessionId:chat.sessionId,kind:envelope.kind,target:envelope.target,hash,
+        status:'failed',error:String(error.message || '操作未接受'),createdAt:now(),updatedAt:now()
+      }}}
+      return current
+    },{source:'dialogue.command.state',touchUpdatedAt:false})
+    return response(chat.id,envelope.requestId)
+  }
+  async function finish(chatId,requestId) {
+    const chat=await read(chatId),record=entries(chat)[requestId]
+    if (!record || TERMINAL.has(record.status)) return response(chatId,requestId)
+    if (['committed','projecting'].includes(record.status)) {
+      try {
+        if(recover) await recover(chatId)
+        await project(chat.sessionId,chatId,record)
+        await state(chatId,requestId,r=>{if(['committed','projecting'].includes(r.status)){r.status='completed';r.error='';r.completedAt=now()}})
+      } catch {
+        await state(chatId,requestId,r=>{if(!TERMINAL.has(r.status)){r.status='projecting';r.error='剧情已保存，原生上下文同步待恢复'}})
+      }
+    } else {
+      if(recover) await recover(chatId)
+      await state(chatId,requestId,r=>{if(!TERMINAL.has(r.status)){r.status='interrupted';r.error='上次操作中断，未自动重发模型请求；请核对后手动重试'}})
+    }
+    return response(chatId,requestId)
+  }
+  async function query(sessionId,requestId) {
+    const chat=await forSession(sessionId)
+    if(!chat) throw new Error('会话不存在')
+    const record=entries(chat)[requestId]
+    if(!record) return null
+    if(record.sessionId!==sessionId) throw new Error('对话操作会话不匹配')
+    const live=active.get(chat.id)
+    if(live?.requestId===requestId) return response(chat.id,requestId)
+    if(recovering.has(chat.id)) { await recovering.get(chat.id); return response(chat.id,requestId) }
+    const job=finish(chat.id,requestId)
+    recovering.set(chat.id,job)
+    try { return await job } finally { if(recovering.get(chat.id)===job)recovering.delete(chat.id) }
+  }
+  async function run(sessionId,envelope,execute) {
+    if(!envelope || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(envelope.requestId||'')) throw new Error('手机对话写操作缺少有效requestId')
+    if(!KINDS.has(envelope.kind)) throw new Error('不支持的对话操作')
+    const chat=await forSession(sessionId)
+    if(!chat) throw new Error('会话不存在')
+    if(envelope.target?.chatId!==chat.id || envelope.target?.sessionId!==sessionId) throw new Error('对话操作目标会话不匹配')
+    const hash=digest([envelope.kind,envelope.target,envelope.payload??{}]),requestId=envelope.requestId
+    const inflight=active.get(chat.id)
+    if(inflight) {
+      if(inflight.requestId!==requestId) return rejectBeforeAcceptance(chat,envelope,hash,new Error('当前对话有未完成操作，请等待或查询结果'))
+      if(inflight.hash!==hash) throw new Error('同一请求身份对应了不同参数')
+      return inflight.promise
+    }
+    const old=entries(chat)[requestId]
+    if(old) {
+      if(old.hash!==hash) throw new Error('同一请求身份对应了不同参数')
+      const live=active.get(chat.id)
+      return live?.requestId===requestId ? live.promise : query(sessionId,requestId)
+    }
+    let resolve,reject
+    const promise=new Promise((done,fail)=>{resolve=done;reject=fail})
+    // Attach a rejection observer immediately; the creator awaits this same promise.
+    promise.catch(()=>{})
+    active.set(chat.id,{requestId,hash,promise})
+    void scope.run({chatId:chat.id,requestId},async()=>{
+      try {
+        await update(chat.id,current=>{
+          if(Object.values(entries(current)).some(r=>!TERMINAL.has(r.status))) throw new Error('当前对话有待恢复操作，请先查询结果')
+          if(isRunning(sessionId)) throw new Error('前台正在生成，请先停止')
+          if(!isDeepStrictEqual(envelope.target,dialogueTarget(current,session(sessionId)))) throw new Error('操作目标已变化，请刷新核对后重试')
+          current.dialogueCommands={schema:1,entries:{...entries(current),[requestId]:{requestId,sessionId,kind:envelope.kind,target:structuredClone(envelope.target),hash,status:'running',createdAt:now(),updatedAt:now()}}}
+          return current
+        },{source:'dialogue.command.state',touchUpdatedAt:false})
+        const result=await execute()
+        let after=await read(chat.id),record=entries(after)[requestId]
+        if(record?.status==='running') {
+          // A body save can legitimately be a no-op. A failed/aborted model
+          // replay without a foreground commit is not a successful new round.
+          await state(chat.id,requestId,r=>{r.status=envelope.kind==='saveBodyEdit'?'completed':'interrupted';r.resultId='dialogue:'+requestId;r.error=r.status==='completed'?'':'操作未提交新剧情，请核对后手动重试'})
+        }
+        record=entries(await read(chat.id))[requestId]
+        if(result?.view) await state(chat.id,requestId,r=>{
+          r.result={...(r.result||{}),...Object.fromEntries(['clearedInput','replayed','undoneRollback'].filter(k=>result.view[k]!==undefined).map(k=>[k,result.view[k]]))}
+        })
+        resolve(await finish(chat.id,requestId))
+      } catch(error) {
+        const record=entries(await read(chat.id))[requestId]
+        if(record && ['committed','projecting'].includes(record.status)) resolve(await finish(chat.id,requestId))
+        else {
+          if(record && !TERMINAL.has(record.status)) {
+            try { if(recover)await recover(chat.id) } catch { /* Keep recovery markers. */ }
+            await state(chat.id,requestId,r=>{if(!TERMINAL.has(r.status)){r.status='failed';r.error='操作失败，未自动重发；请核对后手动重试'}})
+          }
+          if(record) resolve(await response(chat.id,requestId)); else resolve(await rejectBeforeAcceptance(chat,envelope,hash,error))
+        }
+      } finally { if(active.get(chat.id)?.requestId===requestId)active.delete(chat.id) }
+    }).catch(reject)
+    return promise
+  }
+  function assertInput(chat,message) {
+    const pending=Object.values(entries(chat)).find(r=>!TERMINAL.has(r.status))
+    if(!pending) return
+    if(pending.kind==='replayTurn' && message?.source?.kind==='user' && message.source.rpcId===pending.requestId) return
+    if(pending.kind==='regenBody' && message?.source?.plugin==='dsh-tavern-regen' &&
+      message.source.regenerationId===chat.regenRecovery?.id) return
+    throw new Error('对话操作尚未确认，请先恢复或查询结果，再发送新消息')
+  }
+  return Object.freeze({run,query,decorateHeader,assertInput,target:dialogueTarget,context:()=>scope.getStore()})
+}

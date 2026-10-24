@@ -19,7 +19,7 @@ import { createProfileDataStore } from '../../tavern-plugin/lib/profile-data-sto
 import { createSessionStablePrefixStorage, ensureSessionStablePrefix, sessionStablePrefixSections } from '../../tavern-plugin/lib/domain/session-stable-prefix.js'
 import { createStoryTimeline } from '../../tavern-plugin/lib/domain/story-timeline.js'
 
-export async function createInitializationNative(bootPath, { preset, contextWindow = 2000, modelStream, cardOverrides, userPreferenceProfile, assembleStablePrefix = true } = {}) {
+export async function createInitializationNative(bootPath, { preset, contextWindow = 2000, modelStream, cardOverrides, userPreferenceProfile, assembleStablePrefix = true, decorateHeader } = {}) {
   const bootUrl = pathToFileURL(bootPath)
   const { boot } = await import(bootUrl.href)
   const { LlmAdapter } = await import(new URL('../../dsh-llm/lib/index.js', bootUrl))
@@ -80,7 +80,7 @@ export async function createInitializationNative(bootPath, { preset, contextWind
   }
   await createAgent()
   function open() {
-    persistence = createChatPersistence({ store: createChatJournalStore({ dataRoot: root, legacyData: data }) })
+    persistence = createChatPersistence({ store: createChatJournalStore({ dataRoot: root, legacyData: data }), decorateHeader })
     const registry = createTavernConversationRegistry({ store: {
       readLinks: () => data.readJson('sessions.json'), updateLinks: fn => data.updateJson('sessions.json', fn),
       readIndex: async () => await data.readJson('index.json') || { chats: [] }, updateIndex: updater => data.updateJson('index.json', updater),

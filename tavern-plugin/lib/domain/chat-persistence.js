@@ -1,4 +1,4 @@
-import { diffJson } from './json-mutation.js'
+import { diffJson, applyJsonChanges } from './json-mutation.js'
 import { projectSceneImageState, projectDisplayRuntimeState, projectChatBackgroundConfig } from './chat-session-state.js'
 import { isDeepStrictEqual } from 'node:util'
 import { isScopedMessages } from './scoped-messages.js'
@@ -139,6 +139,10 @@ export function createChatPersistence(options = {}) {
   const store = options.store
   const normalize = typeof options.normalize === 'function' ? options.normalize : function (value) { return value }
   const now = typeof options.now === 'function' ? options.now : Date.now
+  const decorateHeader = options.decorateHeader
+  function decorate(previous, next, metadata) {
+    return typeof decorateHeader === 'function' ? decorateHeader(previous, next, metadata) : next
+  }
   const baselines = new Map()
   let baselineBytes = 0
 
@@ -209,7 +213,7 @@ export function createChatPersistence(options = {}) {
         if (basedOn !== 0) throw conflict(chatId, '<deleted>')
         desired[STORAGE_REVISION] = 1
         desired.updatedAt = touchUpdatedAt ? Math.max(Number(desired.updatedAt) || 0, now()) : Math.max(0, Number(desired.updatedAt) || 0)
-        return desired
+        return decorate(undefined, desired, metadata)
       }
       const latest = normalize(updateValue(stored))
       const latestRevision = Math.max(0, Number(latest[STORAGE_REVISION]) || 0)
@@ -229,7 +233,7 @@ export function createChatPersistence(options = {}) {
       next.updatedAt = touchUpdatedAt
         ? Math.max(Number(latest.updatedAt) || 0, Number(desired.updatedAt) || 0, now())
         : Math.max(Number(latest.updatedAt) || 0, Number(desired.updatedAt) || 0)
-      return next
+      return decorate(captureChatHeader(latest), next, metadata)
     }, metadata)
     const normalized = remember(normalize(updateValue(saved)))
     refreshDraft(input, desired, normalized)
@@ -298,12 +302,13 @@ export function createChatPersistence(options = {}) {
       if (stored === undefined) return undefined
       const latest = normalize(updateValue(stored))
       const currentRevision = Math.max(0, Number(latest[STORAGE_REVISION]) || 0)
+      const previous = decorateHeader ? captureChatHeader(latest) : undefined
       const result = await mutation(latest)
       if (result === undefined) return undefined
       const next = result === latest ? latest : normalize(result)
       next[STORAGE_REVISION] = currentRevision + 1
       next.updatedAt = touchUpdatedAt ? Math.max(Number(next.updatedAt) || 0, now()) : Math.max(0, Number(next.updatedAt) || 0)
-      return next
+      return decorate(previous, next, metadata)
     }, metadata)
     return saved === undefined ? undefined : remember(normalize(updateValue(saved)))
   }
@@ -366,6 +371,16 @@ export function createChatPersistence(options = {}) {
     if(!records.patch)return undefined
     if(changes.length===0)return records.patch(chatId,revision,[],metadata)
     if(changes.some(c=>['_storageRevision','updatedAt','id'].includes(c.path?.[0])))throw new Error('Reserved journal patch field')
+    if (decorateHeader) {
+      const selected = await records.readSlice(chatId, [])
+      if (!selected || selected.chat._storageRevision !== revision) return undefined
+      const previous = captureChatHeader(selected.chat)
+      const headerChanges = changes.filter(change => change.path?.[0] !== 'messages')
+      const proposed = applyJsonChanges(previous, headerChanges)
+      const decorated = decorate(previous, structuredClone(proposed), metadata)
+      // Append only decorator-owned header differences, retaining bounded floors.
+      changes = [...changes, ...diffJson(proposed, decorated)]
+    }
     return await records.patch(chatId,revision,[...changes,{op:'set',path:['_storageRevision'],value:revision+1},
       ...(metadata.touchUpdatedAt===false?[]:[{op:'set',path:['updatedAt'],value:now()}])],metadata)
   }
