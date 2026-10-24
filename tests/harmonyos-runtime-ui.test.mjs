@@ -173,6 +173,26 @@ test('native status and clipboard expose only safe install metrics and native ve
   } finally { f.cleanup(); }
 });
 
+test('authenticated web readiness auto-collapses installation diagnostics once and preserves manual reopening', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} });
+    await f.appear();
+    f.bridge.getStatus = () => JSON.stringify({ state: 'running',
+      nodeStatus: JSON.stringify({ status: 'passed', entryUrl: 'http://127.0.0.1:1234/', entryOrigin: 'http://127.0.0.1:1234' }),
+      versions: { node: '24.0', v8: '13.0', uv: '1.0' } });
+    f.page.refreshNodeStatus();
+    assert.equal(f.page.entryUrl !== '', true);
+    assert.equal(f.page.showNativeStatus, false);
+    f.page.showNativeStatus = true;
+    f.page.refreshNodeStatus();
+    assert.equal(f.page.showNativeStatus, true, 'a later status poll must not close a manually opened panel');
+    f.page.showNativeStatus = false;
+    f.page.refreshNodeStatus();
+    assert.equal(f.page.showNativeStatus, false);
+  } finally { f.cleanup(); }
+});
+
 test('retry and rollback atomically queue distinct parent operations without restarting Node', async () => {
   const f = fixture();
   try {

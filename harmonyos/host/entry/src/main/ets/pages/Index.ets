@@ -75,6 +75,7 @@ struct Index {
   @State running: boolean = false;
   @State copyStatus: string = '';
   @State showNativeStatus: boolean = true;
+  private nativeStatusAutoCollapsed: boolean = false;
   @State nativeVersions: NativeVersions = {};
   @State runtimeInstall: RuntimeInstallSummary = {};
   private pollTimer: number = -1;
@@ -260,6 +261,8 @@ struct Index {
           this.clearPolling();
           this.entryUrl = '';
           this.entryOrigin = '';
+          this.showNativeStatus = true;
+          this.nativeStatusAutoCollapsed = false;
           this.append('Node 宿主已停止；请重新打开应用');
         }
         else if (status.state === 'running' && !AppStorage.get<boolean>('harmonyStartupTimedOut') &&
@@ -267,6 +270,12 @@ struct Index {
             report.entryOrigin !== undefined && report.entryOrigin !== '' && this.entryUrl === '') {
           this.entryUrl = report.entryUrl;
           this.entryOrigin = report.entryOrigin;
+          if (!this.nativeStatusAutoCollapsed) {
+            // Preparation diagnostics must not permanently consume the upper half
+            // of the phone screen after the authenticated Web UI is ready.
+            this.nativeStatusAutoCollapsed = true;
+            this.showNativeStatus = false;
+          }
           this.append('authenticated DSH entry is ready');
         }
         // Continue safe metrics polling after readiness/failure for native UI.
