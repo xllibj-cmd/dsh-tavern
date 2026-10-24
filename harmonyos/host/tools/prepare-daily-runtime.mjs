@@ -145,7 +145,9 @@ export async function prepareDailyRuntime(options = {}) {
       throw new Error('Existing daily runtime inventory differs from its manifest');
     }
     assertPinnedRepositoryInputs(manifest);
-    return manifest;
+    // An existing staging tree is a cache, not the source of truth. Every build
+    // refreshes repository-owned code so a stale /tmp tree can never ship.
+    return refreshRuntimeTree({ root: destination });
   }
   const archive = path.resolve(options.archive || baselineArchive);
   if (await sha256File(archive) !== BASELINE_ARCHIVE_SHA256) throw new Error('BASELINE_PAYLOAD_HASH_MISMATCH');
