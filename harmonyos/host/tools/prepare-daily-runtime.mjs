@@ -14,7 +14,7 @@ export const DAILY_RUNTIME_SOURCE = '/private/tmp/dsh-harmony-runtime-v15';
 export const BASELINE_ARCHIVE_SHA256 = 'e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff';
 export const BASELINE_TREE_SHA256 = 'f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9';
 const baselineArchive = path.join(repository,
-  'harmonyos/host/entry/src/main/resources/rawfile/runtime-payload/runtime-payload.tar.gz');
+  'output/harmonyos-toolchain/daily-v15/baseline-v14-runtime-payload.tar.gz');
 const digestBytes = value => createHash('sha256').update(value).digest('hex');
 
 function json(filename) {

@@ -32,6 +32,8 @@
 
 运行 `node harmonyos/host/tools/build.mjs`。当前准备工具依赖本机已验证归档 `output/harmonyos-toolchain/dsh-tavern-runtime-v12.tar.gz`，必须匹配工具内固定SHA-256；源物化到新的临时v14目录，打包器再次核对全树。保留原归档；缺失时不要用未知来源文件替换。构建使用现有本地签名配置，不输出其内容。
 
+日常v15构建还会从 `output/harmonyos-toolchain/daily-v15/baseline-v14-runtime-payload.tar.gz` 重建固定基线（SHA-256 `e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff`），再刷新仓库插件/移动端代码并执行逐文件镜像门禁；不要用当前rawfile里已变化的v15归档冒充v14基线。
+
 固定隔离入口**仅debug构建**：
 
 ```sh
@@ -53,6 +55,10 @@ node harmonyos/host/tools/verify-cold-starts.mjs --hdc "$HDC" --runs 5 --budget-
 
 第一条单次首启采集不会输出“五次验收PASS”，退出状态非零应按单次sample解释；五次验收只接受第二条的五个唯一启动标识和完整业务回执。断网由用户切换；不能仅凭USB或本机HTTP成功宣称断网。
 
+
+## 手机日常导入与横竖屏
+
+人物卡入口的系统选择器由网页accept自动限定为 `.json,.png`；世界书入口只显示 `.json`，仍为单文件显式选择。未知类型直接向网页返回空列表，不打开系统选择器。应用跟随手机旋转开关（`AUTO_ROTATION_RESTRICTED`）；关闭系统自动旋转时保持用户当前方向。日常验收步骤、证据和当前签名产物见 `VERIFICATION-DAILY.md`。
 
 ## 构建产物门禁与固定阻塞监督验收
 
