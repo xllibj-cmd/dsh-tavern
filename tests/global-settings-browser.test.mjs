@@ -72,3 +72,15 @@ test('卡片工作台默认模型可单独保存，留空表示跟随前台', as
   await page.getByText('已保存，下次新建工作台对话生效', { exact: true }).waitFor()
   assert.deepEqual(calls.filter(c => c.method === 'updateTavernSettings').at(-1).args.patch, { defaultWorkbenchModel: { provider: 'p', model: 'm' } })
 })
+
+test('HarmonyOS settings expose only the fixed native diagnostics link', async t => {
+  const backend = fixture()
+  const { page } = await openTavernSettings(t, { sceneImages: false, respond(method, args) {
+    const result = backend.respond(method, args)
+    return method === 'getTavernSettings' ? { ...result, mobileCapabilities: { mode: 'harmonyos-basic' } } : result
+  } })
+  const link = page.getByRole('link', { name: '打开原生诊断', exact: true })
+  await link.waitFor()
+  assert.equal(await link.getAttribute('href'), '/__harmony_host__/diagnostics')
+  assert.equal(await page.getByRole('heading', { name: '关于与诊断', exact: true }).count(), 1)
+})

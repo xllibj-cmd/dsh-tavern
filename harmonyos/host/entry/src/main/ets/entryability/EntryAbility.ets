@@ -17,6 +17,20 @@ interface StartupTiming {
 export default class EntryAbility extends UIAbility {
   private watchdog: number = -1;
   private watchdogFinished: boolean = false;
+  private mainWindow: window.Window | undefined;
+
+  private updateSafeAreas(): void {
+    if (!this.mainWindow) { return; }
+    try {
+      const system = this.mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const cutout = this.mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      const navigation = this.mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      AppStorage.setOrCreate<number>('harmonySafeTopPx', Math.max(system.topRect.height, cutout.topRect.height, navigation.topRect.height));
+      AppStorage.setOrCreate<number>('harmonySafeBottomPx', Math.max(system.bottomRect.height, cutout.bottomRect.height, navigation.bottomRect.height));
+      AppStorage.setOrCreate<number>('harmonySafeLeftPx', Math.max(system.leftRect.width, cutout.leftRect.width, navigation.leftRect.width));
+      AppStorage.setOrCreate<number>('harmonySafeRightPx', Math.max(system.rightRect.width, cutout.rightRect.width, navigation.rightRect.width));
+    } catch (error) { /* Keep the previous safe areas rather than inventing bar sizes. */ }
+  }
 
   onCreate(want: Want): void {
     const startedAt = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
@@ -80,6 +94,13 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     try {
+      this.mainWindow = windowStage.getMainWindowSync();
+      this.mainWindow.setWindowBackgroundColor('#17191f');
+      this.mainWindow.setWindowSystemBarProperties({ statusBarColor: '#17191f',
+        navigationBarColor: '#17191f', statusBarContentColor: '#ffffff', navigationBarContentColor: '#ffffff' }).catch(() => {});
+      this.mainWindow.on('avoidAreaChange', () => this.updateSafeAreas());
+      this.mainWindow.setWindowLayoutFullScreen(true).then(() => this.updateSafeAreas()).catch(() => this.updateSafeAreas());
+      this.updateSafeAreas();
       // Honor the phone rotation switch instead of forcing four-way sensor rotation.
       windowStage.getMainWindowSync().setPreferredOrientation(window.Orientation.AUTO_ROTATION_RESTRICTED);
     } catch (error) {
@@ -102,6 +123,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    try { this.mainWindow?.off('avoidAreaChange'); } catch (error) { /* Window may already be destroyed. */ }
     if (this.watchdog !== -1) { clearTimeout(this.watchdog); }
     // Runtime operations are consumed on a later cold start, never a hot restart.
     AppStorage.setOrCreate<boolean>('probeForeground', false);

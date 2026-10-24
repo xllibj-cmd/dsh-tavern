@@ -15973,7 +15973,7 @@ function bindTavernFontZoom(node, win) {
                 React.useEffect(function () {
                     let active = true;
                     rpc("getTavernSettings").then(function (result) {
-                        if (active) setState({ loading: false, busy: false, defaultForegroundModel: result.settings?.defaultForegroundModel || null, defaultBackgroundModel: result.settings?.defaultBackgroundModel || null, defaultWorkbenchModel: result.settings?.defaultWorkbenchModel || null, defaultImageModel: result.settings?.defaultImageModel || null, sceneImages: Boolean(result.releaseCapabilities && result.releaseCapabilities.sceneImages), notice: "", settings: result.settings, modelCatalog: Array.isArray(result.modelCatalog) ? result.modelCatalog : [], error: "" });
+                        if (active) setState({ loading: false, busy: false, defaultForegroundModel: result.settings?.defaultForegroundModel || null, defaultBackgroundModel: result.settings?.defaultBackgroundModel || null, defaultWorkbenchModel: result.settings?.defaultWorkbenchModel || null, defaultImageModel: result.settings?.defaultImageModel || null, sceneImages: Boolean(result.releaseCapabilities && result.releaseCapabilities.sceneImages), mobileHost: result.mobileCapabilities?.mode === "harmonyos-basic", notice: "", settings: result.settings, modelCatalog: Array.isArray(result.modelCatalog) ? result.modelCatalog : [], error: "" });
                     }, function (error) {
                         if (active) setState(function (current) { return Object.assign({}, current, { loading: false, busy: false, error: String(error && error.message || error) }); });
                     });
@@ -16016,6 +16016,8 @@ function bindTavernFontZoom(node, win) {
                             description: "让模型通过工具调用提交正文，可缓解 Gemini 等模型在正文中途截断或拒答。需要模型支持工具调用；正文生成完成后一次性显示。" }) : null,
                         h(PromptTemplateSettingsEntry),
                         h(ContextCompactionSettings)),
+                    state.mobileHost ? group("关于与诊断", "查看原生版本、安装状态与脱敏诊断；修复操作只在下次冷启动执行。",
+                        h("a", { href: "/__harmony_host__/diagnostics", className: "dsh-tavern-choice-trigger" }, "打开原生诊断")) : null,
                     state.error ? React.createElement("div", { className: "dsh-tavern-settings-error", role: "alert" }, "保存失败：" + state.error) : null
                 );
             }

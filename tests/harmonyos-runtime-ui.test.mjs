@@ -168,7 +168,7 @@ test('native status and clipboard expose only safe install metrics and native ve
     assert.equal(Object.keys(report.runtimeInstall).length, 10);
     assert.doesNotMatch(f.clipboard(), /SECRET|authentication|nodeStatus|uiLog|entryUrl|nativeReport/);
     assert.doesNotMatch(f.page.hostReport, /SECRET/);
-    assert.match(pageSource, /Button\('原生版本与安装状态'\)/);
+    assert.match(pageSource, /Text\('原生版本与安装状态'\)/);
     assert.doesNotMatch(pageSource.slice(pageSource.indexOf('private async copyReport'), pageSource.indexOf('private chooseImport')), /this\.(uiLog|entryUrl|nodeState)/);
   } finally { f.cleanup(); }
 });
@@ -528,3 +528,37 @@ for (const [phase, frontendReady] of [['booting', false], ['confirmed', true]]) 
     } finally { f.cleanup(); }
   });
 }
+
+test('normal host has no persistent toolbar; diagnostics is an exact same-origin native overlay', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} }); await f.appear();
+    f.page.entryUrl = 'http://127.0.0.1:1234/'; f.page.entryOrigin = 'http://127.0.0.1:1234';
+    f.page.showNativeStatus = false;
+    assert.equal(f.page.interceptHostNavigation('https://example.invalid/__harmony_host__/diagnostics'), true);
+    assert.equal(f.page.showNativeStatus, false);
+    assert.equal(f.page.interceptHostNavigation('http://127.0.0.1:1234/__harmony_host__/diagnostics?command=retry'), false);
+    assert.equal(f.page.showNativeStatus, false);
+    assert.equal(f.page.interceptHostNavigation('http://127.0.0.1:1234/__harmony_host__/diagnostics'), true);
+    assert.equal(f.page.showNativeStatus, true);
+    assert.equal(f.calls.some(([op]) => op === 'stop'), false);
+    assert.match(pageSource, /if \(this\.showNativeStatus\)[\s\S]*Button\('返回酒馆'\)/);
+    assert.doesNotMatch(pageSource, /Button\('原生版本与安装状态'\)/);
+    assert.match(pageSource, /\.expandSafeArea\(/);
+  } finally { f.cleanup(); }
+});
+
+test('safe insets are converted once from physical pixels and refreshed without subtracting keyboard', () => {
+  const f = fixture();
+  try {
+    f.page.getUIContext = () => ({ px2vp: value => value / 3 });
+    f.storage.set('harmonySafeTopPx', 120); f.storage.set('harmonySafeBottomPx', 60);
+    f.storage.set('harmonySafeLeftPx', 0); f.storage.set('harmonySafeRightPx', 0);
+    f.page.refreshSafeInsets();
+    assert.equal(f.page.safeTop, 40); assert.equal(f.page.safeBottom, 20);
+    f.storage.set('harmonySafeTopPx', 0); f.storage.set('harmonySafeLeftPx', 120);
+    f.page.refreshSafeInsets();
+    assert.equal(f.page.safeTop, 0); assert.equal(f.page.safeLeft, 40);
+    assert.doesNotMatch(abilitySource, /getWindowAvoidArea\(window\.AvoidAreaType\.TYPE_KEYBOARD\)/);
+  } finally { f.cleanup(); }
+});

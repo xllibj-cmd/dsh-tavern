@@ -75,6 +75,10 @@ struct Index {
   @State running: boolean = false;
   @State copyStatus: string = '';
   @State showNativeStatus: boolean = true;
+  @State safeTop: number = 0;
+  @State safeBottom: number = 0;
+  @State safeLeft: number = 0;
+  @State safeRight: number = 0;
   private nativeStatusAutoCollapsed: boolean = false;
   @State nativeVersions: NativeVersions = {};
   @State runtimeInstall: RuntimeInstallSummary = {};
@@ -202,6 +206,7 @@ struct Index {
     // Native timeout is authoritative even if a blocked/stopped Node thread
     // leaves an older, syntactically valid boot-metrics receipt behind.
     if (AppStorage.get<boolean>('harmonyStartupTimedOut')) {
+      this.showNativeStatus = true;
       AppStorage.setOrCreate<boolean>('harmonyFrontendReady', false);
       this.entryUrl = '';
       this.entryOrigin = '';
@@ -247,7 +252,43 @@ struct Index {
     return value !== undefined && /^[a-zA-Z0-9.+_-]{1,80}$/.test(value) ? value : 'unknown';
   }
 
+  private refreshSafeInsets(): void {
+    try {
+      const convert = (key: string): number => {
+        const pixels = AppStorage.get<number>(key) || 0;
+        return Number.isFinite(pixels) && pixels >= 0 ? this.getUIContext().px2vp(pixels) : 0;
+      };
+      this.safeTop = convert('harmonySafeTopPx');
+      this.safeBottom = convert('harmonySafeBottomPx');
+      this.safeLeft = convert('harmonySafeLeftPx');
+      this.safeRight = convert('harmonySafeRightPx');
+    } catch (error) { /* Keep the last known insets until the window is available. */ }
+  }
+
+  private interceptHostNavigation(url: string): boolean {
+    if (this.entryOrigin !== '' && url === this.entryOrigin + '/__harmony_host__/diagnostics') {
+      this.showNativeStatus = true;
+      this.refreshNodeStatus();
+      return true;
+    }
+    const websocketOrigin = this.entryOrigin.replace('http://', 'ws://');
+    const allowed = url === 'about:blank' || (this.entryOrigin !== '' &&
+      (url === this.entryOrigin || url.startsWith(this.entryOrigin + '/') ||
+       url.startsWith(this.entryOrigin + '?') || url.startsWith(websocketOrigin + '/')));
+    if (!allowed) { this.append('已阻止非本机导航'); }
+    return !allowed;
+  }
+
+  onBackPress(): boolean {
+    if (this.entryUrl !== '' && this.showNativeStatus) {
+      this.showNativeStatus = false;
+      return true;
+    }
+    return false;
+  }
+
   private refreshNodeStatus(): void {
+    this.refreshSafeInsets();
     this.refreshInstallMetrics();
     try {
       const status = JSON.parse(probe.getStatus()) as BridgeStatus;
@@ -468,35 +509,12 @@ struct Index {
   }
 
   build() {
-    Column() {
-      // This native toolbar remains outside ArkWeb, including after readiness.
-      Row({ space: 8 }) {
-        Button('原生版本与安装状态').onClick(() => {
-          this.showNativeStatus = !this.showNativeStatus;
-          this.refreshNodeStatus();
-        })
-        Button('复制安全摘要').onClick(() => { this.copyReport(); })
-      }.padding(8).width('100%')
-      if (this.showNativeStatus) {
-        Scroll() {
-          Column({ space: 6 }) {
-            Text('Node ' + (this.nativeVersions.node || 'unknown') + ' / V8 ' +
-              (this.nativeVersions.v8 || 'unknown') + ' / libuv ' + (this.nativeVersions.uv || 'unknown')).fontSize(12)
-            Text('Node：' + this.nodeState).fontSize(12)
-            Text(this.hostReport).fontSize(12)
-            Row({ space: 8 }) {
-              Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })
-              Button('下次启动回退').onClick(() => { this.requestOperation('rollback'); })
-            }
-            Text(this.copyStatus).fontSize(12)
-          }.padding(8).width('100%').alignItems(HorizontalAlign.Start)
-        }.height(240).width('100%')
-      }
-      Stack({ alignContent: Alignment.Center }) {
+    Stack({ alignContent: Alignment.Top }) {
+      Column() {
         if (this.entryUrl === '') {
           Column({ space: 10 }) {
-            Text('DSH HarmonyOS Host').fontSize(22).fontWeight(FontWeight.Bold)
-            Text('正在准备运行环境；操作将在下次冷启动执行，不会热重启。').fontSize(13)
+            Text('DSH Tavern').fontSize(22).fontWeight(FontWeight.Bold)
+            Text('正在准备运行环境；修复操作将在下次冷启动执行。').fontSize(13)
             Text(this.nodeState).fontSize(12)
           }.padding(16).width('100%')
         } else {
@@ -511,13 +529,7 @@ struct Index {
               return true;
             })
             .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
-              const url: string = event.data.getRequestUrl();
-              const websocketOrigin = this.entryOrigin.replace('http://', 'ws://');
-              const allowed = url === 'about:blank' || url === this.entryOrigin ||
-                url.startsWith(this.entryOrigin + '/') || url.startsWith(this.entryOrigin + '?') ||
-                url.startsWith(websocketOrigin + '/');
-              if (!allowed) { this.append('已阻止非本机导航：' + url); }
-              return !allowed;
+              return this.interceptHostNavigation(event.data.getRequestUrl());
             })
             .onConsole((event: OnConsoleEvent): boolean => {
               const message = event.message.getMessage();
@@ -536,8 +548,33 @@ struct Index {
                 // History may not exist yet during startup.
               }
             })
+            .width('100%').height('100%')
         }
-      }.width('100%').layoutWeight(1)
+      }.width('100%').height('100%')
+      // Overlay only: diagnostics never shrinks or remounts the live Web view.
+      if (this.showNativeStatus) {
+        Scroll() {
+          Column({ space: 8 }) {
+            Text('原生版本与安装状态').fontSize(18).fontWeight(FontWeight.Bold)
+            if (this.entryUrl !== '') {
+              Button('返回酒馆').onClick(() => { this.showNativeStatus = false; })
+            }
+            Text('Node ' + (this.nativeVersions.node || 'unknown') + ' / V8 ' +
+              (this.nativeVersions.v8 || 'unknown') + ' / libuv ' + (this.nativeVersions.uv || 'unknown')).fontSize(12)
+            Text('Node：' + this.nodeState).fontSize(12)
+            Text(this.hostReport).fontSize(12)
+            Button('复制安全摘要').onClick(() => { this.copyReport(); })
+            Row({ space: 8 }) {
+              Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })
+              Button('下次启动回退').onClick(() => { this.requestOperation('rollback'); })
+            }
+            Text(this.copyStatus).fontSize(12)
+          }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
+        }.height('100%').width('100%').backgroundColor('#17191f')
+      }
     }.width('100%').height('100%')
+      .padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight })
+      .backgroundColor('#17191f')
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
   }
 }
