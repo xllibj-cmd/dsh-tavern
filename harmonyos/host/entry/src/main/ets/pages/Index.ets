@@ -155,8 +155,24 @@ struct Index {
   private chooseImport(event: OnShowFileSelectorEvent): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const chooser = new picker.DocumentViewPicker(context);
+    const accepted = event.fileSelector.getAcceptType();
+    const wantsJson = accepted.some(value => value === '.json' || value === 'application/json');
+    const wantsPng = accepted.some(value => value === '.png' || value === 'image/png');
+    const suffixFilters: Array<string> = [];
+    if (wantsJson && wantsPng) {
+      suffixFilters.push('角色卡或世界书|.json,.png');
+    } else if (wantsJson) {
+      suffixFilters.push('JSON 角色卡或世界书|.json');
+    } else if (wantsPng) {
+      suffixFilters.push('PNG 角色卡|.png');
+    }
+    if (suffixFilters.length === 0) {
+      event.result.handleFileList([]);
+      this.append('文件选择取消或未完成：当前页面请求了不支持的导入类型');
+      return;
+    }
     const options: picker.DocumentSelectOptions = {
-      fileSuffixFilters: ['角色卡或世界书|.json,.png'],
+      fileSuffixFilters: suffixFilters,
       maxSelectNumber: 1
     };
     // Only URIs explicitly returned by the system picker reach ArkWeb. Never

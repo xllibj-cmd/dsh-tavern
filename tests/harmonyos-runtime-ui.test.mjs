@@ -30,6 +30,7 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
   const calls = [], reads = [], progress = [];
   let now = 100, nextTimer = 0, clipboard = '', copyCount = 0;
   let wallTime = 1700000000000;
+  const pickerRequests = [];
   const context = { filesDir: root, resourceManager: {
     async getRawFileContent(path) {
       assert.equal(path, 'runtime-payload/runtime-payload.json', 'archives must stream');
@@ -83,6 +84,14 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
     probe: { startNode: (...args) => calls.push(['start', ...args]), stopNode: () => calls.push(['stop']),
       getStatus: () => JSON.stringify({ state: 'running', stage: 'node-script', nodeStatus: '{"authentication":{"token":"SECRET"},"entryUrl":"http://127.0.0.1/?token=SECRET"}', versions: { node: '24.0', v8: '13.0', uv: '1.0' } }) },
     webview: { WebviewController: class {} }, UIAbility: class {},
+    picker: {
+      DocumentViewPicker: class {
+        select(options) {
+          pickerRequests.push(options);
+          return Promise.resolve(['file://selected/card.json', 'file://selected/ignored.png']);
+        }
+      }
+    },
     pasteboard: { MIMETYPE_TEXT_PLAIN: 'text', createData: (_, text) => text,
       getSystemPasteboard: () => ({ setData: async text => { clipboard = text; } }) },
     setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
@@ -109,6 +118,7 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
   }
   return { root, sha, archive, manifest, get page() { return page; }, get ability() { return ability; },
     storage, timers, calls, reads, progress, context, appear, coldLaunch, bridge: globals.probe, fs,
+    pickerRequests,
     setNow: value => { now = value; }, clipboard: () => clipboard,
     cleanup: () => disk.rmSync(root, { recursive: true, force: true }) };
 }
@@ -437,6 +447,35 @@ test('native timeout marker records actual monotonic dispatch elapsed and fixed 
     const marker = JSON.parse(disk.readFileSync(join(f.storage.get('harmonyHostRoot'), 'startup-timeout.json')));
     assert.deepEqual(marker, { schema: 1, errorCode: 'STARTUP_TIMEOUT', elapsedMs: 180350, budgetMs: 180000 });
     assert.equal(f.calls.filter(([op]) => op === 'stop').length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('system picker follows the web accept contract and returns only one explicitly selected URI', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} });
+    f.page.rootPath = f.storage.get('harmonyHostRoot');
+    const handled = [];
+    for (const [accept, label] of [
+      [['.png', '.json', '.charx', '.dshcard'], '角色卡或世界书|.json,.png'],
+      [['.json', 'application/json'], 'JSON 角色卡或世界书|.json'],
+      [['.png', 'image/png'], 'PNG 角色卡|.png']
+    ]) {
+      await f.page.chooseImport({
+        fileSelector: { getAcceptType: () => accept },
+        result: { handleFileList: value => handled.push(value) }
+      });
+      assert.equal(JSON.stringify(f.pickerRequests.at(-1)), JSON.stringify({ fileSuffixFilters: [label], maxSelectNumber: 1 }));
+      assert.deepEqual(handled.at(-1), ['file://selected/card.json']);
+    }
+    await f.page.chooseImport({
+      fileSelector: { getAcceptType: () => ['.md', 'text/markdown'] },
+      result: { handleFileList: value => { handled.push(value); } }
+    });
+    assert.equal(handled.length, 4);
+    assert.equal(handled[3].length, 0);
+    assert.equal(f.pickerRequests.length, 3);
+    assert.match(f.page.uiLog, /文件选择取消或未完成/);
   } finally { f.cleanup(); }
 });
 

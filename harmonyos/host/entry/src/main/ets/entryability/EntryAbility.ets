@@ -79,6 +79,12 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    try {
+      // Honor the phone rotation switch instead of forcing four-way sensor rotation.
+      windowStage.getMainWindowSync().setPreferredOrientation(window.Orientation.AUTO_ROTATION_RESTRICTED);
+    } catch (error) {
+      // Older system images continue with the module's unspecified default.
+    }
     windowStage.loadContent('pages/Index', (error) => {
       if (error.code) {
         hilog.error(0x0000, 'DSHProbe', '页面加载失败：%{public}s', JSON.stringify(error));

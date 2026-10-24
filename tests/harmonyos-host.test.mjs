@@ -15,7 +15,10 @@ test('host project stays isolated and keeps only the embedded Node bridge', asyn
     'io.github.flizzywine.dshtavern.host');
   const module = JSON.parse(await read('entry/src/main/module.json5'));
   assert.deepEqual(module.module.deviceTypes, ['phone']);
+  assert.equal(module.module.abilities[0].orientation, 'unspecified');
   assert.ok(module.module.requestPermissions.some(item => item.name === 'ohos.permission.INTERNET'));
+  const ability = await read('entry/src/main/ets/entryability/EntryAbility.ets');
+  assert.match(ability, /setPreferredOrientation\(window\.Orientation\.AUTO_ROTATION_RESTRICTED\)/);
   const cmake = await read('entry/src/main/cpp/CMakeLists.txt');
   assert.doesNotMatch(cmake, /dsh_gate_child|gate_probe|gate_child|libchild_process/);
   assert.match(cmake, /add_library\(dsh_probe SHARED napi_init\.cpp native_probe\.cpp node_embed\.cpp\)/);
