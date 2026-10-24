@@ -8,8 +8,26 @@ export function createMobileCapabilities(mode) {
     jsonCards: true, pngCards: true, staticWorldbooks: true,
     javascript: !restricted, ejs: !restricted, mvu: !restricted,
     userPlugins: !restricted, unknownExtensions: !restricted })
-  function deny(reason) {
-    throw Object.assign(new Error('harmonyos-basic 不支持此动态能力：' + reason), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
+  function deny(reason, details = {}) {
+    throw Object.assign(new Error('harmonyos-basic 不支持此动态能力：' + reason), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED', ...details })
+  }
+  const executionExtension = /^(?:mvu|mvu_data|stat_data|tavern_helper|TavernHelper_scripts|regex_scripts|regexScripts|helperScripts|scripts|plugins|javascript|ejs)$/i
+  function emptyExecutionContainer(key, value) {
+    if (key === 'mvu' && value?.enabled === false && Object.keys(value).every(k => k === 'enabled')) return true
+    if (['regex_scripts', 'TavernHelper_scripts', 'regexScripts', 'helperScripts', 'scripts', 'plugins'].includes(key)) {
+      return Array.isArray(value) && value.length === 0
+    }
+    // Some exporters emit these even for cards without Helper code or state.
+    // Do not strip or permit populated/unknown fields, including disabled scripts.
+    return key === 'tavern_helper' && value && !Array.isArray(value) &&
+      Object.keys(value).length === 2 && Object.hasOwn(value, 'scripts') && Object.hasOwn(value, 'variables') &&
+      Array.isArray(value.scripts) && value.scripts.length === 0 &&
+      value.variables !== null && typeof value.variables === 'object' && !Array.isArray(value.variables) &&
+      Object.keys(value.variables).length === 0
+  }
+  function assertExecutionExtension(key, value, fieldPath) {
+    if (!emptyExecutionContainer(key, value)) deny('含执行扩展 ' + fieldPath + '；当前仅支持静态卡，不执行其脚本',
+      { capability: 'execution-extension', fieldPath })
   }
   // Prompt prose is inert data. Cards legitimately carry formatting tags and
   // {{user}}/{{char}} macros; only syntax that could execute when a future
@@ -63,16 +81,20 @@ export function createMobileCapabilities(mode) {
       seen.add(item)
       for (const [key, child] of Object.entries(item)) {
         if (['__proto__', 'constructor', 'prototype'].includes(key)) deny('不安全字段')
-        if (/^(?:mvu|mvu_data|stat_data|tavern_helper|TavernHelper_scripts|regex_scripts|regexScripts|helperScripts|scripts|plugins|javascript|ejs)$/i.test(key)) {
-          // Runtime projections contain empty script arrays and a disabled MVU descriptor.
-          if (key === 'mvu' && child?.enabled === false && Object.keys(child).every(k => k === 'enabled')) continue
-          if (['regexScripts', 'helperScripts', 'scripts', 'plugins'].includes(key) && Array.isArray(child) && child.length === 0) continue
-          deny('含执行扩展 ' + key)
+        if (executionExtension.test(key)) {
+          assertExecutionExtension(key, child, route + '.' + key)
+          continue
         }
         if (key === 'extensions') {
           if (!child || typeof child !== 'object' || Array.isArray(child)) deny('扩展格式错误')
           const cardExtension = !/(?:character_book|entries)\./.test(route)
           for (const [extension, setting] of Object.entries(child)) {
+            if (executionExtension.test(extension)) {
+              assertExecutionExtension(extension, setting, route + '.extensions.' + extension)
+              continue
+            }
+            if (!cardExtension && ((extension === 'outlet_name' && setting === '') ||
+              (extension === 'ignore_budget' && setting === false))) continue
             if (cardExtension) {
               if (!staticCardExtensions.has(extension)) deny('未知或非静态扩展 ' + extension)
               assertStaticExtension(extension, setting)

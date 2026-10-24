@@ -65,7 +65,8 @@ test('real RPC imports ordinary JSON/PNG cards, static worldbooks and starts a p
       description:'<WritingDirectives>保持正文连贯</WritingDirectives>',
       system_prompt:'<V27_Narrative_and_Style_Rules>只输出正文</V27_Narrative_and_Style_Rules>',
       mes_example:'<START>{{user}}: 城门关了吗？\\n{{char}}: 日落后关闭。',
-      extensions:{talkativeness:'0.5',fav:false,world:'',depth_prompt:{prompt:'保持叙述连贯',depth:4,role:'system'}},
+      extensions:{talkativeness:'0.5',fav:false,world:'',depth_prompt:{prompt:'保持叙述连贯',depth:4,role:'system'},
+        regex_scripts:[],TavernHelper_scripts:[],tavern_helper:{scripts:[],variables:{}}},
       character_book:{entries:[{keys:['城门'],secondary_keys:[],content:'城门日落后关闭',constant:true,selective:false,insertion_order:3,enabled:true,
         extensions:{position:4,depth:3,role:0,probability:80,useProbability:true,displayIndex:2,selectiveLogic:0,scanDepth:null,caseSensitive:null,matchWholeWords:null,group:'',groupOverride:false,groupWeight:100,useGroupScoring:false,vectorized:false,excludeRecursion:false,preventRecursion:false,delayUntilRecursion:false,automationId:'',sticky:0,cooldown:0,delay:0,triggers:[]}}]}
     }
@@ -76,6 +77,8 @@ test('real RPC imports ordinary JSON/PNG cards, static worldbooks and starts a p
   const complexOpened = await host.rpc('startChat',{path:complex.path,mode:'story'});
   assert.equal(complexOpened.view.mobileCapabilities.ejs,false);
   assert.equal(complexOpened.view.tavernMvuRuntime,null);
+  const retained = JSON.parse(await readFile(join(data,'originals',complex.path),'utf8'));
+  assert.deepEqual(retained.data.extensions.tavern_helper,{scripts:[],variables:{}});
 `))
 
 test('complex cards remain lossless in storage but direct opening and execution RPC fail closed', () => profile(`

@@ -23,7 +23,7 @@ test('basic accepts static JSON without mutation and rejects active or unknown m
   basic.assertContent(plain)
   assert.deepEqual(plain, before)
   for (const unsafe of [
-    { extensions: { regex_scripts: [] } }, { extensions: { tavern_helper: { scripts: [{ enabled: false }] } } },
+    { extensions: { regex_scripts: [{ disabled: true }] } }, { extensions: { tavern_helper: { scripts: [{ enabled: false }] } } },
     { extensions: { unknown: { nested: true } } }, { data: { extensions: { mvu: {} } } },
     { content: '<% print(1) %>' }, { content: '<script src="https://invalid/active.js"></script>' },
     { content: '<img src=x onerror = "run()">' }, { content: '[link](javascript:run())' },
@@ -112,4 +112,36 @@ test('basic template facade never evaluates templates on later turns', async () 
   await assert.rejects(session.projectRequestProjection({ system: '<%= globalThis.run() %>' }), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
   await assert.rejects(session.command('/ejs run()'), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
   await assert.rejects(session.initializeVariables([]), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
+})
+
+test('basic accepts only canonical empty export containers and inert worldbook defaults', () => {
+  const basic = createMobileCapabilities('harmonyos-basic')
+  const card = { data: { extensions: { regex_scripts: [], TavernHelper_scripts: [],
+    tavern_helper: { scripts: [], variables: {} } }, character_book: { entries: [
+      { content: '静态设定', extensions: { outlet_name: '', ignore_budget: false } }
+    ] } } }
+  const before = structuredClone(card)
+  basic.assertContent(card)
+  assert.deepEqual(card, before)
+  for (const extensions of [
+    { regex_scripts: [{ disabled: true }] }, { TavernHelper_scripts: [{ enabled: false }] },
+    { tavern_helper: { scripts: [], variables: { score: 0 } } },
+    { tavern_helper: { scripts: [], variables: {}, unknown: true } },
+    { tavern_helper: { scripts: 'not-an-array', variables: {} } },
+    { tavern_helper: {} }
+  ]) assert.throws(() => basic.assertContent({ data: { extensions } }), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
+  for (const extensions of [{ outlet_name: 'active' }, { ignore_budget: true }]) {
+    assert.throws(() => basic.assertContent({ character_book: { entries: [{ extensions }] } }), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
+  }
+})
+
+test('basic reports execution extensions with field paths instead of generic unknown extension', () => {
+  const basic = createMobileCapabilities('harmonyos-basic')
+  for (const key of ['regex_scripts', 'TavernHelper_scripts', 'tavern_helper']) {
+    const value = key === 'tavern_helper' ? { scripts: [{ enabled: true }], variables: {} } : [{ enabled: true }]
+    assert.throws(() => basic.assertContent({ data: { extensions: { [key]: value } } }), error =>
+      error.code === 'TAVERN_MOBILE_CAPABILITY_DENIED' &&
+      error.capability === 'execution-extension' && error.fieldPath === '$.data.extensions.' + key &&
+      error.message.includes(key) && !error.message.includes('未知或非静态扩展'))
+  }
 })
