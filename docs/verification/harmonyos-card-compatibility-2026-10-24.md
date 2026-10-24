@@ -21,3 +21,15 @@
 脱敏本地探测证据：output/harmonyos-toolchain/card-compatibility/three-cards.json，只包含文件名、哈希、兼容结果和字段路径；不包含卡正文或脚本内容。
 
 既有 v16 样本A真实回复由用户确认完整正常；不代表这三张卡均已开局，也不代表候选、重新生成、回退和整阶段验收完成。手机更新与手动验收结果另行记录。
+
+## v17 构建与覆盖安装
+
+- 业务源码提交：5b191dadb5deb2fca7b357408f214e884a871702。
+- 运行时：dsh-tavern-runtime-v17-d131b553；归档SHA-256 d131b5536dbdf40f4c927ad65bdbb89b81d767d4cd8772d5f2ca3663dcad77bc；31,329文件、263,036,407字节；树SHA-256 b9f918e4ecdf5120d460aa6b74ae15e847d29c36e07b39cbe59226fb91afd7fa。
+- HAP：output/harmonyos-toolchain/daily-v17/dsh-tavern-5b191dad-v17-signed.hap；248,670,413字节；SHA-256 a9e1e07124a49c1a0be7b3e2539c0f55f74f9ca9e0d82da7e946ad79eab82d18。
+- SDK verify-app成功，13个bootstrap逐字节校验通过；公开签名指纹与之前相同（15ff5a2b…ab74f003），未读取私钥。
+- 同一手机 install -r 成功，不卸载、不清数据；原库原始卡文件未改写。代码目录每次全量校验策略不变。
+- rawfile 中先前已存在的非跟踪 runtime-payload 2.tar.gz 未删除、未提交。本轮未修整这个额外资源，不应将其视作第二个有效运行时载荷。
+- 真机首启47.346秒≤180秒，认证前端/业务就绪且无手动重连；安装事务已持久 confirmed，current=v17-d131b553、previous=v16-8e0f5f89，无候选、无错误。证据：output/harmonyos-toolchain/daily-v17/first-start.json。采集器只采1次所以整体 accepted=false，不能称为5次通过。
+- 实际v17运行树宿主相关回归11/11通过（隔离临时库）；加上能力/RPC/静态语义20项，共31项相关测试通过，不是全量测试。
+- 第三张手动开局尚待用户确认；候选/正文重生成/回退及最终5次冷启动仍未完成本轮验收。
