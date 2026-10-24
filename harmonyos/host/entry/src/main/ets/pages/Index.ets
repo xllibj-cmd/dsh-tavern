@@ -79,6 +79,10 @@ struct Index {
   @State safeBottom: number = 0;
   @State safeLeft: number = 0;
   @State safeRight: number = 0;
+  @StorageLink('harmonySafeTopPx') @Watch('refreshSafeInsets') safeTopPx: number = 0;
+  @StorageLink('harmonySafeBottomPx') @Watch('refreshSafeInsets') safeBottomPx: number = 0;
+  @StorageLink('harmonySafeLeftPx') @Watch('refreshSafeInsets') safeLeftPx: number = 0;
+  @StorageLink('harmonySafeRightPx') @Watch('refreshSafeInsets') safeRightPx: number = 0;
   private nativeStatusAutoCollapsed: boolean = false;
   @State nativeVersions: NativeVersions = {};
   @State runtimeInstall: RuntimeInstallSummary = {};
@@ -295,6 +299,16 @@ struct Index {
       this.nativeVersions = { node: this.safeVersion(status.versions?.node),
         v8: this.safeVersion(status.versions?.v8), uv: this.safeVersion(status.versions?.uv) };
       this.nodeState = ['not-started', 'starting', 'running', 'stopping', 'stopped', 'failed'].includes(status.state) ? status.state : 'unknown';
+      // Native failure is authoritative even if Node left no readable receipt.
+      if (status.state === 'failed' || status.state === 'stopped') {
+        this.clearPolling();
+        this.entryUrl = '';
+        this.entryOrigin = '';
+        this.showNativeStatus = true;
+        this.nativeStatusAutoCollapsed = false;
+        this.append('Node 宿主已停止；请重新打开应用');
+        return;
+      }
       if (status.nodeStatus !== '') {
         const report = JSON.parse(status.nodeStatus) as HostReport;
         // Raw status is used only for the in-process authenticated Web handoff.

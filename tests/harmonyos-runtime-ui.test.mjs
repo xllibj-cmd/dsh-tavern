@@ -13,7 +13,7 @@ const pageSource = disk.readFileSync(pagePath, 'utf8');
 const abilitySource = disk.readFileSync(abilityPath, 'utf8');
 function load(source, name, globals) {
   source = source.replace(/^import .*;\n/gm, '').replace(/@(Entry|Component)\s*/g, '')
-    .replace(/@State\s*/g, '').replace('struct Index', 'class Index')
+    .replace(/@State\s*/g, '').replace(/@StorageLink\('[^']+'\)\s*@Watch\('[^']+'\)\s*/g, '').replace('struct Index', 'class Index')
     .replace('export default class', 'class');
   if (name === 'Index') source = source.slice(0, source.indexOf('  build()')) + '}';
   const js = stripTypeScriptTypes(source);
@@ -560,5 +560,24 @@ test('safe insets are converted once from physical pixels and refreshed without 
     f.page.refreshSafeInsets();
     assert.equal(f.page.safeTop, 0); assert.equal(f.page.safeLeft, 40);
     assert.doesNotMatch(abilitySource, /getWindowAvoidArea\(window\.AvoidAreaType\.TYPE_KEYBOARD\)/);
+  } finally { f.cleanup(); }
+});
+
+test('post-ready native failure exposes repair without parsing empty or malformed Node status', async () => {
+  const f = fixture();
+  try {
+    f.ability.onCreate({ parameters: {} }); await f.appear();
+    for (const nodeStatus of ['', '{malformed']) {
+      f.page.entryUrl = 'http://127.0.0.1:1234/'; f.page.entryOrigin = 'http://127.0.0.1:1234';
+      f.page.showNativeStatus = false;
+      f.bridge.getStatus = () => JSON.stringify({ state: 'failed', nodeStatus });
+      f.page.refreshNodeStatus();
+      assert.equal(f.page.showNativeStatus, true);
+      assert.equal(f.page.entryUrl, ''); assert.equal(f.page.entryOrigin, '');
+    }
+    // Safe-area updates must have a layout-owned subscription, not depend on Node polling.
+    for (const edge of ['Top', 'Bottom', 'Left', 'Right']) {
+      assert.ok(pageSource.includes("@StorageLink('harmonySafe" + edge + "Px') @Watch('refreshSafeInsets')"));
+    }
   } finally { f.cleanup(); }
 });
