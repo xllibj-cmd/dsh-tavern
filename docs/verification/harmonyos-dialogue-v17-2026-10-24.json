@@ -353,10 +353,10 @@
     "latest-body-edit",
     "candidate-stop-and-manual-retry",
     "body-regeneration-cancel-restores-original",
-    "idle-force-stop-and-reopen-content-recovery"
+    "idle-force-stop-and-reopen-content-recovery",
+    "old-library-card-worldbook-history-and-sample-A-after-five-cold-starts"
   ],
   "pending": [
-    "old-library-regression-on-v17",
     "failed-turn-replay-withdraw-incomplete-cleanup",
     "in-flight-network-and-process-interruption",
     "write-operation-durable-idempotency-audit",
