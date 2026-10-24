@@ -3,6 +3,7 @@ import { fileIo as fs, picker, hash } from '@kit.CoreFileKit';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
+import { window } from '@kit.ArkUI';
 import probe from 'libdsh_probe.so';
 import BuildProfile from 'BuildProfile';
 
@@ -75,6 +76,10 @@ struct Index {
   @State running: boolean = false;
   @State copyStatus: string = '';
   @State showNativeStatus: boolean = true;
+  @State hostBackground: string = '#17191f';
+  @State systemIconColor: string = '#ffffff';
+  private themeReadPending: boolean = false;
+  private lastThemeRead: number = 0;
   @State safeTop: number = 0;
   @State safeBottom: number = 0;
   @State safeLeft: number = 0;
@@ -256,6 +261,45 @@ struct Index {
     return value !== undefined && /^[a-zA-Z0-9.+_-]{1,80}$/.test(value) ? value : 'unknown';
   }
 
+  private async applyHostTheme(value: string): Promise<void> {
+    const color = value.replace(/^"|"$/g, '').toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(color)) { return; }
+    const luminance = 0.299 * parseInt(color.slice(1, 3), 16) +
+      0.587 * parseInt(color.slice(3, 5), 16) + 0.114 * parseInt(color.slice(5, 7), 16);
+    this.hostBackground = color;
+    this.systemIconColor = luminance >= 150 ? '#000000' : '#ffffff';
+    try {
+      const main = await window.getLastWindow(this.getUIContext().getHostContext() as common.UIAbilityContext);
+      main.setWindowBackgroundColor(color);
+      await main.setWindowSystemBarProperties({ statusBarColor: color, navigationBarColor: color,
+        statusBarContentColor: this.systemIconColor, navigationBarContentColor: this.systemIconColor });
+    } catch (error) { /* Retain the matching native background if a system-bar API is unavailable. */ }
+  }
+
+  private refreshPageTheme(): void {
+    if (this.entryUrl === '' || this.themeReadPending || Date.now() - this.lastThemeRead < 2000) { return; }
+    this.lastThemeRead = Date.now();
+    this.themeReadPending = true;
+    // Fixed trusted-host presentation read: returns one hex color, never page
+    // text, tokens, URLs, card instructions or caller-supplied JavaScript.
+    const script = `(() => {
+      if (!document.body) return '';
+      const root = getComputedStyle(document.documentElement);
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none';
+      probe.style.color = root.getPropertyValue('--dsw-alias-bg-base').trim() || getComputedStyle(document.body).backgroundColor;
+      document.body.appendChild(probe);
+      const rgb = getComputedStyle(probe).color.match(/[0-9.]+/g);
+      probe.remove();
+      if (!rgb || rgb.length < 3 || (rgb.length > 3 && Number(rgb[3]) === 0)) return '';
+      return '#' + rgb.slice(0, 3).map(n => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, '0')).join('');
+    })()`;
+    try {
+      this.controller.runJavaScript(script).then(value => this.applyHostTheme(value))
+        .catch(() => {}).finally(() => { this.themeReadPending = false; });
+    } catch (error) { this.themeReadPending = false; }
+  }
+
   private refreshSafeInsets(): void {
     try {
       const convert = (key: string): number => {
@@ -293,6 +337,7 @@ struct Index {
 
   private refreshNodeStatus(): void {
     this.refreshSafeInsets();
+    this.refreshPageTheme();
     this.refreshInstallMetrics();
     try {
       const status = JSON.parse(probe.getStatus()) as BridgeStatus;
@@ -556,6 +601,8 @@ struct Index {
               this.append('网页资源失败：' + event.request.getRequestUrl() + ' ' + event.error.getErrorInfo());
             })
             .onPageEnd((): void => {
+              this.lastThemeRead = 0;
+              this.refreshPageTheme();
               try {
                 this.controller.clearHistory();
               } catch (error) {
@@ -569,26 +616,26 @@ struct Index {
       if (this.showNativeStatus) {
         Scroll() {
           Column({ space: 8 }) {
-            Text('原生版本与安装状态').fontSize(18).fontWeight(FontWeight.Bold)
+            Text('原生版本与安装状态').fontSize(18).fontColor(this.systemIconColor).fontWeight(FontWeight.Bold)
             if (this.entryUrl !== '') {
               Button('返回酒馆').onClick(() => { this.showNativeStatus = false; })
             }
             Text('Node ' + (this.nativeVersions.node || 'unknown') + ' / V8 ' +
               (this.nativeVersions.v8 || 'unknown') + ' / libuv ' + (this.nativeVersions.uv || 'unknown')).fontSize(12)
-            Text('Node：' + this.nodeState).fontSize(12)
-            Text(this.hostReport).fontSize(12)
+            Text('Node：' + this.nodeState).fontSize(12).fontColor(this.systemIconColor)
+            Text(this.hostReport).fontSize(12).fontColor(this.systemIconColor)
             Button('复制安全摘要').onClick(() => { this.copyReport(); })
             Row({ space: 8 }) {
               Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })
               Button('下次启动回退').onClick(() => { this.requestOperation('rollback'); })
             }
-            Text(this.copyStatus).fontSize(12)
+            Text(this.copyStatus).fontSize(12).fontColor(this.systemIconColor)
           }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
-        }.height('100%').width('100%').backgroundColor('#17191f')
+        }.height('100%').width('100%').backgroundColor(this.hostBackground)
       }
     }.width('100%').height('100%')
       .padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight })
-      .backgroundColor('#17191f')
+      .backgroundColor(this.hostBackground)
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
   }
 }

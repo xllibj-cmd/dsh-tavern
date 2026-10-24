@@ -83,6 +83,8 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
     AppStorage: { get: k => storage.get(k), setOrCreate: (k, v) => storage.set(k, v) },
     probe: { startNode: (...args) => calls.push(['start', ...args]), stopNode: () => calls.push(['stop']),
       getStatus: () => JSON.stringify({ state: 'running', stage: 'node-script', nodeStatus: '{"authentication":{"token":"SECRET"},"entryUrl":"http://127.0.0.1/?token=SECRET"}', versions: { node: '24.0', v8: '13.0', uv: '1.0' } }) },
+    window: { Orientation: { AUTO_ROTATION_RESTRICTED: 8 }, AvoidAreaType: { TYPE_SYSTEM: 0, TYPE_CUTOUT: 1, TYPE_NAVIGATION_INDICATOR: 2 } },
+    hilog: { error() {}, warn() {} },
     webview: { WebviewController: class {} }, UIAbility: class {},
     picker: {
       DocumentViewPicker: class {
@@ -579,5 +581,37 @@ test('post-ready native failure exposes repair without parsing empty or malforme
     for (const edge of ['Top', 'Bottom', 'Left', 'Right']) {
       assert.ok(pageSource.includes("@StorageLink('harmonySafe" + edge + "Px') @Watch('refreshSafeInsets')"));
     }
+  } finally { f.cleanup(); }
+});
+
+test('orientation is requested even when optional window styling throws before content loads', async () => {
+  const f = fixture();
+  try {
+    const orientations = [];
+    f.ability.onWindowStageCreate({
+      getMainWindowSync: () => ({
+        setPreferredOrientation: value => { orientations.push(value); return Promise.resolve(); },
+        setWindowBackgroundColor: () => { throw Error('window styling unavailable'); },
+        on() {}, getWindowAvoidArea() { throw Error('unavailable'); },
+        setWindowLayoutFullScreen: () => Promise.resolve()
+      }),
+      loadContent: (_, done) => done({ code: 0 })
+    });
+    assert.deepEqual(orientations, [8]);
+    assert.equal(f.storage.get('harmonyWindowOrientation'), 'requested');
+  } finally { f.cleanup(); }
+});
+
+test('host background follows only a validated webpage theme color and chooses readable system icons', async () => {
+  const f = fixture();
+  try {
+    await f.page.applyHostTheme('"#ffffff"');
+    assert.equal(f.page.hostBackground, '#ffffff');
+    assert.equal(f.page.systemIconColor, '#000000');
+    await f.page.applyHostTheme('#202020');
+    assert.equal(f.page.hostBackground, '#202020');
+    assert.equal(f.page.systemIconColor, '#ffffff');
+    await f.page.applyHostTheme('javascript:run()');
+    assert.equal(f.page.hostBackground, '#202020');
   } finally { f.cleanup(); }
 });

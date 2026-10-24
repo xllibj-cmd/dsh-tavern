@@ -93,19 +93,22 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.mainWindow = windowStage.getMainWindowSync();
+    // Rotation is independent of optional styling and must not be skipped when
+    // an early-window styling call throws on a particular system image.
     try {
-      this.mainWindow = windowStage.getMainWindowSync();
-      this.mainWindow.setWindowBackgroundColor('#17191f');
-      this.mainWindow.setWindowSystemBarProperties({ statusBarColor: '#17191f',
-        navigationBarColor: '#17191f', statusBarContentColor: '#ffffff', navigationBarContentColor: '#ffffff' }).catch(() => {});
+      this.mainWindow.setPreferredOrientation(window.Orientation.AUTO_ROTATION_RESTRICTED)
+        .then(() => AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'applied'))
+        .catch(() => AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'failed'));
+      AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'requested');
+    } catch (error) {
+      AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'failed');
+    }
+    try {
       this.mainWindow.on('avoidAreaChange', () => this.updateSafeAreas());
       this.mainWindow.setWindowLayoutFullScreen(true).then(() => this.updateSafeAreas()).catch(() => this.updateSafeAreas());
       this.updateSafeAreas();
-      // Honor the phone rotation switch instead of forcing four-way sensor rotation.
-      windowStage.getMainWindowSync().setPreferredOrientation(window.Orientation.AUTO_ROTATION_RESTRICTED);
-    } catch (error) {
-      // Older system images continue with the module's unspecified default.
-    }
+    } catch (error) { /* Styling must not block rotation or loading the page. */ }
     windowStage.loadContent('pages/Index', (error) => {
       if (error.code) {
         hilog.error(0x0000, 'DSHProbe', '页面加载失败：%{public}s', JSON.stringify(error));
