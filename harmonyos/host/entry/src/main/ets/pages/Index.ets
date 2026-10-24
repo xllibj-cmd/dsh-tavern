@@ -80,6 +80,8 @@ struct Index {
   @State systemIconColor: string = '#ffffff';
   private themeReadPending: boolean = false;
   private lastThemeRead: number = 0;
+  private themeActive: boolean = false;
+  private themeGeneration: number = 0;
   @State safeTop: number = 0;
   @State safeBottom: number = 0;
   @State safeLeft: number = 0;
@@ -98,6 +100,8 @@ struct Index {
   private copyTotalBytes: number = 0;
 
   aboutToAppear(): void {
+    this.themeActive = true;
+    this.themeGeneration++;
     const previous = AppStorage.get<string>('harmonyHostRoot') || '';
     if (previous !== '' && AppStorage.get<boolean>('harmonyHostAttempted')) {
       this.rootPath = previous;
@@ -109,6 +113,9 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.themeActive = false;
+    this.themeGeneration++;
+    this.themeReadPending = false;
     this.clearPolling();
   }
 
@@ -261,7 +268,8 @@ struct Index {
     return value !== undefined && /^[a-zA-Z0-9.+_-]{1,80}$/.test(value) ? value : 'unknown';
   }
 
-  private async applyHostTheme(value: string): Promise<void> {
+  private async applyHostTheme(value: string, generation: number = this.themeGeneration): Promise<void> {
+    if (!this.themeActive || generation !== this.themeGeneration) { return; }
     const color = value.replace(/^"|"$/g, '').toLowerCase();
     if (!/^#[0-9a-f]{6}$/.test(color)) { return; }
     const luminance = 0.299 * parseInt(color.slice(1, 3), 16) +
@@ -270,6 +278,7 @@ struct Index {
     this.systemIconColor = luminance >= 150 ? '#000000' : '#ffffff';
     try {
       const main = await window.getLastWindow(this.getUIContext().getHostContext() as common.UIAbilityContext);
+      if (!this.themeActive || generation !== this.themeGeneration) { return; }
       main.setWindowBackgroundColor(color);
       await main.setWindowSystemBarProperties({ statusBarColor: color, navigationBarColor: color,
         statusBarContentColor: this.systemIconColor, navigationBarContentColor: this.systemIconColor });
@@ -277,7 +286,8 @@ struct Index {
   }
 
   private refreshPageTheme(): void {
-    if (this.entryUrl === '' || this.themeReadPending || Date.now() - this.lastThemeRead < 2000) { return; }
+    if (!this.themeActive || this.entryUrl === '' || this.themeReadPending || Date.now() - this.lastThemeRead < 2000) { return; }
+    const generation = this.themeGeneration;
     this.lastThemeRead = Date.now();
     this.themeReadPending = true;
     // Fixed trusted-host presentation read: returns one hex color, never page
@@ -295,8 +305,8 @@ struct Index {
       return '#' + rgb.slice(0, 3).map(n => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, '0')).join('');
     })()`;
     try {
-      this.controller.runJavaScript(script).then(value => this.applyHostTheme(value))
-        .catch(() => {}).finally(() => { this.themeReadPending = false; });
+      this.controller.runJavaScript(script).then(value => this.applyHostTheme(value, generation))
+        .catch(() => {}).finally(() => { if (generation === this.themeGeneration) { this.themeReadPending = false; } });
     } catch (error) { this.themeReadPending = false; }
   }
 

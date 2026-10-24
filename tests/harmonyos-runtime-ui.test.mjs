@@ -605,6 +605,7 @@ test('orientation is requested even when optional window styling throws before c
 test('host background follows only a validated webpage theme color and chooses readable system icons', async () => {
   const f = fixture();
   try {
+    f.page.themeActive = true;
     await f.page.applyHostTheme('"#ffffff"');
     assert.equal(f.page.hostBackground, '#ffffff');
     assert.equal(f.page.systemIconColor, '#000000');
@@ -613,5 +614,20 @@ test('host background follows only a validated webpage theme color and chooses r
     assert.equal(f.page.systemIconColor, '#ffffff');
     await f.page.applyHostTheme('javascript:run()');
     assert.equal(f.page.hostBackground, '#202020');
+  } finally { f.cleanup(); }
+});
+
+test('a delayed page theme result cannot style a window after the originating page disappears', async () => {
+  const f = fixture();
+  try {
+    let resolve;
+    f.page.themeActive = true;
+    f.page.entryUrl = 'http://127.0.0.1:1234/';
+    f.page.controller.runJavaScript = () => new Promise(done => { resolve = done; });
+    f.page.refreshPageTheme();
+    f.page.aboutToDisappear();
+    resolve('"#ffffff"');
+    await new Promise(done => setImmediate(done));
+    assert.equal(f.page.hostBackground, '#17191f');
   } finally { f.cleanup(); }
 });
