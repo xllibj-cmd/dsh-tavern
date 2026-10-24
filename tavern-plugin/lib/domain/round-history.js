@@ -67,7 +67,7 @@ function commitOfRound(commits, assistant, userText) {
   return key ? commits[key] : null
 }
 
-export function createRoundHistory({ chats, sessions, scripts, timeline, queueSettlement, cancelSettlement, present, diagnostics, sessionPatch, repairNative }) {
+export function createRoundHistory({ chats, sessions, scripts, timeline, queueSettlement, cancelSettlement, present, diagnostics, sessionPatch, repairNative, commands }) {
   const { read: readChat, forSession: chatForSession, readCard: readChatCard,
     readRevision: readChatRevision, write: writeChat, update: updateChat } = chats
   const { read: readScript, continuity: scriptContinuity } = scripts
@@ -549,7 +549,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
         id: randomUUID(),
         role: 'user',
         content: projectPlayerContent(target.inputAttachments, target.userText),
-        source: target.source
+        source: commands?.context() ? { ...target.source, rpcId: commands.context().requestId } : target.source
       })
       await agent.whenIdle()
       const latest = await readChat(chat.id) || chat
@@ -622,17 +622,19 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
     const nodes = session.surface !== undefined && Array.isArray(session.surface.nodes) ? session.surface.nodes : []
     const failedTurns = availability.failedTurns
     if (failedTurns.length) {
+      const tail = replayableFailedTurn({ events })
+      const dialogueResult = { clearedIncompleteTurns: failedTurns }
+      if (tail && failedTurns.includes(tail.turn)) dialogueResult.clearedInput = tail.userText
       for (const turn of availability.unclearedTurns) clearFailedTurnSurface({ session, turn })
       chat = await updateChat(chat.id, current => {
         // Clearing only hides uncommitted residue. The failed turn's own deferred
         // bookkeeping may still be landing in the timeline; only story text must hold.
         assertRollbackSnapshot(rollbackBodyMessages(current), rollbackBodyMessages(originalChat))
         return { ...current, suppressedDshTurns: [...new Set([...(current.suppressedDshTurns || []), ...failedTurns])].sort((a, b) => a - b), updatedAt: Date.now() }
-      }, { source: 'rollback.interrupted' })
+      }, { source: 'rollback.interrupted', dialogueResult })
       const result = await view(chat, card)
       result.clearedIncompleteTurns = failedTurns
       // The failed input never reached the story; hand it back so the player can edit and resend it.
-      const tail = replayableFailedTurn({ events })
       if (tail && failedTurns.includes(tail.turn)) result.clearedInput = tail.userText
       return result
     }

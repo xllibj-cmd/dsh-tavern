@@ -5,6 +5,10 @@ import { sessionEvents } from './session-events.js'
 
 const KINDS = new Set(['saveBodyEdit','regenBody','rollbackTurn','undoRollbackTurn','replayTurn'])
 const TERMINAL = new Set(['completed','failed','interrupted'])
+function assertRequestId(requestId) {
+  if(typeof requestId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(requestId) ||
+    ['constructor','__proto__','prototype'].includes(requestId)) throw new Error('手机对话写操作缺少有效requestId')
+}
 const COMMITS = {
   saveBodyEdit: ['foreground.body-edit'], regenBody: ['foreground.regen-commit'],
   rollbackTurn: ['rollback','rollback.interrupted'], undoRollbackTurn: ['rollback.undo']
@@ -15,7 +19,28 @@ function canonical(value) {
   return JSON.stringify(value)
 }
 const digest = value => createHash('sha256').update(canonical(value)).digest('hex')
-const entries = chat => chat?.dialogueCommands?.entries || {}
+const STATUSES = new Set(['received','running','committed','projecting',...TERMINAL])
+const object = value => value!==null && typeof value==='object' && !Array.isArray(value) &&
+  [Object.prototype,null].includes(Object.getPrototypeOf(value))
+function entries(chat) {
+  if(!chat || !Object.hasOwn(chat,'dialogueCommands')) return Object.create(null)
+  const journal=chat.dialogueCommands
+  function invalid() { throw Object.assign(new Error('持久对话 journal 损坏，拒绝操作'),{code:'DSH_TAVERN_DIALOGUE_JOURNAL_INVALID'}) }
+  if(!object(journal) || journal.schema!==1 || !object(journal.entries)) invalid()
+  for(const [key,record] of Object.entries(journal.entries)) {
+    try { assertRequestId(key) } catch { invalid() }
+    if(!object(record) || record.requestId!==key || !KINDS.has(record.kind) || !STATUSES.has(record.status) ||
+      typeof record.sessionId!=='string' || !record.sessionId || record.sessionId!==chat.sessionId ||
+      !object(record.target) || record.target.chatId!==chat.id || record.target.sessionId!==record.sessionId ||
+      typeof record.hash!=='string' || !/^[a-f0-9]{64}$/.test(record.hash)) invalid()
+    if(['committed','projecting','completed'].includes(record.status) && record.resultId!=='dialogue:'+key) invalid()
+  }
+  return journal.entries
+}
+function recordOf(chat,requestId) {
+  const table=entries(chat)
+  return Object.hasOwn(table,requestId) ? table[requestId] : undefined
+}
 const publicRecord = record => record && { requestId:record.requestId,kind:record.kind,status:record.status,resultId:record.resultId,error:record.error || '' }
 
 export function dialogueTarget(chat, session) {
@@ -29,8 +54,32 @@ export function dialogueTarget(chat, session) {
 /** Domain journal: the persistence header decorator is part of the actual story
  * transaction, including bounded journal patches. It never reports RPC success. */
 export function createDialogueCommands({read,forSession,update,session,project,recover,present,isRunning=()=>false,now=Date.now}) {
-  const scope = new AsyncLocalStorage(), active = new Map(), recovering = new Map()
+  const scope = new AsyncLocalStorage(), active = new Map(), recovering = new Map(), inputReservations = new Map()
+  /** Wrap native prompt admission, not the entire generation. invoke must resolve
+   * only once the host exposes admission/running state to isRunning(). */
+  async function admitInput(sessionId,invoke) {
+    if(typeof sessionId!=='string' || !sessionId || typeof invoke!=='function') throw new Error('无效的会话输入入口')
+    const owner=scope.getStore()
+    if(inputReservations.has(sessionId)) throw new Error('前台输入正在进入队列，请等待完成')
+    const reservation={}
+    inputReservations.set(sessionId,reservation) // Must happen before the first await.
+    try {
+      const chat=await forSession(sessionId)
+      if(!chat || chat.sessionId!==sessionId) throw new Error('会话不存在或不匹配')
+      const table=entries(chat),live=active.get(chat.id)
+      // Only a still-running regeneration/replay may admit its own prompt.
+      // It still reserves the session, so two internal admissions cannot race.
+      const own=owner?.sessionId===sessionId && owner.chatId===chat.id && live?.requestId===owner.requestId &&
+        ['regenBody','replayTurn'].includes(owner.kind) && table[owner.requestId]?.status==='running'
+      const pending=Object.values(table).some(record=>!TERMINAL.has(record.status) && !(own && record.requestId===owner.requestId))
+      if(pending || live && !own || recovering.has(chat.id)) throw new Error('对话操作尚未确认或未完成，拒绝输入入队')
+      return await invoke()
+    } finally {
+      if(inputReservations.get(sessionId)===reservation) inputReservations.delete(sessionId)
+    }
+  }
   function decorateHeader(previous, next, metadata={}) {
+    entries(next)
     if (!previous) return next
     const old = entries(previous)
     const ownWrite = metadata.source === 'dialogue.command.state'
@@ -41,13 +90,24 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     const owner = scope.getStore()
     for (const record of Object.values(table)) {
       const local = owner?.chatId === previous.id && owner.requestId === record.requestId
+      // Compensation is itself authoritative: restored story and failed receipt
+      // must share a transaction, including the bounded rollback path.
+      if (local && record.kind === 'rollbackTurn' && metadata.source === 'rollback.abort') {
+        if (!['committed','projecting'].includes(record.status)) throw new Error('对话操作已失效，拒绝迟到写入')
+        record.status='failed';record.error='回退未完成，原剧情已恢复';record.updatedAt=now()
+        delete record.resultId;delete record.result
+        next.dialogueRevision++
+      }
       const direct = local && COMMITS[record.kind]?.includes(metadata.source)
       const replayCommit = record.kind === 'replayTurn' && metadata.source === 'foreground.commit' &&
-        Object.values(next.nativeCommits || {}).some(commit=>commit?.requestId === record.requestId)
+        Object.entries(next.nativeCommits || {}).some(([key,commit])=>commit?.requestId === record.requestId &&
+          !isDeepStrictEqual(commit,previous.nativeCommits?.[key]))
       if (direct || replayCommit) {
         if (record.status !== 'running') throw new Error('对话操作已失效，拒绝迟到写入')
         record.status='committed';record.committedAt=now();record.resultId='dialogue:'+record.requestId
         if (metadata.dialogueResult) record.result=structuredClone(metadata.dialogueResult)
+        if (record.kind === 'replayTurn') record.result={...record.result,replayed:true}
+        if (record.kind === 'undoRollbackTurn') record.result={...record.result,undoneRollback:true}
         next.dialogueRevision++
       }
     }
@@ -59,19 +119,21 @@ export function createDialogueCommands({read,forSession,update,session,project,r
   }
   async function state(chatId, requestId, mutate) {
     return update(chatId,current=>{
-      const record=entries(current)[requestId]
+      const record=recordOf(current,requestId)
       if (!record) throw new Error('找不到持久对话操作')
       mutate(record,current);record.updatedAt=now()
       return current
     },{source:'dialogue.command.state',touchUpdatedAt:false})
   }
   async function response(chatId, requestId) {
-    const chat=await read(chatId),record=entries(chat)[requestId]
+    const chat=await read(chatId),record=recordOf(chat,requestId)
     return record ? {command:publicRecord(record),view:await present(chat),...(record.result?{operationResult:structuredClone(record.result)}:{})} : null
   }
   async function rejectBeforeAcceptance(chat,envelope,hash,error) {
     await update(chat.id,current=>{
-      if(!entries(current)[envelope.requestId]) current.dialogueCommands={schema:1,entries:{...entries(current),[envelope.requestId]:{
+      const existing=recordOf(current,envelope.requestId)
+      if(existing && existing.hash!==hash) throw new Error('同一请求身份对应了不同参数')
+      if(!recordOf(current,envelope.requestId)) current.dialogueCommands={schema:1,entries:{...entries(current),[envelope.requestId]:{
         requestId:envelope.requestId,sessionId:chat.sessionId,kind:envelope.kind,target:envelope.target,hash,
         status:'failed',error:String(error.message || '操作未接受'),createdAt:now(),updatedAt:now()
       }}}
@@ -80,7 +142,7 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     return response(chat.id,envelope.requestId)
   }
   async function finish(chatId,requestId) {
-    const chat=await read(chatId),record=entries(chat)[requestId]
+    const chat=await read(chatId),record=recordOf(chat,requestId)
     if (!record || TERMINAL.has(record.status)) return response(chatId,requestId)
     if (['committed','projecting'].includes(record.status)) {
       try {
@@ -97,9 +159,10 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     return response(chatId,requestId)
   }
   async function query(sessionId,requestId) {
+    assertRequestId(requestId)
     const chat=await forSession(sessionId)
     if(!chat) throw new Error('会话不存在')
-    const record=entries(chat)[requestId]
+    const record=recordOf(chat,requestId)
     if(!record) return null
     if(record.sessionId!==sessionId) throw new Error('对话操作会话不匹配')
     const live=active.get(chat.id)
@@ -110,30 +173,32 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     try { return await job } finally { if(recovering.get(chat.id)===job)recovering.delete(chat.id) }
   }
   async function run(sessionId,envelope,execute) {
-    if(!envelope || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(envelope.requestId||'')) throw new Error('手机对话写操作缺少有效requestId')
+    assertRequestId(envelope?.requestId)
     if(!KINDS.has(envelope.kind)) throw new Error('不支持的对话操作')
     const chat=await forSession(sessionId)
     if(!chat) throw new Error('会话不存在')
     if(envelope.target?.chatId!==chat.id || envelope.target?.sessionId!==sessionId) throw new Error('对话操作目标会话不匹配')
     const hash=digest([envelope.kind,envelope.target,envelope.payload??{}]),requestId=envelope.requestId
+    const old=recordOf(chat,requestId)
+    if(old && old.hash!==hash) throw new Error('同一请求身份对应了不同参数')
     const inflight=active.get(chat.id)
     if(inflight) {
-      if(inflight.requestId!==requestId) return rejectBeforeAcceptance(chat,envelope,hash,new Error('当前对话有未完成操作，请等待或查询结果'))
+      if(inflight.requestId!==requestId) return old ? query(sessionId,requestId) : rejectBeforeAcceptance(chat,envelope,hash,new Error('当前对话有未完成操作，请等待或查询结果'))
       if(inflight.hash!==hash) throw new Error('同一请求身份对应了不同参数')
       return inflight.promise
     }
-    const old=entries(chat)[requestId]
     if(old) {
       if(old.hash!==hash) throw new Error('同一请求身份对应了不同参数')
       const live=active.get(chat.id)
       return live?.requestId===requestId ? live.promise : query(sessionId,requestId)
     }
+    if(inputReservations.has(sessionId)) return rejectBeforeAcceptance(chat,envelope,hash,new Error('前台输入正在进入队列，请等待完成'))
     let resolve,reject
     const promise=new Promise((done,fail)=>{resolve=done;reject=fail})
     // Attach a rejection observer immediately; the creator awaits this same promise.
     promise.catch(()=>{})
     active.set(chat.id,{requestId,hash,promise})
-    void scope.run({chatId:chat.id,requestId},async()=>{
+    void scope.run({chatId:chat.id,sessionId,requestId,kind:envelope.kind},async()=>{
       try {
         await update(chat.id,current=>{
           if(Object.values(entries(current)).some(r=>!TERMINAL.has(r.status))) throw new Error('当前对话有待恢复操作，请先查询结果')
@@ -143,19 +208,19 @@ export function createDialogueCommands({read,forSession,update,session,project,r
           return current
         },{source:'dialogue.command.state',touchUpdatedAt:false})
         const result=await execute()
-        let after=await read(chat.id),record=entries(after)[requestId]
+        let after=await read(chat.id),record=recordOf(after,requestId)
         if(record?.status==='running') {
           // A body save can legitimately be a no-op. A failed/aborted model
           // replay without a foreground commit is not a successful new round.
           await state(chat.id,requestId,r=>{r.status=envelope.kind==='saveBodyEdit'?'completed':'interrupted';r.resultId='dialogue:'+requestId;r.error=r.status==='completed'?'':'操作未提交新剧情，请核对后手动重试'})
         }
-        record=entries(await read(chat.id))[requestId]
+        record=recordOf(await read(chat.id),requestId)
         if(result?.view) await state(chat.id,requestId,r=>{
-          r.result={...(r.result||{}),...Object.fromEntries(['clearedInput','replayed','undoneRollback'].filter(k=>result.view[k]!==undefined).map(k=>[k,result.view[k]]))}
+          r.result={...(r.result||{}),...Object.fromEntries(['clearedInput','clearedIncompleteTurns','replayed','undoneRollback'].filter(k=>result.view[k]!==undefined).map(k=>[k,result.view[k]]))}
         })
         resolve(await finish(chat.id,requestId))
       } catch(error) {
-        const record=entries(await read(chat.id))[requestId]
+        const record=recordOf(await read(chat.id),requestId)
         if(record && ['committed','projecting'].includes(record.status)) resolve(await finish(chat.id,requestId))
         else {
           if(record && !TERMINAL.has(record.status)) {
@@ -176,5 +241,5 @@ export function createDialogueCommands({read,forSession,update,session,project,r
       message.source.regenerationId===chat.regenRecovery?.id) return
     throw new Error('对话操作尚未确认，请先恢复或查询结果，再发送新消息')
   }
-  return Object.freeze({run,query,decorateHeader,assertInput,target:dialogueTarget,context:()=>scope.getStore()})
+  return Object.freeze({run,query,admitInput,decorateHeader,assertInput,target:dialogueTarget,context:()=>scope.getStore()})
 }
