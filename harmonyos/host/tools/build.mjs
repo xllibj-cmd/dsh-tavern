@@ -33,8 +33,9 @@ function run(args) {
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status || 1);
 }
+run([path.join(project, '../../bin/build-tavern-client.mjs'), '--check']);
 run(['tools/prepare-runtime.mjs']);
-run(['tools/prepare-reliability-runtime.mjs']);
+run(['tools/prepare-daily-runtime.mjs']);
 run(['tools/package-runtime-payload.mjs']);
 const nativeLibraries = readdirSync(path.join(project, 'entry/libs/arm64-v8a'));
 if (nativeLibraries.length !== 1 || nativeLibraries[0] !== 'libnode.so.137') {

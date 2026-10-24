@@ -16,9 +16,10 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DAILY_RUNTIME_SOURCE } from './prepare-daily-runtime.mjs';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
-const defaultSource = '/private/tmp/dsh-harmony-runtime-v14';
+const defaultSource = DAILY_RUNTIME_SOURCE;
 const defaultDestination = path.join(
   repository,
   'harmonyos/host/entry/src/main/resources/rawfile/runtime-payload'
@@ -43,6 +44,64 @@ function assertNoOverlap(source, destination) {
   for (const protectedPath of protectedPaths) {
     if (contains(protectedPath, destination) || contains(destination, protectedPath)) {
       throw new Error('Protected P2 runtime path: ' + destination);
+    }
+  }
+}
+
+function assertRepositoryMirror(source, relative, repositoryRelative, options = {}) {
+  const runtimeRoot = path.join(source, relative);
+  const repositoryRoot = path.join(repository, repositoryRelative);
+  for (const root of [runtimeRoot, repositoryRoot]) {
+    if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error('RUNTIME_SOURCE_DRIFT: missing mirror ' + root);
+  }
+  const forbidden = new Set(['.git', '.bin', '.pnpm', '.DS_Store', '.env', '.npmrc', '.yarnrc', '.yarnrc.yml', 'coverage', 'tests', 'test']);
+  function collect(root) {
+    const files = new Map();
+    function walk(directory) {
+      for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (forbidden.has(entry.name)) continue;
+        if (options.omitModules && entry.isDirectory() && entry.name === 'node_modules') continue;
+        const filename = path.join(directory, entry.name);
+        if (entry.isSymbolicLink()) throw new Error('RUNTIME_SOURCE_DRIFT: link in ' + filename);
+        if (entry.isDirectory()) { walk(filename); continue; }
+        if (!entry.isFile()) throw new Error('RUNTIME_SOURCE_DRIFT: special file ' + filename);
+        files.set(path.relative(root, filename).split(path.sep).join('/'), digest(readFileSync(filename)));
+      }
+    }
+    walk(root);
+    return files;
+  }
+  const runtimeFiles = collect(runtimeRoot);
+  const repositoryFiles = collect(repositoryRoot);
+  if (runtimeFiles.size !== repositoryFiles.size) {
+    throw new Error(`RUNTIME_SOURCE_DRIFT: ${relative} count ${runtimeFiles.size} != ${repositoryFiles.size}`);
+  }
+  for (const [name, expected] of repositoryFiles) {
+    if (runtimeFiles.get(name) !== expected) throw new Error('RUNTIME_SOURCE_DRIFT: ' + relative + '/' + name);
+  }
+}
+
+export function assertRuntimeMatchesRepository(source) {
+  const aggregate = 'node_modules/dsh-profile-tavern';
+  for (const name of ['lib', 'prompts']) {
+    assertRepositoryMirror(source, `${aggregate}/tavern-plugin/${name}`, `tavern-plugin/${name}`);
+  }
+  for (const name of ['dsh-tavern-remote', 'dsh-better-sidebar', 'dsh-dream-skin', 'dsh-image-gen', 'dsh-tavern-card-memory']) {
+    assertRepositoryMirror(source, `${aggregate}/tavern-plugin/packages/${name}`, `tavern-plugin/packages/${name}`);
+  }
+  assertRepositoryMirror(source, 'node_modules/dsh-web-mobile', 'node_modules/dsh-web-mobile', { omitModules: true });
+  for (const [runtimeFile, repositoryFile] of [
+    [`${aggregate}/tavern-plugin/package.json`, 'tavern-plugin/package.json'],
+    [`${aggregate}/tavern-plugin/cordis.patch.yml`, 'tavern-plugin/cordis.patch.yml'],
+    [`${aggregate}/plugin.patch.yml`, 'plugin.patch.yml'],
+    [`${aggregate}/cordis.patch.yml`, 'cordis.patch.yml'],
+    [`${aggregate}/LICENSE`, 'LICENSE'],
+    [`${aggregate}/config/dsh-compatibility.json`, 'config/dsh-compatibility.json'],
+    [`${aggregate}/config/plugin-web.patch.yml`, 'config/plugin-web.patch.yml'],
+    [`${aggregate}/config/plugin-web.LICENSE`, 'config/plugin-web.LICENSE']
+  ]) {
+    if (digest(readFileSync(path.join(source, runtimeFile))) !== digest(readFileSync(path.join(repository, repositoryFile)))) {
+      throw new Error('RUNTIME_SOURCE_DRIFT: ' + runtimeFile);
     }
   }
 }
@@ -152,7 +211,7 @@ export async function packageRuntimePayload(options = {}) {
   const destination = path.resolve(options.destination || defaultDestination);
   const archiveName = options.archiveName || 'runtime-payload.tar.gz';
   const manifestName = options.manifestName || 'runtime-payload.json';
-  const runtimeSequence = Number.isInteger(options.runtimeSequence) ? options.runtimeSequence : 14;
+  const runtimeSequence = Number.isInteger(options.runtimeSequence) ? options.runtimeSequence : 15;
   assertPublicName(archiveName);
   assertPublicName(manifestName);
   if (archiveName === manifestName || archiveName + '.tmp' === manifestName || manifestName + '.tmp' === archiveName) throw new Error('Conflicting payload output names');
@@ -172,6 +231,9 @@ export async function packageRuntimePayload(options = {}) {
   if (!Number.isSafeInteger(runtimeManifest.files) || runtimeManifest.files < 1
       || !Number.isSafeInteger(runtimeManifest.bytes) || runtimeManifest.bytes < 0
       || !/^[a-f0-9]{64}$/.test(runtimeManifest.treeSha256 || '')) throw new Error('Invalid runtime inventory');
+  if (runtimeManifest.refresh?.strategy === 'repository-owned-code-refresh-v1') {
+    assertRuntimeMatchesRepository(source);
+  }
   const entries = collectEntries(source, runtimeManifest);
   const files = entries.filter(entry => !entry.isDirectory && entry.relative !== 'runtime-manifest.json');
   if (files.length === 0) throw new Error('Runtime payload is empty');
@@ -288,6 +350,7 @@ export async function packageRuntimePayload(options = {}) {
       manifestSha256: digest(manifestContent),
     },
     profile: runtimeManifest.profile,
+    ...(runtimeManifest.refresh === undefined ? {} : { runtimeRefresh: runtimeManifest.refresh }),
   };
 
   renameSync(temporaryArchive, archivePath);

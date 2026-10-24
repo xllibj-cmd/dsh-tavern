@@ -20,7 +20,10 @@ const repository = fileURLToPath(new URL('../../../', import.meta.url))
 const toolchain = path.join(repository, 'output/harmonyos-toolchain')
 const payload = fileURLToPath(new URL('../payload/', import.meta.url))
 const digest = value => createHash('sha256').update(value).digest('hex')
-const json = filename => JSON.parse(readFileSync(filename, 'utf8'))
+function json(filename) {
+  try { return JSON.parse(readFileSync(filename, 'utf8')) }
+  catch (error) { throw new Error('Invalid staged JSON ' + filename + ': ' + error.message) }
+}
 const writeJson = (filename, value) => writeFileSync(filename, JSON.stringify(value, null, 2) + '\n')
 
 // Resolve existing ancestors as well: a symlinked output parent must not alias P2.

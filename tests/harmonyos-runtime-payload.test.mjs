@@ -118,6 +118,29 @@ test('payload records host compatibility, git revision and staged dependency loc
   assert.equal(payload.tavernLockSha256, staged.tavernLockSha256);
 });
 
+test('repository refresh marker makes stale plugin or mobile code fail before packaging', async t => {
+  const root = await mkdtemp(path.join(realpathSync(tmpdir()), 'payload-source-drift-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'source');
+  const staged = await createRuntimeTree(source);
+  staged.refresh = { schema: 1, strategy: 'repository-owned-code-refresh-v1', refreshedRevision: 'test' };
+  await writeFile(path.join(source, 'runtime-manifest.json'), JSON.stringify(staged));
+  await assert.rejects(packageRuntimePayload({ source, destination: path.join(root, 'payload') }),
+    /RUNTIME_SOURCE_DRIFT/);
+  assert.equal(existsSync(path.join(root, 'payload/runtime-payload.tar.gz')), false);
+});
+
+test('daily build uses the v15 refresh source and checks the generated client before packaging', async () => {
+  const { DAILY_RUNTIME_SOURCE } = await import('../harmonyos/host/tools/prepare-daily-runtime.mjs');
+  const build = await readFile(new URL('../harmonyos/host/tools/build.mjs', import.meta.url), 'utf8');
+  const packer = await readFile(new URL('../harmonyos/host/tools/package-runtime-payload.mjs', import.meta.url), 'utf8');
+  assert.equal(DAILY_RUNTIME_SOURCE, '/private/tmp/dsh-harmony-runtime-v15');
+  assert.match(build, /build-tavern-client\.mjs.*--check/);
+  assert.match(build, /prepare-daily-runtime\.mjs/);
+  assert.match(packer, /defaultSource = DAILY_RUNTIME_SOURCE/);
+  assert.ok(packer.includes('options.runtimeSequence) ? options.runtimeSequence : 15'));
+});
+
 test('packer rejects symlink roots/ancestors, linked manifests, output traversal and secret filenames', async t => {
   const { symlink, unlink } = await import('node:fs/promises');
   const root = await mkdtemp(path.join(realpathSync(tmpdir()), 'payload-guards-'));
