@@ -98,6 +98,18 @@ test('生成结果已保存但任务完成回执丢失，恢复直接采用结�
   assert.deepEqual((await service.sync('s', { requestId: 'r' })).task.result.candidates.choices, ['已保存'])
 })
 
+test('显式禁止排队恢复时不自动调用模型，任务保留给玩家手动重试', async t => {
+  const h = await harness(t)
+  let prepares = 0
+  const service = h.create({ async prepare() { prepares++; throw new Error('不应自动启动') } })
+  await h.seed.submit('c', { kind: 'candidate', requestId: 'queued', input: request })
+  await service.recover(['c'], { scheduleQueued: false })
+  const synced = await service.sync('s', { requestId: 'queued' })
+  assert.equal(synced.task.status, 'queued')
+  assert.equal(synced.task.busy, true)
+  assert.equal(prepares, 0)
+})
+
 test('已有生成操作不会执行第二次，旧结果及空会话投影保持兼容', async t => {
   const h = await harness(t)
   const service = h.create({ async prepare() { return { created: false, operationId: 'op', execute() { assert.fail('不执行已有操作') } } } })

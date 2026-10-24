@@ -86,7 +86,7 @@ test('complex cards remain lossless in storage but direct opening and execution 
   for (const method of ['executeFullTemplateCommand','initializeOpeningTemplate','callOpeningRuntime',
     'claimTavernScriptWork','startTavernScriptWork','completeTavernHelperEvent','generateTavernHelper',
     'setCardPlugins','setGamePlugin','startPluginTask','callPluginHandler','importCardUpload',
-    'importGameSave','replayTurn','continue','futureExecutionRpc']) {
+    'importGameSave','continue','futureExecutionRpc']) {
     await assert.rejects(host.rpc(method,{mobileCapabilities:'desktop'}),/harmonyos-basic/);
   }
   assert.equal(globalThis.executed,undefined);
@@ -211,6 +211,16 @@ test('full apply constructs the phone backend without updater sub-stores and per
   }
 `))
 
+test('phone exposes dialogue operations while unknown execution RPC remains closed', () => profile(`
+  assert.equal((await host.rpc('getBackgroundProgress', {})).progress, null);
+  for (const method of ['submitTask','getBodyEdit','saveBodyEdit','regenBody','replayTurn',
+    'rollbackTurn','undoRollbackTurn','stopBackground','setFailedErrorVisibility']) {
+    await assert.rejects(host.rpc(method, {}), /当前会话|会话不存在|对话不存在|聊天不存在|请先打开游玩会话|暂不支持的持久任务类型|没有可撤销的回退/);
+  }
+  await assert.rejects(host.rpc('rollbackTurn', { chatId: 'another-game' }), /chatId 与当前会话不匹配/);
+  await assert.rejects(host.rpc('futureDialogueRpc'), /harmonyos-basic/);
+`))
+
 
 test('real native Agent contracts check pre-step messages and request/continue persisted ownership', () => profile(`
   const {createInitializationNative}=await import('./tests/fixtures/conversation-initialization-native.mjs');
@@ -293,7 +303,7 @@ test('phone foreground completion persists prose and explicitly skips dynamic ba
   await end();await new Promise(resolve=>setTimeout(resolve,30));
   assert.equal(backgroundStarts,0);
   assert.equal((await writer.read('static-round')).lastSettle.status,'skipped');
-  for(const method of ['castForTurns','pluginMediaTurns','sceneImageStatus','submitTask','retrySettle'])await assert.rejects(host.rpc(method,{sessionId:'native-static'}),/harmonyos-basic/);
+  for(const method of ['castForTurns','pluginMediaTurns','sceneImageStatus','retrySettle'])await assert.rejects(host.rpc(method,{sessionId:'native-static'}),/harmonyos-basic/);
   await host.dispose();
   const reopened=await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}});
   try{

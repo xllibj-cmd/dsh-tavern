@@ -4225,6 +4225,9 @@ export async function apply(ctx, config = {}) {
       await syncChatSummary(chat)
     }
     if (mobileBasic) {
+      // Reconcile durable candidate bookkeeping without silently starting a
+      // billable model request after a restart; the player retries explicitly.
+      await candidateTasks.recover(activeChatIds, { scheduleQueued: false })
       for (const chatId of activeChatIds) await queueSettlement(chatId)
       return
     }
@@ -4334,9 +4337,16 @@ export async function apply(ctx, config = {}) {
         'getConversationBackgroundModel', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
         'startChat', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
-        'createOpeningPreparation', 'retainOpeningPreparation', 'releaseOpeningPreparation', 'saveOpeningSelection'])
+        'createOpeningPreparation', 'retainOpeningPreparation', 'releaseOpeningPreparation', 'saveOpeningSelection',
+        'submitTask', 'getBodyEdit', 'saveBodyEdit', 'regenBody', 'replayTurn', 'rollbackTurn',
+        'undoRollbackTurn', 'stopBackground', 'getBackgroundProgress', 'setFailedErrorVisibility'])
       if (!allowed.has(method)) mobileCapabilities.deny('RPC ' + method + ' 未获静态能力许可')
       if (args?.sessionId && !['importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
+      // The phone owns one chat per native session. A desktop caller may pass a
+      // chatId, but it must name exactly that session's chat, never another game.
+      if (str(args?.chatId) !== '' && (await chatForSession(str(args?.sessionId)))?.id !== str(args.chatId)) {
+        mobileCapabilities.deny('chatId 与当前会话不匹配')
+      }
       if (method === 'createOpeningPreparation') await assertMobilePlay(args?.path)
       if (method === 'importWorldBook') mobileCapabilities.assertContent(JSON.parse(str(args?.payload?.text)))
     }
