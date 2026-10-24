@@ -1,0 +1,192 @@
+{
+  "schema": 1,
+  "date": "2026-10-24",
+  "stageComplete": true,
+  "device": {
+    "sameDeviceConfirmedByUser": true,
+    "system": "OpenHarmony 7.0.0.111(SP8C00E100R5P6)",
+    "bundle": "io.github.flizzywine.dshtavern.host",
+    "profileType": "debug"
+  },
+  "install": {
+    "mode": "same-bundle same-signature covering install; no uninstall/clear/data migration",
+    "hapSha256": "b69918fdeb74160e5e9fbbd8108014164630c68a533e730d7fcfe4d611507043",
+    "systemResult": "install bundle successfully",
+    "preinstall": {
+      "phase": "confirmed",
+      "current": "dsh-tavern-runtime-v14-e5c6b326",
+      "previous": "dsh-tavern-runtime-v13-638612b6"
+    },
+    "postinstall": {
+      "phase": "confirmed",
+      "current": "dsh-tavern-runtime-v15-152ccfe0",
+      "previous": "dsh-tavern-runtime-v14-e5c6b326",
+      "attempts": 2,
+      "errorCode": ""
+    }
+  },
+  "upgradeFirstStart": {
+    "status": "passed",
+    "budgetMs": 180000,
+    "elapsedMs": 51668.17658299999,
+    "runtimeInstallStageMs": 36867,
+    "manualReconnect": false,
+    "collectorAcceptedFalseExplanation": "deliberate one-run output; collector requires five runs for accepted=true"
+  },
+  "fiveColdStarts": {
+    "accepted": true,
+    "budgetMsPerRun": 60000,
+    "samples": [
+      {
+        "status": "passed",
+        "coldStartId": "b93ac8e4-d175-4392-b498-e173dba234d0",
+        "elapsedMs": 17610.166959000002,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "46183"
+        ],
+        "metricsColdStartId": "b93ac8e4-d175-4392-b498-e173dba234d0",
+        "stage": "ready",
+        "bootId": "72c85af9-1838-49df-ace5-0430b2772835",
+        "runtimeInstallStageMs": 4223
+      },
+      {
+        "status": "passed",
+        "coldStartId": "563d3261-14c7-4342-811f-41e14ad893f2",
+        "elapsedMs": 17958.019959000005,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "46993"
+        ],
+        "metricsColdStartId": "563d3261-14c7-4342-811f-41e14ad893f2",
+        "stage": "ready",
+        "bootId": "4e1235de-3034-4039-8c7a-c01b6160d31c",
+        "runtimeInstallStageMs": 3998
+      },
+      {
+        "status": "passed",
+        "coldStartId": "fd57b992-b7dc-4bbb-acbf-baab6daeb6f8",
+        "elapsedMs": 16350.433583000005,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "47633"
+        ],
+        "metricsColdStartId": "fd57b992-b7dc-4bbb-acbf-baab6daeb6f8",
+        "stage": "ready",
+        "bootId": "a75902dc-18d5-4c62-99a2-8f1387813ee7",
+        "runtimeInstallStageMs": 3666
+      },
+      {
+        "status": "passed",
+        "coldStartId": "4677a59c-fb8e-4327-b735-30fe2aead3f8",
+        "elapsedMs": 17308.41633300001,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "48160"
+        ],
+        "metricsColdStartId": "4677a59c-fb8e-4327-b735-30fe2aead3f8",
+        "stage": "ready",
+        "bootId": "9a6b1e59-457a-4535-8606-e7fc306afd47",
+        "runtimeInstallStageMs": 3720
+      },
+      {
+        "status": "passed",
+        "coldStartId": "2dd616b9-c3bd-4203-81b0-b4e722e0f267",
+        "elapsedMs": 15463.418375000008,
+        "frontendReady": true,
+        "manualReconnect": false,
+        "processStopped": true,
+        "processStarted": true,
+        "processIds": [
+          "48803"
+        ],
+        "metricsColdStartId": "2dd616b9-c3bd-4203-81b0-b4e722e0f267",
+        "stage": "ready",
+        "bootId": "3421fd16-7ab6-434d-9d0c-7f76e343a912",
+        "runtimeInstallStageMs": 3469
+      }
+    ],
+    "latestExplicitVerifyMs": 3453,
+    "verificationPolicy": "full runtime tree verification before Node on every start; runtime-install stage is included in elapsed time"
+  },
+  "restartRecovery": {
+    "status": "passed",
+    "budgetMs": 60000,
+    "elapsedMs": 18410.913375,
+    "collectorAcceptedFalseExplanation": "deliberate one-run output; collector requires five runs for accepted=true"
+  },
+  "backgroundReturn": {
+    "status": "passed",
+    "pidUnchanged": true,
+    "pid": "48803",
+    "bootIdUnchanged": true,
+    "hostDirectoryUnchanged": true,
+    "frontendReturnedByAbilityStart": true
+  },
+  "portraitUi": {
+    "bounds": "1320x2232",
+    "nodeRunning": true,
+    "frontendMounted": true,
+    "nativeStatusEntryVisible": true,
+    "temporaryAccessibilityDumpsDeleted": true,
+    "authenticatedUrlRetained": false
+  },
+  "manualAcceptance": {
+    "source": "direct user confirmation in current conversation",
+    "jsonCard": {
+      "file": "dsh-daily-json-card.json",
+      "result": "导入成功，看到新卡"
+    },
+    "worldbook": {
+      "file": "dsh-daily-worldbook.json",
+      "result": "导入成功且系统选择器只显示JSON"
+    },
+    "pngCard": {
+      "file": "dsh-daily-png-card.png",
+      "result": "导入成功，看到PNG卡/头像"
+    },
+    "badJson": {
+      "file": "dsh-daily-bad.json",
+      "result": "明确报错且原数据完好"
+    },
+    "duplicateJson": {
+      "file": "dsh-daily-json-card.json repeated",
+      "result": "提示重复且原卡完好"
+    },
+    "binding": "日常验证静态世界书已绑定新卡并进入开场",
+    "keyboardOrientation": "横竖屏和中文键盘均正常，未发送草稿保留",
+    "realModel": {
+      "userActivelySent": true,
+      "streamingVisible": true,
+      "stopEffective": true,
+      "resendAfterStop": true,
+      "rotationDuringGeneration": true,
+      "duplicateSendObserved": false,
+      "worldbookEffectObserved": true,
+      "credentialsReadByAgent": false
+    },
+    "restartRecovery": "强停重开后新卡、世界书绑定、停止轮次和完整回复历史全部恢复且无重复丢失",
+    "legacyNormalLibrary": "旧鸿蒙测试·城门旅人卡、世界书和历史均正常"
+  },
+  "normalLibraryContentsRead": false,
+  "modelCredentialsReadOrFilled": false,
+  "uninstallOrClearData": false,
+  "source": {
+    "hapRuntimeCodeRevision": "32ca4b3d",
+    "importRotationRevision": "04f5e45a",
+    "developerBaselineRevision": "81f3f3db",
+    "developerBaselineNotInHap": true
+  }
+}

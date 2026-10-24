@@ -1,0 +1,179 @@
+{
+  "schema": 1,
+  "date": "2026-10-24",
+  "stageComplete": true,
+  "source": {
+    "baselineRevision": "e1bddfcf6f895018bd229f02701b896661109364",
+    "importRotationRevision": "04f5e45a",
+    "runtimePipelineRevision": "32ca4b3d",
+    "finalDocumentationRevision": "documentation-only commit after 32ca4b3d; not embedded in the HAP",
+    "payloadManifestSourceRevision": "32ca4b3dae0f8aa24ccc12ea225d3c88b215d21c",
+    "developerBaselineRevision": "81f3f3db",
+    "developerBaselineScope": "pins local v14 archive and documentation only; not embedded in the installed HAP"
+  },
+  "build": {
+    "hapSha256": "b69918fdeb74160e5e9fbbd8108014164630c68a533e730d7fcfe4d611507043",
+    "hapBytes": 188389713,
+    "sdkVerifyApp": "verify-app success; codesign block and SHA-256 digest passed",
+    "certificateSha256": "15ff5a2ba19e4b6747ce08ab3f8ddf9c2c4d367bf7d269ce4ec060c1ab74f003",
+    "profileType": "debug",
+    "bootstrapArtifact": {
+      "status": "passed",
+      "files": 13,
+      "bytes": 144502
+    },
+    "arktsWarnings": "function-may-throw warnings retained; not treated as runtime evidence"
+  },
+  "runtime": {
+    "runtimeDirectory": "dsh-tavern-runtime-v15-152ccfe0",
+    "archiveSha256": "152ccfe0f2dbc7936c95b87e8b91e05aa32410aca9934446ef476d39de30d464",
+    "files": 31230,
+    "bytes": 260444199,
+    "treeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9",
+    "repositoryMirrorGate": "RUNTIME_SOURCE_DRIFT enforced for refresh marker",
+    "baselineArchive": "output/harmonyos-toolchain/daily-v15/baseline-v14-runtime-payload.tar.gz",
+    "baselineArchiveSha256": "e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff",
+    "baselineRebuild": "passed from pinned archive after deleting the temporary v15 source; repository mirror passed"
+  },
+  "tests": {
+    "focusedAutomated": {
+      "pass": 43,
+      "fail": 0,
+      "skip": 0,
+      "files": [
+        "harmonyos-probe-project",
+        "harmonyos-runtime-payload",
+        "harmonyos-runtime-ui"
+      ]
+    },
+    "realBusinessExplicit": {
+      "pass": 3,
+      "fail": 0,
+      "skip": 0
+    },
+    "totalPass": 46,
+    "fullRepositorySuiteRun": false,
+    "browserLayoutFixture": "not run because development host packages were unavailable; device keyboard/orientation acceptance covered the stage boundary"
+  },
+  "realBusinessUpgradeFallback": {
+    "status": "passed",
+    "sourceRuntime": "/private/tmp/dsh-harmony-runtime-v15",
+    "boundaries": [
+      "macOS real app-boot/Tavern/Chromium/native Session; synthetic model only",
+      "upgrade payloads have identical tar/code; gzip transport identity differs",
+      "no HarmonyOS device/native watchdog or production model validation",
+      "two fallback cold boots, not the full five-run daily acceptance",
+      "no extraction power-loss or deadline fault injection in this business suite"
+    ],
+    "phases": [
+      {
+        "name": "baseline",
+        "status": "passed",
+        "pid": 72170,
+        "readyMs": 10324,
+        "phase": "confirmed",
+        "current": "dsh-tavern-runtime-v15-152ccfe0",
+        "previous": null,
+        "attempts": 1,
+        "verifyMs": 1012,
+        "business": {
+          "cards": 1,
+          "staticWorldbooks": 1,
+          "savedSessions": 1,
+          "nativeChatIdsPreserved": true,
+          "syntheticReply": true,
+          "worldbookReachedModel": true
+        }
+      },
+      {
+        "name": "upgrade",
+        "status": "passed",
+        "pid": 72201,
+        "readyMs": 9665,
+        "phase": "confirmed",
+        "current": "dsh-tavern-runtime-v16-bb6f8594",
+        "previous": "dsh-tavern-runtime-v15-152ccfe0",
+        "attempts": 2,
+        "verifyMs": 1134,
+        "business": {
+          "cards": 1,
+          "staticWorldbooks": 1,
+          "savedSessions": 1,
+          "nativeChatIdsPreserved": true,
+          "syntheticReply": false,
+          "worldbookReachedModel": false
+        }
+      },
+      {
+        "name": "unconfirmed",
+        "status": "passed",
+        "pid": 72231,
+        "readyMs": null,
+        "phase": "booting",
+        "current": "dsh-tavern-runtime-v16-bb6f8594",
+        "previous": null,
+        "attempts": 3,
+        "verifyMs": null,
+        "business": null
+      },
+      {
+        "name": "fallback",
+        "status": "passed",
+        "pid": 72240,
+        "readyMs": 4891,
+        "phase": "failed",
+        "current": "dsh-tavern-runtime-v16-bb6f8594",
+        "previous": "dsh-tavern-runtime-v15-152ccfe0",
+        "attempts": 3,
+        "verifyMs": 1602,
+        "business": {
+          "cards": 1,
+          "staticWorldbooks": 1,
+          "savedSessions": 1,
+          "nativeChatIdsPreserved": true,
+          "syntheticReply": false,
+          "worldbookReachedModel": false
+        }
+      },
+      {
+        "name": "blocked-again",
+        "status": "passed",
+        "pid": 72254,
+        "readyMs": 4377,
+        "phase": "failed",
+        "current": "dsh-tavern-runtime-v16-bb6f8594",
+        "previous": "dsh-tavern-runtime-v15-152ccfe0",
+        "attempts": 3,
+        "verifyMs": 1030,
+        "business": {
+          "cards": 1,
+          "staticWorldbooks": 1,
+          "savedSessions": 1,
+          "nativeChatIdsPreserved": true,
+          "syntheticReply": false,
+          "worldbookReachedModel": false
+        }
+      }
+    ],
+    "payloadIdentities": [
+      {
+        "runtimeDirectory": "dsh-tavern-runtime-v15-152ccfe0",
+        "archiveSha256": "152ccfe0f2dbc7936c95b87e8b91e05aa32410aca9934446ef476d39de30d464",
+        "treeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9"
+      },
+      {
+        "runtimeDirectory": "dsh-tavern-runtime-v16-bb6f8594",
+        "archiveSha256": "bb6f859449a3e3ea8b1332ae367e35a6df2f06ab4c907a6bb77200e092ea3eac",
+        "treeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9"
+      },
+      {
+        "runtimeDirectory": "dsh-tavern-runtime-v17-7800c703",
+        "archiveSha256": "7800c7038f9e5b9e3a5f06e045d0c726b2a7af9742e8b14bba8d23cf895f9596",
+        "treeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9"
+      }
+    ]
+  },
+  "knownUnpassedOutsideStage": "existing heavy materialization case remains ETIMEDOUT at unchanged 120000ms; not hidden or expanded",
+  "secretsRead": false,
+  "pushed": false
+}
