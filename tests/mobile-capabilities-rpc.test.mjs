@@ -232,11 +232,23 @@ test('full apply constructs the phone backend without updater sub-stores and per
   }
 `))
 
-test('phone exposes dialogue operations while unknown execution RPC remains closed', () => profile(`
+test('phone dialogue allowlist retains the native patch gate and keeps unknown execution RPC closed', () => profile(`
   assert.equal((await host.rpc('getBackgroundProgress', {})).progress, null);
+  const patch = (await host.rpc('getSessionPatchStatus')).patch;
+  const replacementMethods = new Set(['getBodyEdit','saveBodyEdit','regenBody','replayTurn','rollbackTurn']);
+  if (patch.status === 'failed') {
+    // This deliberately minimal HTTP fixture has no native JSONL persistence.
+    // A pinned host must fail closed here; actual native writes are covered by
+    // body-editor-native and regeneration-recovery with a real Session/store.
+    assert.equal(patch.reason, '宿主没有 JSONL 会话存储，不能安装补丁');
+  }
   for (const method of ['submitTask','getBodyEdit','saveBodyEdit','regenBody','replayTurn',
     'rollbackTurn','undoRollbackTurn','stopBackground','setFailedErrorVisibility']) {
-    await assert.rejects(host.rpc(method, {}), /当前会话|会话不存在|对话不存在|聊天不存在|请先打开游玩会话|暂不支持的持久任务类型|没有可撤销的回退/);
+    if (patch.status === 'failed' && replacementMethods.has(method)) {
+      await assert.rejects(host.rpc(method, {}), error => error.message.includes(patch.reason));
+    } else {
+      await assert.rejects(host.rpc(method, {}), /当前会话|会话不存在|对话不存在|聊天不存在|请先打开游玩会话|暂不支持的持久任务类型|没有可撤销的回退/);
+    }
   }
   await assert.rejects(host.rpc('rollbackTurn', { chatId: 'another-game' }), /chatId 与当前会话不匹配/);
   await assert.rejects(host.rpc('futureDialogueRpc'), /harmonyos-basic/);
