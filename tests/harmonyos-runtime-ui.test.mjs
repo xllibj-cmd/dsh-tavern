@@ -76,6 +76,7 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
     unlinkSync: disk.unlinkSync, rmdirSync: p => disk.rmSync(p, { recursive: true }), fsyncSync: disk.fsyncSync
   };
   const globals = {
+    MobileSaveWriter: class { cancel() { calls.push(['backup-cancel']); } async save(origin, ticket, context, progress) { calls.push(['backup-save',origin,ticket]); progress('保存完成'); return 'saved'; } },
     Date: class extends Date { static now() { return wallTime; } },
     fs, hash: { async hash(p) { return digest(disk.readFileSync(p)).toUpperCase(); } },
     util: { TextDecoder: { create: () => ({ decodeToString: b => Buffer.from(b).toString() }) }, generateRandomUUID: () => 'uuid-' + nextTimer++ },
@@ -629,5 +630,21 @@ test('a delayed page theme result cannot style a window after the originating pa
     resolve('"#ffffff"');
     await new Promise(done => setImmediate(done));
     assert.equal(f.page.hostBackground, '#17191f');
+  } finally { f.cleanup(); }
+});
+
+test('native save accepts only a fixed same-origin ticket and import picker limits saves to dshsave', async () => {
+  const f = fixture();
+  try {
+    f.page.entryOrigin='http://127.0.0.1:1234';f.page.entryUrl=f.page.entryOrigin+'/';
+    assert.equal(f.page.interceptHostNavigation(f.page.entryOrigin+'/__harmony_host__/backup-save/12345678-1234-4234-8234-123456789abc'),true);
+    await new Promise(done=>setImmediate(done));
+    assert.equal(f.calls.filter(([op])=>op==='backup-save').length,1);
+    assert.equal(f.page.interceptHostNavigation(f.page.entryOrigin+'/__harmony_host__/backup-save/../bad'),true);
+    assert.equal(f.calls.filter(([op])=>op==='backup-save').length,1);
+    const lists=[];
+    f.page.chooseImport({fileSelector:{getAcceptType:()=>['.dshsave','.zip']},result:{handleFileList:value=>lists.push(value)}});
+    await new Promise(done=>setImmediate(done));
+    assert.deepEqual(Array.from(f.pickerRequests[0].fileSuffixFilters),['DSH可恢复存档|.dshsave']);
   } finally { f.cleanup(); }
 });

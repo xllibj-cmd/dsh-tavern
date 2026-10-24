@@ -6,6 +6,7 @@ import { webview } from '@kit.ArkWeb';
 import { window } from '@kit.ArkUI';
 import probe from 'libdsh_probe.so';
 import BuildProfile from 'BuildProfile';
+import { MobileSaveWriter } from '../backup/MobileSaveWriter';
 
 interface PreparationFailure {
   code?: number;
@@ -67,6 +68,9 @@ interface RuntimePayloadManifest {
 @Component
 struct Index {
   private controller: webview.WebviewController = new webview.WebviewController();
+  private backupWriter: MobileSaveWriter = new MobileSaveWriter();
+  @State backupStatus: string = '';
+  @State backupActive: boolean = false;
   @State rootPath: string = '';
   @State hostReport: string = '未运行';
   @State nodeState: string = '未启动';
@@ -113,6 +117,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.backupWriter.cancel();
     this.themeActive = false;
     this.themeGeneration++;
     this.themeReadPending = false;
@@ -179,8 +184,11 @@ struct Index {
     const accepted = event.fileSelector.getAcceptType();
     const wantsJson = accepted.some(value => value === '.json' || value === 'application/json');
     const wantsPng = accepted.some(value => value === '.png' || value === 'image/png');
+    const wantsSave = accepted.some(value => value === '.dshsave');
     const suffixFilters: Array<string> = [];
-    if (wantsJson && wantsPng) {
+    if (wantsSave && !wantsJson && !wantsPng) {
+      suffixFilters.push('DSH可恢复存档|.dshsave');
+    } else if (wantsJson && wantsPng) {
       suffixFilters.push('角色卡或世界书|.json,.png');
     } else if (wantsJson) {
       suffixFilters.push('JSON 角色卡或世界书|.json');
@@ -324,6 +332,13 @@ struct Index {
   }
 
   private interceptHostNavigation(url: string): boolean {
+    if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/backup-save/')) {
+      const ticket = url.slice((this.entryOrigin + '/__harmony_host__/backup-save/').length);
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket)) {
+        void this.saveGameBackup(ticket);
+      }
+      return true;
+    }
     if (this.entryOrigin !== '' && url === this.entryOrigin + '/__harmony_host__/diagnostics') {
       this.showNativeStatus = true;
       this.refreshNodeStatus();
@@ -335,6 +350,23 @@ struct Index {
        url.startsWith(this.entryOrigin + '?') || url.startsWith(websocketOrigin + '/')));
     if (!allowed) { this.append('已阻止非本机导航'); }
     return !allowed;
+  }
+
+  private async saveGameBackup(ticket: string): Promise<void> {
+    if (this.backupActive) { return; }
+    const generation = this.themeGeneration;
+    this.backupActive = true;
+    try {
+      const outcome = await this.backupWriter.save(this.entryOrigin, ticket,
+        this.getUIContext().getHostContext() as common.UIAbilityContext,
+        message => { if (generation === this.themeGeneration) { this.backupStatus = message; } });
+      if (generation === this.themeGeneration && outcome === 'cancelled') { this.backupStatus = '已取消保存，原存档未改变'; }
+    } catch (error) {
+      if (generation === this.themeGeneration) { this.backupStatus = '备份保存未完成；请重新导出，不要把空文件或部分文件当成备份'; }
+    } finally {
+      this.backupActive = false;
+      setTimeout(() => { if (generation === this.themeGeneration) { this.backupStatus = ''; } }, 6000);
+    }
   }
 
   onBackPress(): boolean {
@@ -642,6 +674,12 @@ struct Index {
             Text(this.copyStatus).fontSize(12).fontColor(this.systemIconColor)
           }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
         }.height('100%').width('100%').backgroundColor(this.hostBackground)
+      }
+      if (this.backupStatus !== '') {
+        Column({ space: 6 }) {
+          Text(this.backupStatus).fontSize(13).fontColor(this.systemIconColor)
+          if (this.backupActive) { Button('取消保存').onClick(() => { this.backupWriter.cancel(); }) }
+        }.padding(12).backgroundColor(this.hostBackground).align(Alignment.Bottom)
       }
     }.width('100%').height('100%')
       .padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight })
