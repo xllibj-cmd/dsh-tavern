@@ -98,16 +98,27 @@ test('生成结果已保存但任务完成回执丢失，恢复直接采用结�
   assert.deepEqual((await service.sync('s', { requestId: 'r' })).task.result.candidates.choices, ['已保存'])
 })
 
-test('显式禁止排队恢复时不自动调用模型，任务保留给玩家手动重试', async t => {
+test('手机排队恢复进入明确中断终态，不自动调用模型，允许新请求手动重试', async t => {
   const h = await harness(t)
   let prepares = 0
   const service = h.create({ async prepare() { prepares++; throw new Error('不应自动启动') } })
   await h.seed.submit('c', { kind: 'candidate', requestId: 'queued', input: request })
   await service.recover(['c'], { scheduleQueued: false })
   const synced = await service.sync('s', { requestId: 'queued' })
-  assert.equal(synced.task.status, 'queued')
-  assert.equal(synced.task.busy, true)
+  assert.equal(synced.task.status, 'interrupted')
+  assert.equal(synced.task.busy, false)
+  assert.equal(synced.task.terminal, true)
+  assert.match(synced.task.error, /手动.*重试/)
   assert.equal(prepares, 0)
+  const version = synced.mailboxVersion
+  h.restart()
+  await service.recover(['c'], { scheduleQueued: false })
+  assert.equal((await service.sync('s', { requestId: 'queued' })).mailboxVersion, version)
+  const retry = h.create({ async prepare() { prepares++; return { operationId: 'retry-op', async execute() { return { choices: ['重试结果'] } } } } })
+  await retry.submit({ ...request, requestId: 'manual-retry' })
+  const done = await until(() => retry.sync('s', { requestId: 'manual-retry' }), value => value.task?.terminal)
+  assert.equal(done.task.status, 'succeeded')
+  assert.equal(prepares, 1)
 })
 
 test('已有生成操作不会执行第二次，旧结果及空会话投影保持兼容', async t => {

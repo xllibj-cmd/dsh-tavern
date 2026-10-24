@@ -235,13 +235,15 @@ export function createDurableTaskMailbox(options = {}) {
     })
   }
 
-  async function recover(chatId) {
+  async function recover(chatId, { interruptQueuedKinds = [] } = {}) {
+    const needsRecovery = task => task?.status === 'running' ||
+      (task?.status === 'queued' && interruptQueuedKinds.includes(task.kind))
     return await serialize(chatId, async function () {
       if (store.readState) {
         const state = await store.readState(chatId)
         if (!state) return { mailboxVersion: 0, tasks: [] }
         const mailbox = mailboxOf(state)
-        if (!Object.values(mailbox.tasks).some(task => task?.status === 'running')) {
+        if (!Object.values(mailbox.tasks).some(needsRecovery)) {
           return { mailboxVersion: mailbox.version, tasks: Object.values(mailbox.tasks).map(publicTask) }
         }
       }
@@ -250,10 +252,10 @@ export function createDurableTaskMailbox(options = {}) {
       const mailbox = mailboxOf(chat)
       let changed = false
       for (const task of Object.values(mailbox.tasks)) {
-        if (!task || str(task.status) !== 'running') continue
+        if (!needsRecovery(task)) continue
         const repair = await reconcile(chat, publicTask(task))
         changed = applyPatch(mailbox, task, repair && typeof repair === 'object' ? repair : {
-          status: 'interrupted', stage: 'interrupted', error: '服务重启中断了本次后台任务'
+          status: 'interrupted', stage: 'interrupted', error: '服务重启中断了本次后台任务，请手动重新生成重试'
         }) || changed
       }
       if (changed) await saveMailbox(chat, { source: 'mailbox.recover' })

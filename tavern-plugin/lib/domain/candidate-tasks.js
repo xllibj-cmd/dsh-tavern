@@ -162,7 +162,9 @@ export function createCandidateTasks({ chats, generator, backgroundTasks, sessio
 
   async function recover(chatIds, options = {}) {
     for (const chatId of chatIds) {
-      const recovered = await taskMailbox.recover(chatId)
+      const recovered = await taskMailbox.recover(chatId, {
+        interruptQueuedKinds: options.scheduleQueued === false ? ['candidate'] : []
+      })
       if (options.scheduleQueued === false) continue
       for (const task of recovered.tasks) {
         if (task.kind === 'candidate' && task.status === 'queued') scheduleCandidateTask(chatId, task)
