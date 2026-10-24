@@ -1,0 +1,804 @@
+import { createHash } from 'node:crypto'
+import { nativeOpeningMessageId } from './native-opening.js'
+import { cardAssetSource, isPng } from './card-assets.js'
+import * as zlib from 'node:zlib'
+import { buildGameSave, readGameSave, GAME_SAVE_FORMAT, GAME_SAVE_FORMAT_VERSION } from './game-save.js'
+import { readZipEntries, writeZipEntries } from './zip-entries.js'
+
+// Pure opt-in sidecar: no filesystem, profiles, credentials, native services or
+// image decoders. Input is an idle/CAS snapshot collected by the caller.
+// Static card/worldbook surfaces use the supplied harmonyos-basic capabilities.
+// Native message text (including system prompts and quoted markup) is inert
+// prose. Native V3 time/surface/stream/request metadata is retained structurally.
+// Non-allowlisted fields are excluded with path-only `warnings`; builders put
+// them in manifest.mobileProjection and readers return them. Callers MUST show
+// these warnings before promising restoration. Unsupported execution/replay
+// surfaces fail closed. PNG bytes are preserved, not re-encoded; unknown PNG
+// chunks/embedded fields fail rather than smuggling unprojected metadata.
+// Static preset phases/inspection documents and prepared-book v2 metadata are
+// allowlisted; disabled entries are checked too. Pending native inbox is rejected.
+// Still excluded: scripted presets, MVU/nonempty variables,
+// runtime import checkpoints, scene archives/images, CHARX, model attachments,
+// tool-enabled headers and opaque provider replayState. Unknown event types
+// and failed/error stream variants are rejected. V2-shaped data gets an explicit
+// migration warning; this module does not run DSH's session-format migrations.
+// SHA-256 inventory detects corruption, NOT authenticity or encryption.
+const fail = (path, reason) => { throw Object.assign(new Error(`Mobile save ${path}: ${reason}`), {
+  code: 'TAVERN_MOBILE_SAVE_UNSUPPORTED', fieldPath: path
+}) }
+const string = (value, path) => typeof value === 'string' && value.length <= 2 * 1024 * 1024 ? value : fail(path, 'expected string up to 2 Mi characters')
+const number = (value, path) => typeof value === 'number' && Number.isFinite(value) ? value : fail(path, 'expected finite number')
+const list = schema => (value, path) => Array.isArray(value) && value.length <= 20000 ? value.map((item, index) => schema(item, `${path}[${index}]`)) : fail(path, 'expected array')
+// Only read named own data properties. Excluded getters are never evaluated.
+const OMITTED = new WeakMap()
+function record(fields, required = [], ignored = []) {
+  return (value, path) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) fail(path, 'expected object')
+    const result = {}
+    OMITTED.set(result, Object.keys(value).filter(key => !Object.hasOwn(fields, key) && !ignored.includes(key))
+      .map(key => ({ code: 'TAVERN_MOBILE_SAVE_FIELD_OMITTED', fieldPath: path + '.' + key, reason: 'Field is outside the reviewed structural allowlist' })))
+    for (const [key, schema] of Object.entries(fields)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key)
+      if (!descriptor) { if (required.includes(key)) fail(path + '.' + key, 'missing field'); continue }
+      if (!Object.hasOwn(descriptor, 'value')) fail(path + '.' + key, 'accessor is not JSON')
+      if (descriptor.value !== undefined) result[key] = schema(descriptor.value, path + '.' + key)
+      else if (required.includes(key)) fail(path + '.' + key, 'missing field')
+    }
+    return result
+  }
+}
+const boolean = (value, path) => typeof value === 'boolean' ? value : fail(path, 'expected boolean')
+const nullable = schema => (value, path) => value === null ? null : schema(value, path)
+const fields = (names, schema) => Object.fromEntries(names.split(' ').map(name => [name, schema]))
+const scalar = (value, path) => value === null || ['string', 'boolean'].includes(typeof value) ? value : number(value, path)
+const integer = (value, path) => Number.isSafeInteger(value) && value >= 0 ? value : fail(path, 'expected nonnegative safe integer')
+const oneOf = (...values) => (value, path) => values.includes(value) ? value : fail(path, 'unsupported value')
+const emptyArray = (value, path) => Array.isArray(value) && value.length === 0 ? [] : fail(path, 'expected an empty static container')
+const emptyObject = (value, path) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0
+  ? {} : fail(path, 'expected an empty inert object')
+// Match the capability service's exact canonical inert export containers.
+// They are data, not a permission to import even disabled/nonempty scripts.
+const inertContainers = { regex_scripts: emptyArray, TavernHelper_scripts: emptyArray,
+  tavern_helper: record({ scripts: emptyArray, variables: emptyObject }, ['scripts', 'variables']) }
+const entryExtensions = record({ ...inertContainers,
+  ...fields('position depth role display_index displayIndex probability use_probability useProbability selective_logic selectiveLogic case_sensitive caseSensitive match_whole_words matchWholeWords scan_depth scanDepth exclude_recursion excludeRecursion prevent_recursion preventRecursion delay_until_recursion delayUntilRecursion sticky cooldown delay group group_override groupOverride group_weight groupWeight use_group_scoring useGroupScoring automation_id automationId vectorized match_persona_description matchPersonaDescription match_character_description matchCharacterDescription match_character_personality matchCharacterPersonality match_character_depth_prompt matchCharacterDepthPrompt match_scenario matchScenario match_creator_notes matchCreatorNotes outlet_name ignore_budget', scalar),
+  triggers: list(string)
+})
+const cardExtensions = record({ ...inertContainers, talkativeness: scalar, fav: scalar, world: string,
+  depth_prompt: record({ prompt: string, depth: number, role: string }) })
+const bookEntry = record({ ...inertContainers,
+  ...fields('id uid insertion_order order position depth probability selectiveLogic', scalar),
+  ...fields('name comment content ref title group', string),
+  ...fields('role displayIndex scanDepth sticky cooldown delay delayUntilRecursion groupWeight', scalar),
+  ...fields('useProbability caseSensitive matchWholeWords excludeRecursion preventRecursion vectorized groupOverride useGroupScoring', scalar),
+  ...fields('enabled disable constant selective case_sensitive use_regex', boolean),
+  ...fields('keys secondary_keys key keysecondary primaryKeys secondaryKeys', list(string)), extensions: entryExtensions
+}, ['content'])
+const bookEntries = (value, path) => {
+  if (Array.isArray(value)) return list(bookEntry)(value, path)
+  if (!value || typeof value !== 'object') fail(path, 'expected worldbook entries')
+  const out = {}
+  for (const key of Object.keys(value)) {
+    if (!/^\d+$/.test(key)) fail(path, 'unsupported worldbook entry key')
+    out[key] = bookEntry(value[key], path + '.' + key)
+  }
+  return out
+}
+function book(value, path) {
+  return record({ ...inertContainers, name: string, description: string, scan_depth: number, token_budget: number,
+    recursive_scanning: boolean, entries: bookEntries, extensions: record({}), originalData: nullable(book) }, ['entries'])(value, path)
+}
+function languageNotes(value, path) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length > 100) fail(path, 'invalid language notes')
+  const result = {}
+  for (const key of Object.keys(value)) {
+    if (!/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*$/.test(key)) fail(path, 'invalid language code')
+    result[key] = string(own(value, key), path + '.' + key)
+  }
+  return result
+}
+const staticV3 = { nickname: string, source: list(string), creation_date: integer, modification_date: integer,
+  creator_notes_multilingual: languageNotes,
+  assets: list(record({ type: oneOf('icon'), name: oneOf('main'), uri: oneOf('ccdefault:'), ext: oneOf('png') }, ['type', 'name', 'uri', 'ext'])) }
+const cardData = record({ ...staticV3, ...inertContainers,
+  ...fields('name description personality scenario first_mes mes_example creator_notes system_prompt post_history_instructions creator character_version', string),
+  ...fields('alternate_greetings group_only_greetings tags', list(string)),
+  character_book: nullable(book), extensions: cardExtensions
+})
+const cardDocument = record({ ...staticV3, ...inertContainers,
+  ...fields('name description personality scenario first_mes mes_example creator_notes system_prompt post_history_instructions creator character_version spec', string),
+  spec_version: string, data: cardData, character_book: nullable(book), extensions: cardExtensions,
+  ...fields('alternate_greetings group_only_greetings tags', list(string))
+})
+const cardSnapshot = record({ ...inertContainers,
+  ...fields('name path description personality scenario firstMessage exampleMessages systemPrompt postHistoryInstructions creatorNotes', string),
+  ...fields('first_mes mes_example creator_notes system_prompt post_history_instructions creator character_version', string),
+  ...fields('alternate_greetings group_only_greetings tags', list(string)),
+  character_book: nullable(book), extensions: cardExtensions,
+  kind: oneOf('dsh-tavern-character-workspace'), version: oneOf(1), meta: record({ name: string, path: string, fileName: string }),
+  raw: cardDocument, data: cardData, worldBook: nullable(book)
+})
+function bookSource(value, path) {
+  const kind = own(value, 'kind')
+  const required = kind === 'card' ? ['kind', 'cardPath'] : kind === 'standalone' ? ['kind', 'path'] : ['kind', 'sources']
+  return record({ kind: oneOf('card', 'standalone', 'merged'), cardPath: string, cardName: string, path: string, name: string, sources: list(bookSource) }, required)(value, path)
+}
+function bookBinding(value, path) {
+  return record({ kind: oneOf('none', 'default', 'embedded', 'standalone', 'multiple'), source: nullable(bookSource), name: string, available: boolean,
+    cardPath: string, path: string, books: list(bookBinding), sources: list(record({ kind: oneOf('embedded', 'standalone'), cardPath: string, path: string, available: boolean })) }, ['kind'])(value, path)
+}
+const mergedBookSources = list(record({ source: bookSource, name: string, entries: list(record({ originalUid: integer, uid: integer }, ['originalUid', 'uid'])) }, ['source', 'entries']))
+const openingBook = record({ version: number, libraryDigest: string, source: nullable(bookSource), document: nullable(book),
+  mergedSources: mergedBookSources, binding: bookBinding }, ['version', 'document'])
+const checkpoint = record({ id: string, turn: number, beforeRevision: number, userText: string, committedAt: number,
+  basedOn: record({ branchId: string, revision: number }), importMessageCount: number }, ['beforeRevision'])
+const promptSnapshot = record({ schemaVersion: oneOf(1), text: string, version: string, rendered: string }, ['schemaVersion', 'text', 'version', 'rendered'])
+const trace = record({ ...fields('frameId chatId branchId operationId', string), basedOnRevision: integer, turn: integer, cardSystemPromptSnapshot: promptSnapshot })
+const sectionSource = record({ stage: oneOf('context-plan', 'player-input', 'preset'), sectionKind: string, index: integer, path: string, entryKey: string })
+const source = record({ kind: oneOf('user', 'model', 'plugin'), plugin: oneOf('dsh-tavern', '@deepseek-ai/dsh-system-prompt'),
+  provider: string, model: string,
+  form: oneOf('foreground-frame', 'worldbook-snapshot', 'card-system-prompt-update', 'synthetic-trajectory', 'snapshot', 'session-prefix', 'instructions', 'catalog', 'notice', 'recall', 'relay'), summary: string, version: oneOf(1), trace,
+  sections: list(record({ name: string, text: string, source: sectionSource }, ['name', 'text'])),
+  worldbookSnapshot: record({ schemaVersion: integer, text: string, version: string, rendered: string })
+}, ['kind'])
+const block = record({ type: oneOf('text', 'reasoning'), text: string }, ['type', 'text'])
+const message = record({ id: string, role: oneOf('user', 'assistant', 'system'), content: list(block), source }, ['id', 'role', 'content'])
+const surfaceOp = (value, path) => typeof value === 'string' ? oneOf('append')(value, path)
+  : record({ op: oneOf('replace'), ...fields('startSeq endSeq start end', integer) }, ['op'])(value, path)
+const intent = record({ surfaceOp, sourceEventSeqs: list(integer) })
+const lifecycle = record({ turn: integer, step: integer }, ['turn', 'step'])
+const usage = record({ ...fields('inputTokens outputTokens totalTokens cacheReadTokens cacheWriteTokens reasoningTokens', integer) }, ['inputTokens', 'outputTokens'])
+const finish = record({ kind: oneOf('stop', 'max-tokens') }, ['kind'])
+function streamChunk(value, path) {
+  const type = own(value, 'type')
+  if (type === 'block-start') return record({ type: oneOf(type), index: integer, blockType: oneOf('text', 'reasoning') }, ['type', 'index', 'blockType'])(value, path)
+  if (type === 'block-end') return record({ type: oneOf(type), index: integer, block }, ['type', 'index', 'block'])(value, path)
+  if (type === 'usage') return record({ type: oneOf(type), usage }, ['type', 'usage'])(value, path)
+  if (type === 'finish') {
+    if (nonempty(own(value, 'replayState'))) fail(path, 'opaque provider replay state is not supported')
+    return record({ type: oneOf(type), reason: finish }, ['type', 'reason'])(value, path)
+  }
+  fail(path, 'unsupported native stream chunk')
+}
+function streamRecord(value, path) {
+  const type = own(value, 'type')
+  if (type === 'chunk') return record({ type: oneOf(type), time: integer, chunk: streamChunk }, ['type', 'time', 'chunk'])(value, path)
+  if (type !== 'text-chunks' && type !== 'reasoning-chunks') fail(path, 'unsupported native stream record')
+  const result = record({ type: oneOf(type), time0: integer, index: integer, dt: list(integer), texts: list(string) }, ['type', 'time0', 'index', 'dt', 'texts'])(value, path)
+  if (!result.texts.length || result.texts.length !== result.dt.length + 1 || !Number.isSafeInteger(result.time0 + result.dt.reduce((sum, dt) => sum + dt, 0))) fail(path, 'invalid timed stream run')
+  return result
+}
+const modelSelection = record({ provider: string, model: string, reasoningEffort: string }, ['provider', 'model'])
+const callConfig = record({ provider: string, model: string, reasoningEffort: string, temperature: number, maxTokens: integer, stop: list(string) }, ['provider', 'model'])
+function requestHeader(value, path) {
+  const header = own(value, 'header')
+  if (nonempty(own(header, 'tools'))) fail(path, 'tool-enabled request headers are not supported')
+  return record({ header: record({ config: callConfig, adapterDefaults: record({ reasoningEffort: oneOf(true), maxTokens: oneOf(true) }), tools: emptyArray }, ['config']),
+    reason: oneOf('initial', 'resume', 'change', 'series'), startsSeries: oneOf(true) }, ['header', 'reason'])(value, path)
+}
+const eventSchemas = {
+  'user/message': message,
+  'assistant/message': record({ turn: integer, step: integer, message, stream: list(streamRecord), usage, interrupted: oneOf(true) }, ['turn', 'step', 'message']),
+  'system/message': record({ turn: integer, step: integer, message }, ['turn', 'step', 'message']),
+  'turn/start': record({ turn: integer }, ['turn']),
+  'turn/end': record({ turn: integer, reason: record({ kind: oneOf('completed', 'cancelled', 'aborted') }, ['kind']) }, ['turn', 'reason']),
+  'step/start': lifecycle, 'step/end': lifecycle,
+  'agent/inbox/spliced': record({ target: oneOf('next-turn', 'next-step'), start: integer, removedCount: integer, inserted: list(message), outcome: oneOf('canceled') }, ['target', 'start', 'inserted']),
+  'assistant/attempt': record({ turn: integer, step: integer, stream: list(streamRecord) }, ['turn', 'step', 'stream']),
+  'request/header': requestHeader,
+  'request/context': record({ provider: string, model: string, contextWindow: integer, systemPromptUpdate: oneOf('in-history') }, ['provider', 'model']),
+  'model/selection': modelSelection,
+  'session/title': record({ title: string, messageSeqs: list(integer), source: record({ kind: oneOf('user', 'model', 'plugin'), provider: string, model: string, plugin: string }) }, ['title']),
+  'session/end-seed': record({ inherited: oneOf(true) })
+}
+function event(value, path) {
+  const base = record({ seq: integer, ts: number, time: integer, ignorable: oneOf(true), type: string, intent, surfaceOp, sourceEventSeqs: list(integer) }, ['seq', 'type'], ['data'])(value, path)
+  if (!Object.hasOwn(eventSchemas, base.type)) fail(path + '.type', 'unsupported native event type ' + base.type)
+  base.data = record({ data: eventSchemas[base.type] }, ['data'])(value, path).data
+  const msg = base.type === 'user/message' ? base.data : base.data.message
+  if (msg && !msg.id) fail(path, 'missing native message identity')
+  if (msg && msg.role !== base.type.split('/')[0]) fail(path, 'native message role mismatch')
+  const op = base.surfaceOp ?? base.intent?.surfaceOp
+  if (op && typeof op === 'object') {
+    const start = op.startSeq ?? op.start, end = op.endSeq ?? op.end
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end >= base.seq) fail(path, 'invalid surface replacement range')
+  }
+  return base
+}
+const presetSource = record({ ...fields('path entryKey identifier name', string), phase: oneOf('front', 'middle', 'back') })
+const presetPhase = record({ entries: list(record({ id: string, name: string, role: oneOf('system', 'user', 'assistant'), content: string, source: presetSource }, ['id', 'role', 'content'])), text: string }, ['entries', 'text'])
+const presetDiagnostic = record({ severity: oneOf('warning', 'error', 'info'), code: string, message: string, entryKeys: list(string) }, ['code', 'message'])
+const draftPresetEntry = record({ id: string, name: string, order: integer, role: oneOf('system', 'user', 'assistant'), enabled: boolean,
+  type: oneOf('text', 'material'), content: string, material: nullable(oneOf('character.description', 'character.personality', 'character.scenario', 'player.description', 'character.dialogueExamples', 'worldbook.before', 'worldbook.after')),
+  source: record({ identifier: string, sourcePromptIndex: nullable(integer), marker: boolean, ...fields('injectionPosition injectionDepth injectionOrder', nullable(number)) }) }, ['id', 'role', 'type'])
+const draftPreset = record({ schema: oneOf('dsh.preset.draft/v1'), title: string, sourceOrderGroup: integer,
+  front: list(draftPresetEntry), middle: list(draftPresetEntry), back: list(draftPresetEntry), regex: emptyArray }, ['schema', 'front', 'middle', 'back'])
+const inspectedPresetEntry = record({ ...fields('identifier name content entryKey', string), role: oneOf('system', 'user', 'assistant'),
+  ...fields('enabled marker systemPrompt ordered forbidOverrides injectable', boolean),
+  ...fields('injectionPosition injectionDepth injectionOrder sourcePromptIndex sourceOrderGroupIndex sourceOrderItemIndex', nullable(number)),
+  edit: record({ promptPath: string, enabledPaths: list(string) }) }, ['identifier', 'content', 'role'])
+const rawPresetPrompt = record({ ...fields('identifier name content', string), role: oneOf('system', 'user', 'assistant'),
+  ...fields('enabled marker system_prompt forbid_overrides', boolean), ...fields('injection_position injection_depth injection_order', nullable(number)) }, ['identifier'])
+const presetDocument = record({ prompts: list(rawPresetPrompt), prompt_order: list(record({ character_id: scalar,
+  order: list(record({ identifier: string, enabled: boolean }, ['identifier', 'enabled'])) }, ['order'])),
+  extensions: record({ ...inertContainers }), ...fields('temperature top_p frequency_penalty presence_penalty openai_max_context openai_max_tokens', number) }, ['prompts'])
+const inspectedPreset = record({ ...fields('revision path title conversionStatus warning error', string),
+  ...fields('valid recognized', boolean), ...fields('promptCount enabledCount regexCount enabledRegexCount orderGroupIndex', integer),
+  dshPreset: nullable(draftPreset), conversionDiagnostics: list(presetDiagnostic), entries: list(inspectedPresetEntry), regexScripts: emptyArray, rootKeys: list(string) })
+const staticPreset = record({ ...fields('presetPath presetName text digest', string), createdAt: integer,
+  front: presetPhase, middle: presetPhase, back: presetPhase, sources: list(presetSource), regexScripts: emptyArray, regexSources: emptyArray,
+  compatibilityPreset: inspectedPreset, compatibilityPresetDocument: presetDocument }, ['front', 'middle', 'back', 'text'])
+const preparedBook = record({ schemaVersion: oneOf(2), turn: integer, branchId: string, revision: integer, mode: oneOf('keywords', 'skip', 'error'), refs: list(string),
+  diagnostics: list(record({ ref: string, reason: string, stage: string, limit: scalar }, ['ref', 'reason'])) }, ['schemaVersion', 'mode', 'refs'])
+const state = record({ id: string, sessionId: string, cardPath: string, cardName: string, mode: string,
+  _storageRevision: number, title: string,
+  ...fields('createdAt updatedAt lastOpenedAt cardContextSnapshotVersion', number),
+  ...fields('cardContextSnapshot cardContentDigest worldbookLibraryDigest preparedWorldBookContext', string),
+  cardDefinitionSnapshot: nullable(cardSnapshot), openingWorldbookSnapshot: nullable(openingBook),
+  runtimePresetSnapshot: nullable(staticPreset), runtimePresetPath: string,
+  preparedWorldBook: nullable(preparedBook), lastWorldBookRecall: nullable(preparedBook),
+  variables: emptyObject, mvu: record({ enabled: oneOf(false) }, ['enabled']),
+  messages: list(record({ role: string, turn: number, text: string,
+    ...fields('sourceText projectionText sessionText displayText displayMode name', string),
+    ...fields('ts swipeId', number), ...fields('native greeting', boolean), swipes: list(string), variables: list(emptyObject), displayParts: list(record({kind:oneOf('markdown','html'),text:string},['kind','text']))
+  }, ['role', 'text'])),
+  timeline: record({ schemaVersion: number, branchId: string, revision: number, updatedAt: number, checkpoints: list(checkpoint) })
+}, ['id', 'sessionId', 'cardPath', 'mode', 'messages'])
+const payload = (value, path) => {
+  if (own(value, 'kind') === 'png') return record({ kind: oneOf('png'), name: string, fileB64: pngBase64, b64: cardBase64 }, ['kind', 'fileB64'])(value, path)
+  if (value?.kind !== 'text') fail(path, 'only JSON text or PNG card payloads are supported')
+  const result = record({ kind: string, name: string, text: string }, ['kind', 'text'])(value, path)
+  const document = cardDocument(parseJson(result.text, path + '.text'), path + '.text')
+  if (!(document.data?.name || document.name)?.trim()) fail(path + '.text', 'missing portable card name')
+  OMITTED.get(result).push(...collectWarnings(document))
+  result.text = JSON.stringify(document)
+  return result
+}
+const shape = record({ chat: state, revisions: list(record({ revision: number, state }, ['revision', 'state'])),
+  session: record({ header: record({ id: string, version: number, createdAt: integer, isSeeded: boolean, agentPreset: oneOf('tavern') }, ['id']), inheritedEventCount: number, events: list(event) }, ['header', 'events']),
+  card: nullable(record({ path: string, payload }, ['payload'])),
+  tavernVersion: string, exportedAt: number, warnings: list(record({ code: string, fieldPath: string, reason: string }, ['code', 'fieldPath', 'reason']))
+}, ['chat', 'revisions', 'session'], ['manifest'])
+
+/** Project only reviewed fields; deliberately not a lossless desktop export. */
+export function projectMobileGameSave(input, { capabilities } = {}) {
+  if (capabilities?.declaration?.mode !== 'harmonyos-basic' || typeof capabilities.assertContent !== 'function') fail('capabilities', 'harmonyos-basic capabilities required')
+  const revisions = own(input, 'revisions')
+  if (!Array.isArray(revisions) || revisions.length > 400) fail('revisions', 'expected at most 400 revisions')
+  for (const item of [own(input, 'chat'), ...revisions.map(row => own(row, 'state'))]) {
+    for (const field of ['cardDefinitionSnapshot', 'openingWorldbookSnapshot', 'preparedWorldBook', 'runtimePresetSnapshot', 'cardContextSnapshot', 'preparedWorldBookContext']) {
+      const content = own(item, field)
+      if (content != null) capabilities.assertContent(content)
+    }
+  }
+  const cardPayload = own(own(input, 'card'), 'payload')
+  if (own(cardPayload, 'kind') === 'text') capabilities.assertContent(parseJson(own(cardPayload, 'text'), '$.card.payload.text'))
+  if (own(cardPayload, 'kind') === 'png') validatePngPayload(cardPayload, capabilities)
+  if (nonempty(own(input, 'script'))) fail('script', 'scripts are not portable on mobile')
+  assertNoScene(input, capabilities)
+  const projected = shape(input, '$')
+  validateProjection(projected, input, capabilities)
+  if (projected.session.header.version !== 3) {
+    projected.warnings = [...(projected.warnings || []), { code: 'TAVERN_MOBILE_SAVE_LEGACY_SESSION', fieldPath: '$.session',
+      reason: 'Legacy envelope retained as data; pinned Session restore requires external format migration' }]
+  }
+  projected.warnings = collectWarnings(projected)
+  return projected
+}
+
+function parseJson(text, path) {
+  try { if (typeof text !== 'string' || Buffer.byteLength(text) > 8 * 1024 * 1024) fail(path, 'JSON exceeds 8 MiB'); return JSON.parse(text) } catch { fail(path, 'invalid JSON') }
+}
+
+function own(value, key) {
+  const descriptor = value && Object.getOwnPropertyDescriptor(value, key)
+  if (descriptor && !Object.hasOwn(descriptor, 'value')) fail(key, 'accessor is not JSON')
+  return descriptor?.value
+}
+const nonempty = value => value != null && value !== false && value !== '' &&
+  (typeof value !== 'object' || Object.keys(value).length > 0)
+
+function validateProjection(save, original, capabilities) {
+  const { chat, revisions, session } = save
+  const identity = (value, path) => /^[a-zA-Z0-9_-]{1,160}$/.test(string(value, path)) ? value : fail(path, 'invalid identity')
+  identity(chat.id, '$.chat.id'); identity(chat.sessionId, '$.chat.sessionId')
+  if (session.header.id !== chat.sessionId) fail('session.header.id', 'session identity mismatch')
+  if (session.header.version !== undefined && ![2, 3].includes(session.header.version)) fail('session.header.version', 'unsupported native session version')
+  resourcePath(chat.cardPath, 'chat.cardPath')
+  if (save.card?.payload?.name !== undefined && (!save.card.payload.name || /[\\\/\0]/.test(save.card.payload.name))) fail('card.payload.name', 'expected a filename')
+  if (save.card?.path !== undefined && save.card.path !== chat.cardPath) fail('card.path', 'card identity mismatch')
+  if (!save.card?.payload && !chat.cardDefinitionSnapshot) fail('card', 'missing portable card')
+  if (revisions.length > 400) fail('revisions', 'at most 400 revisions')
+  const known = new Set()
+  integer(chat._storageRevision, 'chat._storageRevision')
+  for (const row of revisions) {
+    integer(row.revision, 'revisions.revision')
+    if (known.has(row.revision) || row.revision >= chat._storageRevision || row.revision !== row.state._storageRevision) fail('revisions', 'duplicate, future or inconsistent revision')
+    if (known.size && row.revision < Math.max(...known)) fail('revisions', 'revisions must be ascending')
+    known.add(row.revision)
+  }
+  for (const [index, value] of [chat, ...revisions.map(row => row.state)].entries()) {
+    if (value.mode !== 'story') fail('chat.mode', 'only static story saves are supported')
+    if (value.id !== chat.id || value.sessionId !== chat.sessionId || value.cardPath !== chat.cardPath) fail('revisions', 'state identity mismatch')
+    if (value.timeline?.schemaVersion !== undefined && value.timeline.schemaVersion !== 1) fail('timeline.schemaVersion', 'unsupported timeline version')
+    for (const msg of value.messages) {
+      if (!['user', 'assistant'].includes(msg.role)) fail('chat.messages.role', 'unsupported story message role')
+      if (msg.displayMode !== undefined && !['markdown', 'text', 'html'].includes(msg.displayMode)) fail('chat.messages.displayMode', 'unsupported story display mode')
+      try {
+        if (msg.displayMode === 'html') capabilities.assertContent(msg.displayText ?? msg.text)
+        for (const part of msg.displayParts || []) if (part.kind === 'html') capabilities.assertContent(part.text)
+      } catch { fail('chat.messages.displayMode', 'active HTML display is not supported') }
+    }
+    const raw = index === 0 ? original.chat : original.revisions[index - 1].state
+    const mvu = own(raw, 'mvu')
+    if (mvu !== undefined) capabilities.assertContent({ mvu })
+    for (const key of ['scripts', 'plugins', 'tavern_helper', 'regexScripts', 'regex_scripts', 'TavernHelper_scripts', 'helperScripts', 'mvu_data', 'stat_data', 'javascript', 'ejs']) {
+      const item = own(raw, key)
+      if (item !== undefined) capabilities.assertContent({ [key]: item })
+    }
+    // No opaque runtime state is portable. Missing schema support is an error,
+    // not a fabricated promise that rollback/continuation is lossless.
+    for (const key of ['scriptState', 'variables',
+      'tavernPluginMetadata', 'tavernHelperScriptVariables', 'tavernScriptPrompts']) {
+      if (nonempty(own(raw, key))) fail('chat.' + key, 'unsupported nonempty runtime snapshot')
+    }
+    for (const msg of own(raw, 'messages') || []) {
+      if (own(msg, 'variables') !== undefined) list(emptyObject)(own(msg, 'variables'), 'chat.messages.variables')
+    }
+    for (const cp of value.timeline?.checkpoints || []) {
+      integer(cp.beforeRevision, 'checkpoint.beforeRevision')
+      if (!known.has(cp.beforeRevision) || cp.beforeRevision >= value._storageRevision) fail('checkpoint.beforeRevision', 'missing or forward revision link')
+    }
+    for (const cp of own(own(raw, 'timeline'), 'checkpoints') || []) {
+      if (nonempty(own(cp, 'importBefore'))) fail('checkpoint.importBefore', 'unsupported imported runtime checkpoint')
+    }
+    if (value.openingWorldbookSnapshot && value.openingWorldbookSnapshot.version !== 1) fail('openingWorldbookSnapshot.version', 'unsupported worldbook version')
+  }
+  for (const [index, row] of session.events.entries()) {
+    const rawEvent = original.session.events[index]
+    const rawMessage = row.type === 'user/message' ? own(rawEvent, 'data') : own(own(rawEvent, 'data'), 'message')
+    const rawSource = own(rawMessage, 'source')
+    if (rawSource) {
+      // Check execution declarations, not arbitrary transport/config metadata.
+      // Native source prose is inert; only execution declarations are denied.
+      for (const key of ['scripts', 'plugins', 'javascript', 'ejs', 'mvu', 'stat_data', 'mvu_data',
+        'tavern_helper', 'regex_scripts', 'regexScripts', 'TavernHelper_scripts', 'helperScripts']) {
+        const value = own(rawSource, key)
+        if (value !== undefined) capabilities.assertContent({ [key]: value })
+      }
+    }
+    if (row.seq !== index) fail('session.events', 'native event sequence must be contiguous from zero')
+    if (row.intent?.sourceEventSeqs?.some(seq => seq >= row.seq)) fail('session.events.intent', 'invalid native source sequence')
+    const msg = row.type === 'user/message' ? row.data : row.data.message
+    if (msg?.source?.kind === 'plugin' && !msg.source.plugin) fail('session.events.source', 'missing plugin identity')
+    if (nonempty(own(rawSource, 'replayState'))) fail('session.events.source.replayState', 'opaque provider replay state is not supported')
+    if (row.time !== undefined) {
+      if (msg && (!row.surfaceOp || !msg.source)) fail('session.events', 'native message missing surfaceOp/source')
+      if (row.type === 'assistant/message' && (!Array.isArray(row.data.stream) || msg.source.kind !== 'model' || !msg.source.provider || !msg.source.model)) fail('session.events', 'native assistant missing stream/provenance')
+      if (!msg && (row.surfaceOp !== undefined || row.sourceEventSeqs !== undefined)) fail('session.events', 'surface metadata on log-only event')
+    }
+    if (row.sourceEventSeqs?.some(seq => seq >= row.seq)) fail('session.events.sourceEventSeqs', 'invalid source sequence')
+  }
+  if (session.inheritedEventCount !== undefined &&
+    (!Number.isSafeInteger(session.inheritedEventCount) || session.inheritedEventCount < 0 || session.inheritedEventCount > session.events.length)) fail('session.inheritedEventCount', 'invalid inherited event count')
+  const inbox = { 'next-turn': [], 'next-step': [] }
+  for (const [index, event] of session.events.entries()) if (event.type === 'agent/inbox/spliced') {
+    const { target, start, removedCount = 0, inserted } = event.data
+    if (start > inbox[target].length || removedCount > inbox[target].length - start) fail('session.inbox', 'invalid inbox splice history')
+    for (const [at, msg] of inserted.entries()) {
+      if (msg.role !== 'user' || msg.source?.kind !== 'user') fail('session.inbox', 'only static user inbox records are supported')
+      const rawSource = own(original.session.events[index].data.inserted[at], 'source')
+      for (const key of ['scripts', 'plugins', 'mvu', 'stat_data', 'mvu_data', 'tavern_helper', 'regex_scripts', 'regexScripts', 'TavernHelper_scripts', 'helperScripts', 'javascript', 'ejs']) {
+        const value = own(rawSource, key)
+        if (value !== undefined) capabilities.assertContent({ [key]: value })
+      }
+    }
+    inbox[target].splice(start, removedCount, ...inserted.map(msg => msg.id))
+  }
+  if (Object.values(inbox).some(queue => queue.length)) fail('session.inbox', 'pending input must not be exported or replayed')
+  if (session.header.version === 3) assertNativeSession(session)
+  if (Buffer.byteLength(JSON.stringify(save)) > 150 * 1024 * 1024) fail('$', 'projection exceeds 150 MiB')
+}
+
+function assertNoScene(input, capabilities) {
+  const scene = own(input, 'scene')
+  if (!scene) return
+  for (const item of own(scene, 'worldbooks') || []) {
+    const content = own(item, 'content')
+    capabilities.assertContent(parseJson(Buffer.isBuffer(content) ? content.toString('utf8') : content, 'scene.worldbooks'))
+  }
+  if (['files', 'worldbooks', 'attachments'].some(key => nonempty(own(scene, key)))) fail('scene', 'scene assets/archive references are not supported by this static subset')
+}
+
+/** Validate an import before resource preparation or native/session writes.
+ * Export omits plugin stores without reading them; import rejects their presence.
+ * Returns a detached allowlisted buildGameSave-shaped input (not a boolean).
+ */
+export function validateMobileGameSave(input, options = {}) {
+  if (nonempty(own(input, 'plugins'))) fail('plugins', 'plugin content is not importable')
+  return projectMobileGameSave(input, options)
+}
+
+const sha256 = value => createHash('sha256').update(value).digest('hex')
+const zip = files => writeZipEntries([...files].map(([path, content]) => ({ path, content })), { readable: true, label: 'Mobile save' })
+
+/** Original desktop ZIP/manifest format. Inventory is an optional manifest
+ * extension; hashes detect corruption, NOT authenticity or encryption.
+ */
+export function buildMobileGameSave(input, { integrity = true, ...options } = {}) {
+  const projected = projectMobileGameSave(input, options)
+  const bytes = buildGameSave(projected)
+  const files = readZipEntries(bytes)
+  const manifest = parseJson(files.get('manifest.json').toString('utf8'), 'manifest')
+  if (projected.warnings.length) manifest.mobileProjection = { version: 1, warnings: projected.warnings }
+  if (integrity) manifest.integrity = { algorithm: 'sha256', manifestSha256: sha256(JSON.stringify(manifest)),
+    entries: [...files].filter(([path]) => path !== 'manifest.json').map(([path, data]) => ({ path, bytes: data.length, sha256: sha256(data) })) }
+  files.set('manifest.json', Buffer.from(JSON.stringify(manifest)))
+  return zip(files)
+}
+
+function checkInventory(files, manifest, requireIntegrity) {
+  const inventory = manifest.integrity
+  if (!inventory) { if (requireIntegrity) fail('integrity', 'missing integrity inventory'); return }
+  if (inventory.algorithm !== 'sha256' || !Array.isArray(inventory.entries)) fail('integrity', 'invalid integrity inventory')
+  const { integrity: ignored, ...base } = manifest
+  if (sha256(JSON.stringify(base)) !== inventory.manifestSha256) fail('integrity', 'manifest integrity mismatch')
+  const pending = new Set([...files.keys()].filter(path => path !== 'manifest.json'))
+  for (const row of inventory.entries) {
+    if (!row || !pending.delete(row.path)) fail('integrity', 'extra or duplicate integrity entry')
+    const data = files.get(row.path)
+    if (row.bytes !== data.length || row.sha256 !== sha256(data)) fail('integrity', 'entry integrity mismatch')
+  }
+  if (pending.size) fail('integrity', 'incomplete integrity inventory')
+}
+
+// The shared ZIP reader normalizes names and coalesces duplicates. Refuse
+// ambiguous central-directory names first instead of validating a lossy Map.
+function checkArchiveNames(input) {
+  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input)
+  if (bytes.length > 50 * 1024 * 1024) fail('archive', 'archive exceeds 50 MiB')
+  let end = -1
+  for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 65557); offset--) {
+    if (bytes.readUInt32LE(offset) === 0x06054b50 && offset + 22 + bytes.readUInt16LE(offset + 20) === bytes.length) { end = offset; break }
+  }
+  if (end < 0) fail('archive', 'invalid ZIP directory')
+  const count = bytes.readUInt16LE(end + 10), centralSize = bytes.readUInt32LE(end + 12), centralStart = bytes.readUInt32LE(end + 16)
+  if (bytes.readUInt16LE(end + 4) || bytes.readUInt16LE(end + 6) || bytes.readUInt16LE(end + 8) !== count) fail('archive', 'multi-disk ZIP is unsupported')
+  if (count === 0xffff || centralSize === 0xffffffff || centralStart === 0xffffffff) fail('archive', 'ZIP64 directory is unsupported')
+  if (count > 10000 || centralStart + centralSize !== end) fail('archive', 'invalid ZIP central directory size/count')
+  const metadata = new Map(), ranges = []
+  let offset = centralStart, expanded = 0
+  function extra(start, length, boundary) {
+    const limit = start + length
+    if (limit > boundary) fail('archive', 'extra data crosses ZIP directory boundary')
+    while (start < limit) {
+      if (start + 4 > limit) fail('archive', 'invalid ZIP extra field')
+      const id = bytes.readUInt16LE(start), size = bytes.readUInt16LE(start + 2)
+      if (id === 1) fail('archive', 'ZIP64 extra field is unsupported')
+      start += 4 + size
+      if (start > limit) fail('archive', 'invalid ZIP extra field length')
+    }
+  }
+  for (let index = 0; index < count; index++) {
+    if (offset + 46 > end || bytes.readUInt32LE(offset) !== 0x02014b50) fail('archive', 'invalid ZIP central directory')
+    const flags = bytes.readUInt16LE(offset + 8), method = bytes.readUInt16LE(offset + 10), crc = bytes.readUInt32LE(offset + 16)
+    const compressed = bytes.readUInt32LE(offset + 20), size = bytes.readUInt32LE(offset + 24)
+    const nameLength = bytes.readUInt16LE(offset + 28), extraLength = bytes.readUInt16LE(offset + 30), commentLength = bytes.readUInt16LE(offset + 32)
+    const attributes = bytes.readUInt32LE(offset + 38), fileType = (attributes >>> 16) & 0xf000
+    const local = bytes.readUInt32LE(offset + 42), next = offset + 46 + nameLength + extraLength + commentLength
+    if (bytes.readUInt16LE(offset + 34)) fail('archive', 'multi-disk ZIP entry is unsupported')
+    if ((fileType !== 0 && fileType !== 0x8000) || (attributes & (0x08 | 0x10 | 0x40 | 0x400))) fail('archive', 'symlink/special external attributes are unsupported')
+    if ((flags & ~0x080e) || ![0, 8].includes(method) || method === 0 && (flags & 0x06)) fail('archive', 'encrypted or unsupported ZIP flags/compression')
+    if (compressed === 0xffffffff || size === 0xffffffff || local === 0xffffffff) fail('archive', 'ZIP64 entry is unsupported')
+    if (next > end) fail('archive', 'entry exceeds central directory')
+    expanded += size
+    if (expanded > 150 * 1024 * 1024) fail('archive', 'expanded archive exceeds 150 MiB')
+    if (method === 0 && compressed !== size) fail('archive', 'invalid stored ZIP sizes')
+    const nameBytes = bytes.subarray(offset + 46, offset + 46 + nameLength), name = nameBytes.toString('utf8')
+    if (!name || !Buffer.from(name, 'utf8').equals(nameBytes) || /[\\\x00-\x1f\x7f]/.test(name) || name.split('/').some(segment => !segment || segment === '.' || segment === '..') || metadata.has(name)) fail('archive', 'ambiguous archive member')
+    extra(offset + 46 + nameLength, extraLength, next)
+    if (local + 30 > centralStart || bytes.readUInt32LE(local) !== 0x04034b50) fail('archive', 'invalid local header or local crosses central directory')
+    const localNameLength = bytes.readUInt16LE(local + 26), localExtraLength = bytes.readUInt16LE(local + 28)
+    const dataStart = local + 30 + localNameLength + localExtraLength, dataEnd = dataStart + compressed
+    if (dataEnd > centralStart) fail('archive', 'local payload crosses central directory')
+    if (!bytes.subarray(local + 30, local + 30 + localNameLength).equals(nameBytes) || bytes.readUInt16LE(local + 6) !== flags || bytes.readUInt16LE(local + 8) !== method) fail('archive', 'local/central name, flags or compression mismatch')
+    extra(local + 30 + localNameLength, localExtraLength, dataStart)
+    for (const [at, expected] of [[14, crc], [18, compressed], [22, size]]) {
+      const actual = bytes.readUInt32LE(local + at)
+      if (actual !== expected && (!(flags & 8) || actual !== 0)) fail('archive', 'local/central CRC or size mismatch')
+    }
+    let localEnd = dataEnd
+    if (flags & 8) {
+      const matches = at => at + 12 <= centralStart && bytes.readUInt32LE(at) === crc && bytes.readUInt32LE(at + 4) === compressed && bytes.readUInt32LE(at + 8) === size
+      if (dataEnd + 16 <= centralStart && bytes.readUInt32LE(dataEnd) === 0x08074b50 && matches(dataEnd + 4)) localEnd += 16
+      else if (matches(dataEnd)) localEnd += 12
+      else fail('archive', 'local data descriptor mismatches central directory')
+    }
+    metadata.set(name, { size, crc })
+    ranges.push({ start: local, end: localEnd })
+    offset = next
+  }
+  if (offset !== end) fail('archive', 'central directory count/size is not exact')
+  ranges.sort((left, right) => left.start - right.start)
+  for (let index = 1; index < ranges.length; index++) if (ranges[index - 1].end > ranges[index].start) fail('archive', 'overlapping ZIP local entry intervals')
+  return metadata
+}
+function readPhoneZip(bytes) {
+  const metadata = checkArchiveNames(bytes), files = readZipEntries(bytes)
+  if (files.size !== metadata.size) fail('archive', 'central directory file count mismatch')
+  let expanded = 0
+  for (const [name, expected] of metadata) {
+    const actual = files.get(name)
+    expanded += actual?.length || 0
+    if (expanded > 150 * 1024 * 1024) fail('archive', 'expanded archive exceeds 150 MiB')
+    if (!actual || actual.length !== expected.size || pngCrc(actual) !== expected.crc) fail('archive', 'actual decompressed CRC/size mismatch: ' + name)
+  }
+  return files
+}
+
+/** Reads/validates bytes only. No calls to desktop import, no registration or
+ * disk writes. Legacy packages without inventory are accepted unless required.
+ */
+export function readMobileGameSave(bytes, { requireIntegrity = false, tavernVersion, ...options } = {}) {
+  const files = readPhoneZip(bytes)
+  const manifest = parseJson(files.get('manifest.json')?.toString('utf8'), 'manifest')
+  if (manifest?.format !== GAME_SAVE_FORMAT || manifest.formatVersion !== GAME_SAVE_FORMAT_VERSION) fail('manifest', 'unsupported save format')
+  checkInventory(files, manifest, requireIntegrity)
+  assertManifestFields(manifest)
+  const contents = manifest.contents
+  if (!contents || !Array.isArray(contents.revisions) || contents.revisions.length > 400) fail('manifest.contents', 'invalid revision inventory')
+  if (contents.script || contents.plugins || contents.sceneImages || contents.attachments) fail('manifest.contents', 'script/plugin/scene assets are not importable')
+  const expected = new Set(['manifest.json', 'chat/current.json', 'session/foreground.json'])
+  if (contents.card === true) expected.add('card/payload.json')
+  for (const revision of contents.revisions) {
+    integer(revision, 'manifest.contents.revisions')
+    const path = 'chat/revisions/' + revision + '.json'
+    if (expected.has(path)) fail('manifest.contents.revisions', 'duplicate revision')
+    expected.add(path)
+  }
+  for (const path of [...expected].filter(path => path.startsWith('chat/'))) {
+    const packed = parseJson(files.get(path)?.toString('utf8'), path)
+    if (!packed || typeof packed !== 'object' || Array.isArray(packed)) fail(path, 'invalid packed state')
+    for (const value of Object.values(packed)) {
+      if (value && typeof value === 'object' && Object.hasOwn(value, '$dshSaveBlob')) {
+        const hash = value.$dshSaveBlob, blobPath = 'blobs/' + hash + '.json'
+        if (Object.keys(value).length !== 1 || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash) || !files.has(blobPath) || sha256(files.get(blobPath)) !== hash) fail(path, 'invalid or corrupt blob reference')
+        expected.add(blobPath)
+      }
+    }
+  }
+  for (const path of files.keys()) if (!expected.has(path)) fail(path, 'unsupported archive member')
+  for (const path of expected) if (!files.has(path)) fail(path, 'missing archive member')
+  const input = readGameSave(bytes, { tavernVersion })
+  for (const key of ['plugins', 'script', 'scene']) if (input[key] === null) delete input[key]
+  if (manifest.mobileProjection !== undefined) {
+    const metadata = record({ version: oneOf(1), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
+    input.warnings = metadata.warnings
+  }
+  const projected = validateMobileGameSave(input, options)
+  for (const [key, value] of Object.entries({ chatId: projected.chat.id, sessionId: projected.chat.sessionId, cardPath: projected.chat.cardPath, mode: 'story' })) {
+    if (manifest.source?.[key] !== value) fail('manifest.source.' + key, 'source identity mismatch')
+  }
+  return { ...projected, manifest }
+}
+
+/** Explicit identity rewrite only; returns buildGameSave input, never carries
+ * a now-stale manifest/inventory. The caller owns resource paths and persistence.
+ * revisionMap maps disk revisions (including current); logical timeline revision
+ * and trace.basedOnRevision are NOT disk revisions. Optional messageIdMap maps
+ * exact native message IDs; no substring replacement or recursive key guessing.
+ */
+export function remapMobileGameSave(input, mapping, options = {}) {
+  const save = validateMobileGameSave(input, options)
+  const target = record({ chatId: string, sessionId: string, cardPath: string, branchId: string }, ['chatId', 'sessionId', 'cardPath'])(mapping, 'mapping')
+  for (const key of ['chatId', 'sessionId', 'branchId']) if (target[key] !== undefined && !/^[a-zA-Z0-9_-]{1,160}$/.test(target[key])) fail('mapping.' + key, 'invalid identity')
+  const old = { chatId: save.chat.id, sessionId: save.chat.sessionId, cardPath: save.chat.cardPath, branchId: save.chat.timeline?.branchId }
+  const revisionMap = own(mapping, 'revisionMap'), messageIdMap = own(mapping, 'messageIdMap')
+  if (revisionMap !== undefined && !(revisionMap instanceof Map)) fail('mapping.revisionMap', 'expected Map')
+  if (messageIdMap !== undefined && !(messageIdMap instanceof Map)) fail('mapping.messageIdMap', 'expected Map')
+  const revision = value => {
+    if (!revisionMap) return value
+    if (!revisionMap.has(value)) fail('mapping.revisionMap', 'missing disk revision')
+    return integer(revisionMap.get(value), 'mapping.revisionMap')
+  }
+  const branch = object => { if (object?.branchId === old.branchId && target.branchId !== undefined) object.branchId = target.branchId }
+  const card = object => { if (object?.cardPath === old.cardPath) object.cardPath = target.cardPath }
+  for (const item of [save.chat, ...save.revisions.map(row => row.state)]) {
+    item.id = target.chatId; item.sessionId = target.sessionId; item.cardPath = target.cardPath
+    item._storageRevision = revision(item._storageRevision)
+    if (item.cardDefinitionSnapshot?.path === old.cardPath) item.cardDefinitionSnapshot.path = target.cardPath
+    const mapBookSource = source => {
+      card(source)
+      for (const child of source?.sources || []) mapBookSource(child)
+    }
+    const mapBinding = binding => {
+      card(binding); mapBookSource(binding?.source)
+      for (const child of binding?.books || []) mapBinding(child)
+      for (const child of binding?.sources || []) card(child)
+    }
+    mapBookSource(item.openingWorldbookSnapshot?.source)
+    for (const source of item.openingWorldbookSnapshot?.mergedSources || []) mapBookSource(source.source)
+    mapBinding(item.openingWorldbookSnapshot?.binding)
+    branch(item.timeline)
+    branch(item.preparedWorldBook); branch(item.lastWorldBookRecall)
+    for (const checkpoint of item.timeline?.checkpoints || []) {
+      checkpoint.beforeRevision = revision(checkpoint.beforeRevision)
+      branch(checkpoint.basedOn)
+    }
+  }
+  for (const row of save.revisions) row.revision = revision(row.revision)
+  save.session.header.id = target.sessionId
+  if (save.card) save.card.path = target.cardPath
+  for (const row of save.session.events) {
+    const message = row.type === 'user/message' ? row.data : row.data.message
+    if (messageIdMap?.has(message?.id)) message.id = string(messageIdMap.get(message.id), 'mapping.messageIdMap')
+    else if (message) message.id = remapInitializationId(message, old, target)
+    const trace = message?.source?.trace
+    if (trace && trace.frameId === `foreground:${old.chatId}:${old.branchId}:${trace.operationId}`) {
+      trace.frameId = `foreground:${target.chatId}:${target.branchId ?? old.branchId}:${trace.operationId}`
+    }
+    if (trace?.chatId === old.chatId) trace.chatId = target.chatId
+    branch(trace)
+  }
+  // Re-check links/order after mapping; reject incomplete or collapsing maps.
+  return validateMobileGameSave(save, options)
+}
+
+function resourcePath(value, path) {
+  string(value, path)
+  if (!value || value.startsWith('/') || /[\\\0:]/.test(value) || value.split('/').some(part => !part || part === '.' || part === '..')) fail(path, 'expected relative resource path without traversal')
+}
+
+// Preserve PNG bytes, not an image re-encoding. Only bounded chunk framing and
+// CRCs are inspected: IDAT is never inflated, sharp is never loaded.
+const CRC_TABLE = Array.from({ length: 256 }, (_, index) => {
+  let value = index
+  for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
+  return value >>> 0
+})
+const pngCrc = data => {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(data)
+  let value = 0xffffffff
+  for (const byte of data) value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8)
+  return (value ^ 0xffffffff) >>> 0
+}
+const boundedBase64 = (value, limit, path) => {
+  if (typeof value !== 'string' || value.length > Math.ceil(limit / 3) * 4 || value.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(value)) fail(path, 'invalid or oversized base64')
+  const padding = value.indexOf('=')
+  if (padding !== -1 && !['=', '=='].includes(value.slice(padding))) fail(path, 'invalid base64 padding')
+  const bytes = Buffer.from(value, 'base64')
+  if (!bytes.length || bytes.length > limit) fail(path, 'invalid or oversized base64')
+  return value
+}
+const pngBase64 = (value, path) => boundedBase64(value, 25 * 1024 * 1024, path)
+const cardBase64 = (value, path) => boundedBase64(value, 8 * 1024 * 1024, path)
+function validatePngPayload(payload, capabilities) {
+  const encoded = pngBase64(own(payload, 'fileB64'), 'PNG.fileB64')
+  const bytes = Buffer.from(encoded, 'base64')
+  if (!isPng(bytes)) fail('PNG', 'invalid PNG signature')
+  const cards = new Map()
+  let offset = 8, chunks = 0, image = false, ended = false
+  while (offset < bytes.length) {
+    if (++chunks > 4096 || offset + 12 > bytes.length) fail('PNG', 'invalid PNG chunk framing')
+    const size = bytes.readUInt32BE(offset), type = bytes.toString('ascii', offset + 4, offset + 8), end = offset + 12 + size
+    if (end > bytes.length || pngCrc(bytes.subarray(offset + 4, end - 4)) !== bytes.readUInt32BE(end - 4)) fail('PNG', 'invalid PNG chunk length/CRC')
+    const body = bytes.subarray(offset + 8, end - 4)
+    if (chunks === 1 && (type !== 'IHDR' || size !== 13)) fail('PNG', 'missing PNG header')
+    if (type === 'IHDR') {
+      if (chunks !== 1 || size !== 13) fail('PNG', 'duplicate or invalid PNG header')
+      const width = body.readUInt32BE(0), height = body.readUInt32BE(4)
+      if (!width || !height || width > 8192 || height > 8192 || width * height > 32 * 1024 * 1024) fail('PNG', 'PNG dimensions exceed avatar bounds')
+    } else if (type === 'IDAT') image = true
+    else if (type === 'IEND') {
+      if (size !== 0 || !image || end !== bytes.length) fail('PNG', 'invalid PNG ending')
+      ended = true
+    } else if (type === 'tEXt') {
+      const separator = body.indexOf(0), keyword = body.toString('latin1', 0, separator)
+      if (separator < 0 || !['ccv3', 'chara'].includes(keyword) || cards.has(keyword)) fail('PNG', 'unsupported or duplicate PNG metadata')
+      const b64 = cardBase64(body.toString('latin1', separator + 1), 'PNG.card')
+      // Reuse the existing extractor/decoder, rather than introducing another
+      // interpretation of CCv2/CCv3 card data or executing import preparation.
+      const { card } = cardAssetSource({ kind: 'png', b64 })
+      capabilities.assertContent(card)
+      const checked = cardDocument(card, 'PNG.card')
+      if (!(checked.data?.name || checked.name)?.trim()) fail('PNG.card', 'missing portable card name')
+      assertPreservedCard(card, checked, 'PNG.card')
+      cards.set(keyword, card)
+    } else if (!['PLTE', 'tRNS', 'sRGB', 'gAMA', 'cHRM', 'pHYs'].includes(type)) fail('PNG', 'unsupported PNG chunk ' + type)
+    offset = end
+  }
+  if (!ended || !cards.size) fail('PNG', 'missing PNG ending or embedded character card')
+  const extracted = cardAssetSource({ kind: 'png', fileB64: encoded }).card
+  const fallback = own(payload, 'b64')
+  if (fallback !== undefined) {
+    const decoded = cardAssetSource({ kind: 'png', b64: cardBase64(fallback, 'PNG.b64') }).card
+    capabilities.assertContent(decoded)
+    if (JSON.stringify(decoded) !== JSON.stringify(extracted)) fail('PNG.b64', 'PNG card/fallback mismatch')
+  }
+}
+function assertPreservedCard(raw, checked, path) {
+  if (!raw || typeof raw !== 'object') return
+  for (const key of Object.keys(raw)) {
+    if (!Object.hasOwn(checked, key)) fail(path + '.' + key, 'unsupported embedded field would survive in original PNG bytes')
+    if (typeof raw[key] === 'object' && raw[key] !== null) assertPreservedCard(raw[key], checked[key], path + '.' + key)
+  }
+}
+
+const shapeWarnings = list(record({ code: string, fieldPath: string, reason: string }, ['code', 'fieldPath', 'reason']))
+function collectWarnings(value) {
+  const found = new Map()
+  const add = row => {
+    found.set(row.code + ':' + row.fieldPath, row)
+    if (found.size > 1000) fail('warnings', 'too many excluded fields')
+  }
+  for (const row of value.warnings || []) add(row)
+  function visit(item) {
+    if (!item || typeof item !== 'object') return
+    for (const row of OMITTED.get(item) || []) add(row)
+    for (const [key, child] of Object.entries(item)) if (key !== 'warnings') visit(child)
+  }
+  visit(value)
+  return [...found.values()]
+}
+
+function remapInitializationId(message, old, target) {
+  const id = message.id
+  if (id === 'tavern-system-head:' + old.sessionId) return 'tavern-system-head:' + target.sessionId
+  if (id === nativeOpeningMessageId(old.chatId)) return nativeOpeningMessageId(target.chatId)
+  const prefix = 'tavern-session-prefix:' + old.sessionId
+  if (id === prefix || id === prefix + ':system-migration' || id.startsWith(prefix + ':revision-') && /^\d+$/.test(id.slice((prefix + ':revision-').length))) return 'tavern-session-prefix:' + target.sessionId + id.slice(prefix.length)
+  // Recognize only the initializer's released source+ID contract, including a
+  // seed inherited from a fork parent. Never infer identity from arbitrary text.
+  const seed = /^tavern-seed-trajectory:v1:([a-zA-Z0-9_-]{1,160}):([123])$/.exec(id)
+  if (seed && message.source?.version === 1 && (message.source.form === 'synthetic-trajectory' || message.source.kind === 'model' && message.source.provider === 'dsh-tavern' && message.source.model === 'synthetic-trajectory')) return `tavern-seed-trajectory:v1:${target.sessionId}:${seed[2]}`
+  return id
+}
+
+function assertNativeSession(session) {
+  integer(session.header.createdAt, 'session.header.createdAt')
+  boolean(session.header.isSeeded, 'session.header.isSeeded')
+  integer(session.inheritedEventCount, 'session.inheritedEventCount')
+  if (!session.header.isSeeded && session.inheritedEventCount !== 0) fail('session.inheritedEventCount', 'unseeded session cannot inherit events')
+  if (session.header.isSeeded && (session.events[session.inheritedEventCount]?.type !== 'session/end-seed' || session.events[session.inheritedEventCount]?.data.inherited !== true)) fail('session.inheritedEventCount', 'missing native inherited seed-cut marker')
+  const surface = []
+  for (const event of session.events) {
+    integer(event.time, 'session.events.time')
+    if (event.intent !== undefined || event.ts !== undefined) fail('session.events', 'legacy envelope mixed into native V3')
+    if (event.type === 'model/selection' || event.type === 'request/header' || event.type === 'request/context') {
+      const config = event.type === 'request/header' ? event.data.header.config : event.data
+      if (!config.provider.trim() || !config.model.trim()) fail('session.events.config', 'missing provider/model')
+    }
+    const msg = event.type === 'user/message' ? event.data : event.data.message
+    if (!msg) continue
+    if (!msg.source || !event.surfaceOp) fail('session.events', 'native message missing source/surface operation')
+    if (event.type === 'assistant/message' && event.sourceEventSeqs !== undefined) fail('session.events', 'native assistant cannot cite sourceEventSeqs')
+    if (event.surfaceOp === 'append') surface.push(event.seq)
+    else {
+      const op = event.surfaceOp
+      if (op.startSeq === undefined || op.endSeq === undefined) fail('session.events.surfaceOp', 'native replacement requires startSeq/endSeq')
+      const start = surface.indexOf(op.startSeq), end = surface.indexOf(op.endSeq)
+      if (start < 0 || end < start) fail('session.events.surfaceOp', 'replacement must cite live surface nodes')
+      if (event.type !== 'assistant/message' && surface.slice(start, end + 1).some(seq => !event.sourceEventSeqs?.includes(seq))) fail('session.events.sourceEventSeqs', 'replacement missing shadowed surface sources')
+      surface.splice(start, end - start + 1, event.seq)
+    }
+  }
+}
+
+function assertManifestFields(manifest) {
+  const known = (value, names, path) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) fail(path, 'invalid manifest record')
+    const allowed = new Set(names.split(' '))
+    for (const key of Object.keys(value)) if (!allowed.has(key)) fail(path + '.' + key, 'unsupported manifest field')
+  }
+  known(manifest, 'format formatVersion tavernVersion exportedAt source contents integrity mobileProjection', 'manifest')
+  known(manifest.source, 'chatId sessionId cardPath cardName title mode turns', 'manifest.source')
+  known(manifest.contents, 'revisions card script sceneImages attachments plugins', 'manifest.contents')
+  if (manifest.integrity) {
+    known(manifest.integrity, 'algorithm manifestSha256 entries', 'manifest.integrity')
+    for (const row of manifest.integrity.entries) known(row, 'path bytes sha256', 'manifest.integrity.entries')
+  }
+  if (manifest.mobileProjection) {
+    known(manifest.mobileProjection, 'version warnings', 'manifest.mobileProjection')
+    for (const row of manifest.mobileProjection.warnings || []) known(row, 'code fieldPath reason', 'manifest.mobileProjection.warnings')
+  }
+}
