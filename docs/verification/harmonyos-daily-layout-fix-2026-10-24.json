@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "reportedByUser": "app启动后ui界面只显示在下半屏",
+  "rootCause": "showNativeStatus defaulted true; the 240vp installation diagnostics Scroll remained in the column after authenticated Web readiness and consumed the upper layout region",
+  "fix": {
+    "revision": "780e5ff598243249a9663ca7a1c1a1b14f44321d",
+    "behavior": "Keep diagnostics during preparation; auto-collapse once authenticated Web is ready; later polls preserve a manually reopened panel; stopped host reopens diagnostics",
+    "focusedTests": {"pass": 23, "fail": 0, "skip": 0}
+  },
+  "hap": {
+    "path": "output/harmonyos-toolchain/daily-v15-layoutfix/dsh-tavern-daily-780e5ff5-signed.hap",
+    "bytes": 188389478,
+    "sha256": "618aa0192c78e90b84af69f6a4a1f8cfdc28fe31181ffebe156d92116e27deb2",
+    "verifyApp": "success",
+    "bootstrapArtifact": "13 files passed"
+  },
+  "runtime": {
+    "current": "dsh-tavern-runtime-v15-20e94a6a",
+    "previous": "dsh-tavern-runtime-v15-152ccfe0",
+    "archiveSha256": "20e94a6adaf2b00bf0b18bd42f1616d47fbb12e1f7892a35cc4f786881c80be9",
+    "treeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9"
+  },
+  "device": {
+    "coverInstall": "install bundle successfully; no uninstall/clear",
+    "coldStart": {"status": "passed", "budgetMs": 180000, "elapsedMs": 48892.371625},
+    "installState": "confirmed; current v15-20e94a6a, previous v15-152ccfe0, attempts=3, no error",
+    "layout": {
+      "rootBoundsHeightPx": 2232,
+      "nativeToolbarY": 150,
+      "nativeToolbarHeightPx": 120,
+      "diagnosticsVisibleAfterReadiness": false,
+      "webY": 294,
+      "webHeightPx": 1854,
+      "webWidthPx": 1320,
+      "webHeightRatio": 0.8306
+    },
+    "temporaryAccessibilityDumpDeleted": true,
+    "authenticatedUrlRetained": false,
+    "userConfirmation": "已恢复完整，仅顶部一条原生按钮栏"
+  }
+}

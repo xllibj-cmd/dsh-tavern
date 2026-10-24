@@ -60,6 +60,8 @@ node harmonyos/host/tools/verify-cold-starts.mjs --hdc "$HDC" --runs 5 --budget-
 
 人物卡入口的系统选择器由网页accept自动限定为 `.json,.png`；世界书入口只显示 `.json`，仍为单文件显式选择。未知类型直接向网页返回空列表，不打开系统选择器。应用跟随手机旋转开关（`AUTO_ROTATION_RESTRICTED`）；关闭系统自动旋转时保持用户当前方向。日常验收步骤、证据和当前签名产物见 `VERIFICATION-DAILY.md`。
 
+启动准备期会显示安装诊断；认证Web页面就绪后自动收起，只保留顶部原生按钮栏。之后点“原生版本与安装状态”可重新打开，轮询不会把它自动关掉；宿主停止或启动失败时诊断会重新显示。
+
 ## 构建产物门禁与固定阻塞监督验收
 
 开发机构建还需Python3供ZIP产物检查使用；`build.mjs`打包后自动运行`verify-host-artifact.mjs`，核对全部13个bootstrap文件非空、哈希/长度与源码匹配，拒绝缺失/额外/重复/链接项。签名通过不代替该检查。最终交付和本轮成绩见VERIFICATION-RELIABILITY.md。

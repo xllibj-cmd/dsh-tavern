@@ -50,6 +50,16 @@
 
 ## 证据与边界
 
+### 2026-10-24 启动布局修复
+
+用户报告“app启动后ui界面只显示在下半屏”。根因是 `showNativeStatus` 默认开启，认证 Web 就绪后240vp安装诊断区仍占据上方布局。`780e5ff5` 在首次拿到认证页面时自动收起诊断区；后续500ms状态轮询不会关闭用户手动重新打开的面板，宿主停止时重新展示诊断。
+
+- 当前推荐HAP：`../../output/harmonyos-toolchain/daily-v15-layoutfix/dsh-tavern-daily-780e5ff5-signed.hap`，188,389,478 bytes，SHA-256 `618aa0192c78e90b84af69f6a4a1f8cfdc28fe31181ffebe156d92116e27deb2`。
+- SDK verify-app、13个bootstrap文件校验和23项相关UI回归通过。
+- 同机覆盖安装成功；冷启动48.892s≤180s，安装状态confirmed，当前 `v15-20e94a6a`、上一成功 `v15-152ccfe0`，无错误。
+- 真机布局：诊断区不可见；原生按钮栏y=150/高120px；Web y=294、1854×1320px，高度占整屏83.06%。用户确认“已恢复完整，仅顶部一条原生按钮栏”。
+- 该修复只改变原生界面布局；业务运行树哈希不变，不卸载、不清数据、不读取密钥。
+
 主索引：`../../docs/verification/harmonyos-daily-device-2026-10-24.json`；本机与业务证据见 `harmonyos-daily-local-2026-10-24.json`，采集器原始JSON见同目录 first-start/five-cold-starts/recovery-start。只保存脱敏结果，不提交认证URL、原始布局dump、手机日志、密钥或签名配置。
 
 HDC共享存储对测试夹具写入返回permission denied；改由用户AirDrop传入并由系统选择器显式选择。临时可访问性布局均已删除。
