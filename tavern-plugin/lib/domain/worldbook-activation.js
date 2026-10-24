@@ -217,6 +217,19 @@ export function activateWorldBook(input) {
         reject(entry, 'matched', { match, stage: iteration ? 'recursion' : 'initial', recursionLevel: level, scanSources: sourcesFor(entry).map(({ text, ...source }) => ({ ...source, chars: text.length })) })
         if (!match.matched) { reject(entry, 'keywords'); continue }
       }
+      // SillyTavern rolls probability after keyword matching, including blue-light
+      // entries. One failed roll stays rejected for this request and its recursion.
+      if (entry.probabilityEnabled !== false) {
+        const probability = Number(entry.probability)
+        if (Number.isFinite(probability) && probability >= 0 && probability < 100) {
+          const roll = random() * 100
+          if (roll >= probability) {
+            reject(entry, 'probability', { probability, roll: Math.round(roll * 100) / 100, stage: iteration ? 'recursion' : 'initial' })
+            rejected.add(entry.ref)
+            continue
+          }
+        }
+      }
       if (!entry.constant && input.allowedRefs && !input.allowedRefs.has(entry.ref) && !input.protectedRefs?.has(entry.ref)) { reject(entry, 'semantic'); continue }
       candidates.push(entry)
     }

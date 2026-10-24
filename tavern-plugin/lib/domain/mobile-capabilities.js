@@ -11,20 +11,51 @@ export function createMobileCapabilities(mode) {
   function deny(reason) {
     throw Object.assign(new Error('harmonyos-basic 不支持此动态能力：' + reason), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
   }
+  // Prompt prose is inert data. Cards legitimately carry formatting tags and
+  // {{user}}/{{char}} macros; only syntax that could execute when a future
+  // client renders it is rejected here.
+  const executableContentPattern = /<%|<\s*script\b|(?:java|vb)script\s*:|data\s*:\s*text\/html|\bon\w+\s*=|\x60\x60\x60\s*(?:js|javascript|typescript)\b|\[\s*(?:GENERATE:|RENDER:|InitialVariables|Preprocessing)|@@|@INJECT/i
+  const staticCardExtensions = new Set(['talkativeness', 'fav', 'world', 'depth_prompt'])
+  const staticEntryExtensions = new Set([
+    'position', 'depth', 'role', 'display_index', 'displayIndex', 'probability', 'use_probability', 'useProbability',
+    'selective_logic', 'selectiveLogic', 'case_sensitive', 'caseSensitive', 'match_whole_words', 'matchWholeWords',
+    'scan_depth', 'scanDepth', 'exclude_recursion', 'excludeRecursion', 'prevent_recursion', 'preventRecursion',
+    'delay_until_recursion', 'delayUntilRecursion', 'sticky', 'cooldown', 'delay', 'group', 'group_override',
+    'groupOverride', 'group_weight', 'groupWeight', 'use_group_scoring', 'useGroupScoring', 'automation_id',
+    'automationId', 'vectorized', 'match_persona_description', 'matchPersonaDescription',
+    'match_character_description', 'matchCharacterDescription', 'match_character_personality',
+    'matchCharacterPersonality', 'match_character_depth_prompt', 'matchCharacterDepthPrompt', 'match_scenario',
+    'matchScenario', 'match_creator_notes', 'matchCreatorNotes', 'triggers'
+  ])
+  function staticScalar(value) {
+    return value === null || ['string', 'number', 'boolean'].includes(typeof value)
+  }
+  function assertStaticExtension(key, value) {
+    if (key === 'depth_prompt') {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) deny('扩展 depth_prompt 必须是对象')
+      for (const [field, setting] of Object.entries(value)) {
+        if (!['prompt', 'depth', 'role'].includes(field)) deny('未知或非静态扩展 depth_prompt.' + field)
+        if (!staticScalar(setting)) deny('扩展 depth_prompt.' + field + ' 不是静态值')
+      }
+      return
+    }
+    if (key === 'triggers') {
+      if (Array.isArray(value) && value.length === 0) return
+      deny('世界书触发器不是静态能力')
+    }
+    if (!staticScalar(value)) deny('扩展 ' + key + ' 不是静态值')
+  }
   function assertContent(value) {
     if (!restricted) return
     let nodes = 0
     const seen = new Set()
     // A deliberately small static subset, not a JavaScript sandbox or an HTML sanitizer.
     // Unknown extensions are rejected, never stripped. Scan disabled entries as well.
-    const staticEntryExtensions = new Set(['position', 'depth', 'role', 'display_index', 'probability',
-      'use_probability', 'selective_logic', 'case_sensitive', 'match_whole_words', 'scan_depth',
-      'exclude_recursion', 'prevent_recursion', 'sticky', 'cooldown', 'delay'])
     function visit(item, route, depth) {
       if (++nodes > 100000 || depth > 64) deny('内容结构超出静态检查范围')
       if (typeof item === 'string') {
         if (item.length > 2 * 1024 * 1024) deny('文本过大')
-        if (/<%|<\/?[a-z!]|&#|&(?:lt|gt|colon|tab|newline);|(?:java|vb)script\s*:|data\s*:\s*text\/html|\bon\w+\s*=|```\s*(?:js|javascript|typescript)\b|\[\s*(?:GENERATE:|RENDER:|InitialVariables|Preprocessing)|@@|@INJECT/i.test(item)) deny('包含 JS/HTML/EJS 或动态世界书内容')
+        if (executableContentPattern.test(item)) deny('包含 JS/HTML/EJS 或动态世界书内容')
         return
       }
       if (!item || typeof item !== 'object') return
@@ -40,9 +71,15 @@ export function createMobileCapabilities(mode) {
         }
         if (key === 'extensions') {
           if (!child || typeof child !== 'object' || Array.isArray(child)) deny('扩展格式错误')
+          const cardExtension = !/(?:character_book|entries)\./.test(route)
           for (const [extension, setting] of Object.entries(child)) {
-            const entry = /(?:character_book|entries)\./.test(route)
-            if (!entry || !staticEntryExtensions.has(extension) || !['string', 'number', 'boolean'].includes(typeof setting)) deny('未知或非静态扩展 ' + extension)
+            if (cardExtension) {
+              if (!staticCardExtensions.has(extension)) deny('未知或非静态扩展 ' + extension)
+              assertStaticExtension(extension, setting)
+              continue
+            }
+            if (!staticEntryExtensions.has(extension)) deny('未知或非静态扩展 ' + extension)
+            assertStaticExtension(extension, setting)
           }
         }
         visit(child, route + '.' + key, depth + 1)

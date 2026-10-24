@@ -36,6 +36,69 @@ test('basic accepts static JSON without mutation and rejects active or unknown m
   }
 })
 
+test('basic accepts ordinary prompt markup, macros and static V3 metadata without enabling execution', () => {
+  const basic = createMobileCapabilities('harmonyos-basic')
+  const card = {
+    spec: 'chara_card_v3',
+    spec_version: '3.0',
+    data: {
+      name: '静态复杂卡',
+      description: '<WritingDirectives>保持文风</WritingDirectives>{{user}} 是旅人。',
+      first_mes: '<START>城门在暮色中关闭。',
+      system_prompt: '<V27_Narrative_and_Style_Rules>{{char}} 保持克制。</V27_Narrative_and_Style_Rules>',
+      post_history_instructions: '<FINAL_GATE>只输出正文</FINAL_GATE>',
+      mes_example: '<START>{{user}}: 城门关了吗？\n{{char}}: 日落后关闭。',
+      extensions: {
+        talkativeness: '0.5',
+        fav: false,
+        world: '静态世界',
+        depth_prompt: { prompt: '保持叙述连贯', depth: 4, role: 'system' }
+      },
+      character_book: {
+        entries: [{
+          keys: ['城门'],
+          content: '<sound_effect_library>远处传来号角</sound_effect_library>',
+          constant: true,
+          selective: false,
+          insertion_order: 3,
+          enabled: true,
+          extensions: {
+            position: 4,
+            depth: 3,
+            role: 0,
+            probability: 80,
+            useProbability: true,
+            displayIndex: 2,
+            selectiveLogic: 0,
+            group: '',
+            groupOverride: false,
+            groupWeight: 100,
+            useGroupScoring: false,
+            vectorized: false,
+            scanDepth: null,
+            caseSensitive: null,
+            matchWholeWords: null,
+            excludeRecursion: false,
+            preventRecursion: false,
+            delayUntilRecursion: false,
+            automationId: '',
+            sticky: 0,
+            cooldown: 0,
+            delay: 0,
+            triggers: []
+          }
+        }]
+      }
+    }
+  }
+  const before = structuredClone(card)
+  basic.assertContent(card)
+  assert.deepEqual(card, before)
+  assert.throws(() => basic.assertContent({ data: { extensions: { depth_prompt: { prompt: '<script>run()</script>' } } } }), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
+  assert.throws(() => basic.assertContent({ character_book: { entries: [{ extensions: { triggers: [{ type: 'automation' }] } }] } }), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
+  assert.throws(() => basic.assertContent({ data: { extensions: { future: true } } }), { code: 'TAVERN_MOBILE_CAPABILITY_DENIED' })
+})
+
 test('basic template facade never evaluates templates on later turns', async () => {
   const runtime = createMobileCapabilities('harmonyos-basic').createStaticTemplateRuntime()
   const session = runtime.forSession('s')
