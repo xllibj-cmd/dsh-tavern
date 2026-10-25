@@ -836,3 +836,192 @@ test('phone ZIP keeps ordinary unencrypted original saves compatible, including 
     assert.throws(()=>readMobileGameSave(changed,options), /descriptor/)
   }
 })
+
+async function withNativeRecoveryHistory(run) {
+  const { createRequire } = await import('node:module')
+  const { fileURLToPath, pathToFileURL } = await import('node:url')
+  const require = createRequire(process.env.DSH_BOOT_MODULE)
+  const { Session } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session')).href)
+  const { AssistantStreamAccumulator } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-llm')).href)
+  const { prepareExpandedPatch } = await import('../tavern-plugin/lib/domain/host-session-patch.js')
+  const patch = await prepareExpandedPatch(fileURLToPath(new URL('../../../../', pathToFileURL(process.env.DSH_BOOT_MODULE))), {version:'0.1.5-rc.2'})
+  try {
+    const { appendSessionEvent } = await import('../tavern-plugin/lib/domain/session-events.js')
+    const { clearFailedTurnSurface, clearRegenerationAttemptSurface, locateRollbackSurface, planRegenerationSurface, regenerationProjection, applyRegenerationProjection } = await import('../tavern-plugin/lib/domain/rollback-surface.js')
+    const { replaceSessionSurface } = await import('../tavern-plugin/lib/domain/session-surface-mutations.js')
+    const { restoreSurface } = await import('../tavern-plugin/lib/domain/surface-restoration.js')
+    const input=fixture(), session=Session.create('session-old',undefined,{id:'session-old',version:3,createdAt:1,isSeeded:false,agentPreset:'tavern'})
+    const add=(type,data,intent)=>appendSessionEvent(session,type,data,intent)
+    const user=(id,text,source={kind:'user'})=>add('user/message',{id,role:'user',content:[{type:'text',text}],source},{surfaceOp:'append'})
+    const body=(id,text,turn)=>add('assistant/message',{turn,step:1,message:{id,role:'assistant',content:[{type:'text',text}],source:{kind:'model',provider:'synthetic',model:'text'}}},{surfaceOp:'append'})
+    add('turn/start',{turn:1});add('step/start',{turn:1,step:1});user('original-input',prose);const original=body('original-body','Original static prose',1);add('step/end',{turn:1,step:1});add('turn/end',{turn:1,reason:{kind:'completed'}})
+    const originalNodes=[...session.surface.nodes]
+    add('turn/start',{turn:2});user('aborted-input','cancel this turn');add('step/start',{turn:2,step:1})
+    const rawFailure={message:'SYNTHETIC_PRIVATE_ERROR_TEXT',code:'ABORTED',status:499,providerRetryAfterMs:10,requestId:'SYNTHETIC_PRIVATE_REQUEST_ID',stack:'SYNTHETIC_PRIVATE_STACK',headers:{authorization:'SYNTHETIC_PRIVATE_HEADER'},request:{token:'SYNTHETIC_PRIVATE_TOKEN'}}
+    const stream=new AssistantStreamAccumulator();stream.push({time:10,chunk:{type:'finish',reason:{kind:'aborted',failure:rawFailure}}})
+    add('assistant/attempt',{turn:2,step:1,stream:stream.snapshot()});add('step/end',{turn:2,step:1});add('turn/end',{turn:2,reason:{kind:'aborted',reason:{kind:'user'}}})
+    assert.ok(clearFailedTurnSurface({session,turn:2})>0)
+    const eventStart=session.seq
+    add('turn/start',{turn:3});user('failed-regen-input','static regeneration guidance',{kind:'plugin',plugin:'dsh-tavern-regen',regenerationId:'OLD_REGEN_TRANSACTION'});add('step/start',{turn:3,step:1})
+    const error={...rawFailure,code:'SERVER',status:503};const errorStream=new AssistantStreamAccumulator();errorStream.push({time:20,chunk:{type:'finish',reason:{kind:'error',failure:error}}})
+    add('assistant/attempt',{turn:3,step:1,stream:errorStream.snapshot()});add('step/end',{turn:3,step:1});add('turn/end',{turn:3,reason:{kind:'error',error}})
+    assert.ok(clearRegenerationAttemptSurface({session,eventStart})>0)
+    const regenStart=session.seq
+    add('turn/start',{turn:4});user('successful-regen-input',prose,{kind:'plugin',plugin:'dsh-tavern-regen',regenerationId:'OLD_REGEN_TRANSACTION'});add('step/start',{turn:4,step:1});body('new-body','New static prose',4);add('step/end',{turn:4,step:1});add('turn/end',{turn:4,reason:{kind:'completed'}})
+    const plan=planRegenerationSurface({events:session.snapshotEvents(),nodes:session.surface.nodes,oldAssistantSeq:original.seq,eventStart:regenStart})
+    applyRegenerationProjection(session,regenerationProjection(plan,{turn:1,step:1,stream:[],message:{id:'projection-body',role:'assistant',content:[{type:'text',text:'New static prose'}],source:{kind:'model',provider:'synthetic',model:'text'}}},'settled-regeneration'))
+    const rollback=locateRollbackSurface({events:session.snapshotEvents(),nodes:session.surface.nodes,turn:1})
+    assert.ok(rollback)
+    replaceSessionSurface(session,'assistant/message',{turn:rollback.turn,step:rollback.step,message:{id:'rollback-body',role:'assistant',content:[],source:rollback.source}},
+      {start:rollback.userSeq,end:rollback.endSeq,sourceEventSeqs:[...rollback.shadowedSeqs]})
+    restoreSurface(session,originalNodes)
+    input.session={header:structuredClone(session.header),inheritedEventCount:session.inheritedEventCount,events:structuredClone(session.snapshotEvents())}
+    input.chat.messages=[{role:'user',text:prose},{role:'assistant',turn:1,text:'Original static prose'}]
+    await run({input,session,Session,rawFailure,originalNodes})
+    assert.equal((await patch.verifyFilesUnchanged()).length,8,'native patch is in-memory only')
+  } finally {patch.dispose()}
+}
+
+test('actual pinned abort/failure cleanup, regeneration, rollback and undo restore roundtrip without old transactions or error credentials', async () => {
+  await withNativeRecoveryHistory(async ({input,session,Session})=>{
+    const before=structuredClone(input)
+    const saved=readMobileGameSave(buildMobileGameSave(input,options),options)
+    const restored=Session.fromRestore(saved.session.header.id,structuredClone(saved.session.events),structuredClone(saved.session.header),saved.session.inheritedEventCount,'detached')
+    assert.deepEqual(restored.deriveMessages(),session.deriveMessages())
+    assert.deepEqual(restored.surface.nodes,session.surface.nodes)
+    assert.deepEqual(saved.chat.messages,input.chat.messages)
+    assert.ok(saved.session.events.some(event=>event.data?.tavernRestoredSurfaceSeqs?.length))
+    const json=JSON.stringify(saved)
+    assert.equal(json.includes('SYNTHETIC_PRIVATE_'),false)
+    assert.equal(json.includes('OLD_REGEN_TRANSACTION'),false)
+    assert.ok(saved.warnings.some(warning=>warning.fieldPath.endsWith('.regenerationId')))
+    assert.ok(saved.warnings.some(warning=>warning.fieldPath.includes('.failure.message') || warning.fieldPath.includes('.error.message')))
+    assert.deepEqual(input,before,'projection is readonly')
+  })
+})
+
+test('recovery support remains closed to arbitrary plugins, executable content, unknown failures and forged replacement provenance', async () => {
+  await withNativeRecoveryHistory(async ({input})=>{
+    const saved=projectMobileGameSave(input,options)
+    const find=(save,plugin)=>save.session.events.find(event=>event.data?.source?.plugin===plugin)
+    for (const plugin of ['dsh-tavern-failed-turn-cleanup','dsh-tavern-regeneration-abort','dsh-tavern-surface-restore']) {
+      const bad=structuredClone(input)
+      find(bad,plugin).data.content=[{type:'text',text:'not a tombstone'}]
+      assert.throws(()=>projectMobileGameSave(bad,options),/empty user tombstone/)
+    }
+    for (const change of [
+      event=>{event.data.source.plugin='arbitrary-plugin'},
+      event=>{event.data.content=[{type:'image',attachment:{id:'unsupported'}}]},
+      event=>{event.data.source.scripts=[{content:'execute()'}]},
+      event=>{event.data.role='assistant'}
+    ]) {
+      const bad=structuredClone(input);change(find(bad,'dsh-tavern-regen'))
+      assert.throws(()=>projectMobileGameSave(bad,options))
+    }
+    for (const change of [
+      event=>{event.data.stream[0].chunk.reason.failure.code='OPAQUE_PROVIDER_TRANSACTION'},
+      event=>{delete event.data.stream[0].chunk.reason.failure.code},
+      event=>{event.data.stream[0].chunk.type='tool-call-start'},
+      event=>{event.data.stream[0].chunk.reason.kind='unknown'}
+    ]) {
+      const bad=structuredClone(input);change(bad.session.events.find(event=>event.type==='assistant/attempt'))
+      assert.throws(()=>projectMobileGameSave(bad,options),/unsupported value|unsupported native stream|missing field/)
+    }
+    const projection=saved.session.events.find(event=>event.type==='assistant/message'&&event.sourceEventSeqs?.length&&!event.data.tavernRestoredSurfaceSeqs)
+    assert.ok(projection)
+    for(const change of [
+      event=>{event.surfaceOp='append'},
+      event=>{event.data.usage={inputTokens:1,outputTokens:1}},
+      event=>{event.sourceEventSeqs=[]}
+    ]) {
+      const bad=structuredClone(saved);change(bad.session.events[projection.seq])
+      assert.throws(()=>projectMobileGameSave(bad,options),/provenance|sources/)
+    }
+    const mapped=remapMobileGameSave(saved,{chatId:'new-chat',sessionId:'new-session',cardPath:'cards/new.json',branchId:'new-branch'},options)
+    assert.equal(mapped.session.header.id,'new-session')
+    assert.deepEqual(mapped.chat.messages,input.chat.messages)
+    assert.equal(JSON.stringify(mapped).includes('OLD_REGEN_TRANSACTION'),false)
+  })
+})
+
+test('bounded failures exclude diagnostic getters structurally and warn without reading secret values', async () => {
+  await withNativeRecoveryHistory(async ({input})=>{
+    for(const event of input.session.events) {
+      const error=event.type==='assistant/attempt'?event.data.stream[0].chunk.reason.failure:event.type==='turn/end'?event.data.reason.error:undefined
+      if(!error)continue
+      for(const key of ['message','stack','headers','request','requestId']) {
+        Object.defineProperty(error,key,{enumerable:true,get(){throw Error('diagnostic secret was read')}})
+      }
+    }
+    const projected=projectMobileGameSave(input,options)
+    const failure=projected.session.events.find(event=>event.type==='assistant/attempt').data.stream[0].chunk.reason.failure
+    assert.deepEqual(failure,{code:'ABORTED',status:499,providerRetryAfterMs:10,message:'Model request failed'})
+    assert.ok(projected.warnings.some(warning=>warning.code==='TAVERN_MOBILE_SAVE_ERROR_TEXT_OMITTED'))
+    assert.ok(projected.warnings.some(warning=>warning.fieldPath.endsWith('.requestId')))
+  })
+})
+
+test('real pinned Agent aborted/error terminal records and subsequent static regeneration input roundtrip after cleanup', async () => {
+  const {spawnSync}=await import('node:child_process')
+  const {mkdtemp,rm}=await import('node:fs/promises')
+  const {join}=await import('node:path')
+  const {tmpdir}=await import('node:os')
+  const root=await mkdtemp(join(tmpdir(),'mobile-native-failure-'))
+  try {
+    const child=spawnSync(process.execPath,['--input-type=module','-e',`
+      import {registerHooks,createRequire} from 'node:module';
+      import {pathToFileURL} from 'node:url';
+      const requireHost=createRequire(process.env.DSH_BOOT_MODULE);
+      registerHooks({resolve(specifier,context,next){
+        if(specifier.startsWith('@deepseek-ai/'))try{return {url:pathToFileURL(requireHost.resolve(specifier)).href,shortCircuit:true}}catch{}
+        return next(specifier,context);
+      }});
+      const {createInitializationNative}=await import('./tests/fixtures/conversation-initialization-native.mjs');
+      const {clearFailedTurnSurface}=await import('./tavern-plugin/lib/domain/rollback-surface.js');
+      let attempt=0;
+      const h=await createInitializationNative(process.env.DSH_BOOT_MODULE,{assembleStablePrefix:false,modelStream:async function*(){
+        attempt++;
+        if(attempt===1)h.target.agent.cancel({kind:'user'});
+        if(attempt<=2){yield {type:'finish',reason:{kind:attempt===1?'aborted':'error',failure:{code:attempt===1?'ABORTED':'CONTEXT_WINDOW_EXCEEDED',message:'SYNTHETIC_PRIVATE_ERROR_TEXT',requestId:'SYNTHETIC_PRIVATE_REQUEST_ID'}}};return}
+        yield {type:'block-start',index:0,blockType:'text'};
+        yield {type:'block-end',index:0,block:{type:'text',text:'Successful static regeneration'}};
+        yield {type:'finish',reason:{kind:'stop'}};
+      }});
+      try {
+        const agent=h.target.agent;
+        agent.session.append('system/message',{turn:0,step:0,message:{id:'native-system',role:'system',content:[{type:'text',text:'Synthetic static system prompt'}],source:{kind:'plugin',plugin:'@deepseek-ai/dsh-system-prompt',form:'instructions'}}},{surfaceOp:'append'});
+        for(let turn=1;turn<=3;turn++){
+          agent.followup({id:'native-input-'+turn,role:'user',content:[{type:'text',text:'Static user input'}],source:turn===3?{kind:'plugin',plugin:'dsh-tavern-regen',regenerationId:'OLD_REGEN_TRANSACTION'}:{kind:'user'}});
+          await agent.whenIdle();
+          if(turn<=2)clearFailedTurnSurface({session:agent.session,turn});
+        }
+        const session=agent.session;
+        console.log('MOBILE_NATIVE_FAILURE='+JSON.stringify({header:session.header,inheritedEventCount:session.inheritedEventCount,events:session.snapshotEvents()}));
+      }finally{await h.dispose()}
+    `],{cwd:process.cwd(),env:{...process.env,HOME:root,DSH_HOME:join(root,'dsh'),XDG_CONFIG_HOME:join(root,'config')},encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024})
+    assert.equal(child.status,0,(child.stderr||child.stdout).slice(-3000))
+    const line=child.stdout.split('\n').find(line=>line.startsWith('MOBILE_NATIVE_FAILURE='))
+    assert.ok(line,'native capture completed')
+    const input=fixture();input.session=JSON.parse(line.slice('MOBILE_NATIVE_FAILURE='.length));input.chat.sessionId=input.session.header.id
+    const before=structuredClone(input)
+    const saved=readMobileGameSave(buildMobileGameSave(input,options),options)
+    const ends=saved.session.events.filter(event=>event.type==='turn/end')
+    assert.deepEqual(ends.map(event=>event.data.reason.kind),['aborted','error','completed'])
+    assert.equal(ends[1].data.reason.error.code,'CONTEXT_WINDOW_EXCEEDED')
+    assert.ok(saved.session.events.some(event=>event.type==='assistant/message'&&event.data.message.content.some(block=>block.text==='Successful static regeneration')))
+    assert.equal(JSON.stringify(saved).includes('SYNTHETIC_PRIVATE_'),false)
+    assert.equal(JSON.stringify(saved).includes('OLD_REGEN_TRANSACTION'),false)
+    const {createRequire}=await import('node:module')
+    const {pathToFileURL}=await import('node:url')
+    const requireHost=createRequire(process.env.DSH_BOOT_MODULE)
+    const {Session}=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session')).href)
+    const replay=Session.fromRestore(saved.session.header.id,structuredClone(saved.session.events),structuredClone(saved.session.header),saved.session.inheritedEventCount,'detached')
+    assert.ok(replay.deriveMessages().some(message=>message.content.some(block=>block.text==='Successful static regeneration')))
+    const pending=structuredClone(input)
+    const consumed=pending.session.events.findLast(event=>event.type==='agent/inbox/spliced'&&event.data.removedCount>0)
+    assert.ok(consumed)
+    consumed.data.removedCount=0
+    assert.throws(()=>projectMobileGameSave(pending,options),/pending input|inbox/)
+    assert.deepEqual(input,before)
+  }finally{await rm(root,{recursive:true,force:true})}
+})

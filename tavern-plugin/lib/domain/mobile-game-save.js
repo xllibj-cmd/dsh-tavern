@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isTavernSurfaceEdit } from './session-surface-mutations.js'
 import { nativeOpeningMessageId } from './native-opening.js'
 import { cardAssetSource, isPng } from './card-assets.js'
 import * as zlib from 'node:zlib'
@@ -20,7 +21,7 @@ import { readZipEntries, writeZipEntries } from './zip-entries.js'
 // Still excluded: scripted presets, MVU/nonempty variables,
 // runtime import checkpoints, scene archives/images, CHARX, model attachments,
 // tool-enabled headers and opaque provider replayState. Unknown event types
-// and failed/error stream variants are rejected. V2-shaped data gets an explicit
+// variants outside the reviewed bounded failure taxonomy are rejected. V2-shaped data gets an explicit
 // migration warning; this module does not run DSH's session-format migrations.
 // SHA-256 inventory detects corruption, NOT authenticity or encryption.
 const fail = (path, reason) => { throw Object.assign(new Error(`Mobile save ${path}: ${reason}`), {
@@ -135,20 +136,55 @@ const checkpoint = record({ id: string, turn: number, beforeRevision: number, us
 const promptSnapshot = record({ schemaVersion: oneOf(1), text: string, version: string, rendered: string }, ['schemaVersion', 'text', 'version', 'rendered'])
 const trace = record({ ...fields('frameId chatId branchId operationId', string), basedOnRevision: integer, turn: integer, cardSystemPromptSnapshot: promptSnapshot })
 const sectionSource = record({ stage: oneOf('context-plan', 'player-input', 'preset'), sectionKind: string, index: integer, path: string, entryKey: string })
-const source = record({ kind: oneOf('user', 'model', 'plugin'), plugin: oneOf('dsh-tavern', '@deepseek-ai/dsh-system-prompt'),
+const source = record({ kind: oneOf('user', 'model', 'plugin'), plugin: oneOf('dsh-tavern', '@deepseek-ai/dsh-system-prompt', 'dsh-tavern-failed-turn-cleanup', 'dsh-tavern-regeneration-abort', 'dsh-tavern-surface-restore', 'dsh-tavern-regen'),
   provider: string, model: string,
   form: oneOf('foreground-frame', 'worldbook-snapshot', 'card-system-prompt-update', 'synthetic-trajectory', 'snapshot', 'session-prefix', 'instructions', 'catalog', 'notice', 'recall', 'relay'), summary: string, version: oneOf(1), trace,
   sections: list(record({ name: string, text: string, source: sectionSource }, ['name', 'text'])),
   worldbookSnapshot: record({ schemaVersion: integer, text: string, version: string, rendered: string })
 }, ['kind'])
 const block = record({ type: oneOf('text', 'reasoning'), text: string }, ['type', 'text'])
-const message = record({ id: string, role: oneOf('user', 'assistant', 'system'), content: list(block), source }, ['id', 'role', 'content'])
+const messageShape = record({ id: string, role: oneOf('user', 'assistant', 'system'), content: list(block), source,
+  turn: integer, step: integer, tavernRestoredSurfaceSeqs: list(integer) }, ['id', 'role', 'content'])
+const inertNativeSources = new Set(['dsh-tavern-failed-turn-cleanup','dsh-tavern-regeneration-abort','dsh-tavern-surface-restore','dsh-tavern-regen'])
+function message(value, path) {
+  const out = messageShape(value,path)
+  if (inertNativeSources.has(out.source?.plugin)) {
+    if (out.source.kind !== 'plugin' || out.role !== 'user' || Object.keys(out.source).some(key=>!['kind','plugin'].includes(key))) fail(path, 'invalid inert native source envelope')
+    if (out.source.plugin === 'dsh-tavern-regen') {
+      if (!out.content.length || out.content.some(block=>block.type !== 'text')) fail(path, 'regeneration input must be inert text')
+    } else if (out.content.length) fail(path, 'native cleanup/restore source must be an empty user tombstone')
+  }
+  return out
+}
 const surfaceOp = (value, path) => typeof value === 'string' ? oneOf('append')(value, path)
   : record({ op: oneOf('replace'), ...fields('startSeq endSeq start end', integer) }, ['op'])(value, path)
 const intent = record({ surfaceOp, sourceEventSeqs: list(integer) })
 const lifecycle = record({ turn: integer, step: integer }, ['turn', 'step'])
 const usage = record({ ...fields('inputTokens outputTokens totalTokens cacheReadTokens cacheWriteTokens reasoningTokens', integer) }, ['inputTokens', 'outputTokens'])
-const finish = record({ kind: oneOf('stop', 'max-tokens') }, ['kind'])
+// Error diagnostics are NOT story prose. Never copy provider message/stack or
+// opaque request/header objects: emit a fixed display message and path warnings.
+const failureCodes = oneOf('ABORTED','AUTH','RATE_LIMIT','SERVER','TIMEOUT','TRANSPORT','UNKNOWN','NO_ADAPTER','NO_MODEL','MODEL_NOT_FOUND','CONTEXT_WINDOW_EXCEEDED','CONTEXT_LENGTH_EXCEEDED','CONTEXT_OVERFLOW','EMPTY_RESPONSE','SAFETY','VALIDATION','INVALID_REQUEST','BAD_REQUEST','OVERLOADED','MAX_TOKENS','INVARIANT')
+function failure(value,path) {
+  const out = record({code:failureCodes,status:(value,path)=>{integer(value,path);return value>=100&&value<=599?value:fail(path,'unsupported HTTP status')},providerRetryAfterMs:integer},['code'],['message'])(value,path)
+  out.message = 'Model request failed'
+  if (Object.hasOwn(value,'message')) OMITTED.get(out).push({code:'TAVERN_MOBILE_SAVE_ERROR_TEXT_OMITTED',fieldPath:path+'.message',reason:'Provider diagnostic text replaced; it may contain request credentials'})
+  return out
+}
+function cancelCause(value,path) {
+  const out=record({kind:oneOf('user','parent','disposed','legacy','hook')},['kind'])(value,path)
+  if(out.kind==='hook') out.reason='Canceled by hook'
+  return out
+}
+function finish(value,path) {
+  return own(value,'kind')==='error' || own(value,'kind')==='aborted'
+    ? record({kind:oneOf('error','aborted'),failure},['kind','failure'])(value,path)
+    : record({kind:oneOf('stop','max-tokens')},['kind'])(value,path)
+}
+function turnEndReason(value,path) {
+  if(own(value,'kind')==='error') return record({kind:oneOf('error'),error:failure},['kind','error'])(value,path)
+  if(own(value,'kind')==='aborted') return record({kind:oneOf('aborted'),reason:cancelCause},['kind','reason'])(value,path)
+  return record({kind:oneOf('completed','blocked','max-tokens','interrupted','cancelled')},['kind'])(value,path)
+}
 function streamChunk(value, path) {
   const type = own(value, 'type')
   if (type === 'block-start') return record({ type: oneOf(type), index: integer, blockType: oneOf('text', 'reasoning') }, ['type', 'index', 'blockType'])(value, path)
@@ -178,10 +214,10 @@ function requestHeader(value, path) {
 }
 const eventSchemas = {
   'user/message': message,
-  'assistant/message': record({ turn: integer, step: integer, message, stream: list(streamRecord), usage, interrupted: oneOf(true) }, ['turn', 'step', 'message']),
-  'system/message': record({ turn: integer, step: integer, message }, ['turn', 'step', 'message']),
+  'assistant/message': record({ turn: integer, step: integer, message, stream: list(streamRecord), usage, interrupted: oneOf(true), tavernRestoredSurfaceSeqs:list(integer) }, ['turn', 'step', 'message']),
+  'system/message': record({ turn: integer, step: integer, message, tavernRestoredSurfaceSeqs:list(integer) }, ['turn', 'step', 'message']),
   'turn/start': record({ turn: integer }, ['turn']),
-  'turn/end': record({ turn: integer, reason: record({ kind: oneOf('completed', 'cancelled', 'aborted') }, ['kind']) }, ['turn', 'reason']),
+  'turn/end': record({ turn: integer, reason: turnEndReason }, ['turn', 'reason']),
   'step/start': lifecycle, 'step/end': lifecycle,
   'agent/inbox/spliced': record({ target: oneOf('next-turn', 'next-step'), start: integer, removedCount: integer, inserted: list(message), outcome: oneOf('canceled') }, ['target', 'start', 'inserted']),
   'assistant/attempt': record({ turn: integer, step: integer, stream: list(streamRecord) }, ['turn', 'step', 'stream']),
@@ -189,7 +225,8 @@ const eventSchemas = {
   'request/context': record({ provider: string, model: string, contextWindow: integer, systemPromptUpdate: oneOf('in-history') }, ['provider', 'model']),
   'model/selection': modelSelection,
   'session/title': record({ title: string, messageSeqs: list(integer), source: record({ kind: oneOf('user', 'model', 'plugin'), provider: string, model: string, plugin: string }) }, ['title']),
-  'session/end-seed': record({ inherited: oneOf(true) })
+  'session/end-seed': record({ inherited: oneOf(true) }),
+  'dsh-tavern/required-session-patch-v1': record({version:oneOf(1),hostVersion:oneOf('0.1.5-rc.2')},['version','hostVersion'])
 }
 function event(value, path) {
   const base = record({ seq: integer, ts: number, time: integer, ignorable: oneOf(true), type: string, intent, surfaceOp, sourceEventSeqs: list(integer) }, ['seq', 'type'], ['data'])(value, path)
@@ -201,7 +238,7 @@ function event(value, path) {
   const op = base.surfaceOp ?? base.intent?.surfaceOp
   if (op && typeof op === 'object') {
     const start = op.startSeq ?? op.start, end = op.endSeq ?? op.end
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end >= base.seq) fail(path, 'invalid surface replacement range')
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= base.seq || end >= base.seq) fail(path, 'invalid surface replacement range')
   }
   return base
 }
@@ -386,7 +423,7 @@ function validateProjection(save, original, capabilities) {
     const { target, start, removedCount = 0, inserted } = event.data
     if (start > inbox[target].length || removedCount > inbox[target].length - start) fail('session.inbox', 'invalid inbox splice history')
     for (const [at, msg] of inserted.entries()) {
-      if (msg.role !== 'user' || msg.source?.kind !== 'user') fail('session.inbox', 'only static user inbox records are supported')
+      if (msg.role !== 'user' || !(msg.source?.kind === 'user' || msg.source?.kind === 'plugin' && msg.source.plugin === 'dsh-tavern-regen')) fail('session.inbox', 'only static user or built-in regeneration inbox records are supported')
       const rawSource = own(original.session.events[index].data.inserted[at], 'source')
       for (const key of ['scripts', 'plugins', 'mvu', 'stat_data', 'mvu_data', 'tavern_helper', 'regex_scripts', 'regexScripts', 'TavernHelper_scripts', 'helperScripts', 'javascript', 'ejs']) {
         const value = own(rawSource, key)
@@ -771,14 +808,17 @@ function assertNativeSession(session) {
     const msg = event.type === 'user/message' ? event.data : event.data.message
     if (!msg) continue
     if (!msg.source || !event.surfaceOp) fail('session.events', 'native message missing source/surface operation')
-    if (event.type === 'assistant/message' && event.sourceEventSeqs !== undefined) fail('session.events', 'native assistant cannot cite sourceEventSeqs')
+    if(event.data.tavernRestoredSurfaceSeqs?.some(seq=>seq>=event.seq || !['user/message','assistant/message','system/message'].includes(session.events[seq]?.type))) fail('session.events','invalid restored surface marker')
+    if (event.sourceEventSeqs !== undefined && new Set(event.sourceEventSeqs).size !== event.sourceEventSeqs.length) fail('session.events','duplicate surface provenance')
+    if (event.type === 'assistant/message' && event.sourceEventSeqs !== undefined &&
+      (event.surfaceOp?.op !== 'replace' || !isTavernSurfaceEdit({eventAt:seq=>session.events[seq],header:session.header},event,surface,()=> 'tavern'))) fail('session.events', 'unverified assistant replacement provenance')
     if (event.surfaceOp === 'append') surface.push(event.seq)
     else {
       const op = event.surfaceOp
       if (op.startSeq === undefined || op.endSeq === undefined) fail('session.events.surfaceOp', 'native replacement requires startSeq/endSeq')
       const start = surface.indexOf(op.startSeq), end = surface.indexOf(op.endSeq)
       if (start < 0 || end < start) fail('session.events.surfaceOp', 'replacement must cite live surface nodes')
-      if (event.type !== 'assistant/message' && surface.slice(start, end + 1).some(seq => !event.sourceEventSeqs?.includes(seq))) fail('session.events.sourceEventSeqs', 'replacement missing shadowed surface sources')
+      if (surface.slice(start, end + 1).some(seq => !event.sourceEventSeqs?.includes(seq))) fail('session.events.sourceEventSeqs', 'replacement missing shadowed surface sources')
       surface.splice(start, end - start + 1, event.seq)
     }
   }
