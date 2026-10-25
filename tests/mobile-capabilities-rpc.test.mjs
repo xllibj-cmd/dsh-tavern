@@ -235,7 +235,7 @@ test('full apply constructs the phone backend without updater sub-stores and per
 test('phone dialogue allowlist retains the native patch gate and keeps unknown execution RPC closed', () => profile(`
   assert.equal((await host.rpc('getBackgroundProgress', {})).progress, null);
   const patch = (await host.rpc('getSessionPatchStatus')).patch;
-  const replacementMethods = new Set(['getBodyEdit','saveBodyEdit','regenBody','replayTurn','rollbackTurn']);
+  const replacementMethods = new Set(['getBodyEdit']);
   if (patch.status === 'failed') {
     // This deliberately minimal HTTP fixture has no native JSONL persistence.
     // A pinned host must fail closed here; actual native writes are covered by
@@ -244,13 +244,17 @@ test('phone dialogue allowlist retains the native patch gate and keeps unknown e
   }
   for (const method of ['submitTask','getBodyEdit','saveBodyEdit','regenBody','replayTurn',
     'rollbackTurn','undoRollbackTurn','stopBackground','setFailedErrorVisibility']) {
+    if (['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn'].includes(method)) {
+      await assert.rejects(host.rpc(method, {}), /持久请求协议 submitDialogueCommand/);
+      continue;
+    }
     if (patch.status === 'failed' && replacementMethods.has(method)) {
       await assert.rejects(host.rpc(method, {}), error => error.message.includes(patch.reason));
     } else {
       await assert.rejects(host.rpc(method, {}), /当前会话|会话不存在|对话不存在|聊天不存在|请先打开游玩会话|暂不支持的持久任务类型|没有可撤销的回退/);
     }
   }
-  await assert.rejects(host.rpc('rollbackTurn', { chatId: 'another-game' }), /chatId 与当前会话不匹配/);
+  await assert.rejects(host.rpc('getBodyEdit', { chatId: 'another-game' }), /chatId 与当前会话不匹配/);
   await assert.rejects(host.rpc('futureDialogueRpc'), /harmonyos-basic/);
 `))
 
@@ -343,4 +347,23 @@ test('phone foreground completion persists prose and explicitly skips dynamic ba
     assert.equal((await reopened.rpc('syncSession',{sessionId:'native-static'})).sync.activity.busy,false);
     assert.equal((await writer.read('static-round')).messages.at(-1).text,staticProse);
   }finally{await reopened.dispose()}
+`))
+
+test('phone durable command RPC persists identity and rejects mismatched retries without enabling legacy writes', () => profile(`
+  const card=(await host.rpc('importCard',{payload:payload('command-card',{name:'命令测试',first_mes:'开场'})})).card;
+  await mkdir(join(data,'chats'),{recursive:true});
+  await writeFile(join(data,'sessions.json'),JSON.stringify({'command-session':'command-contract'}));
+  await writeFile(join(data,'chats/command-contract.json'),JSON.stringify({id:'command-contract',sessionId:'command-session',mode:'story',requestMode:'dsh',cardPath:card.path,messages:[{role:'assistant',greeting:true,text:'开场',turn:1}],mvu:{enabled:false},_storageRevision:1}));
+  const opened=(await host.rpc('getSession',{sessionId:'command-session'})).view;
+  assert.ok(opened.dialogueTarget);
+  const sessionId=opened.dialogueTarget.sessionId;
+  const envelope={sessionId,requestId:'protocol-test-1',kind:'saveBodyEdit',target:opened.dialogueTarget,payload:{token:'invalid',texts:['test']}};
+  const one=await host.rpc('submitDialogueCommand',envelope);
+  assert.equal(one.command.status,'failed');
+  const two=await host.rpc('submitDialogueCommand',envelope);
+  assert.equal(two.command.requestId,one.command.requestId);
+  const queried=await host.rpc('getDialogueCommand',{sessionId,requestId:envelope.requestId});
+  assert.equal(queried.command.status,'failed');
+  await assert.rejects(host.rpc('submitDialogueCommand',{...envelope,payload:{token:'other',texts:['changed']}}),/同一请求身份/);
+  await assert.rejects(host.rpc('submitDialogueCommand',{...envelope,requestId:'other',target:{...envelope.target,chatId:'another'}}),/目标会话不匹配/);
 `))

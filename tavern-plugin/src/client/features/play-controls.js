@@ -538,7 +538,7 @@
 		}
 
 		async function submitBodyRegeneration(sessionId, panel, guidance) {
-			const res = await rpc("regenBody", { guidance: String(guidance || "").trim() }, sessionId);
+			const res = await rpc("regenBody", { guidance: String(guidance || "").trim(), ...(panel.dialogueTarget ? { _dialogueTarget: panel.dialogueTarget } : {}) }, sessionId);
 			applyBodyRegenerationResult({ liveTavernView: liveTavernView, historyProjection: historyProjection, sessionId: sessionId, view: res.view, tail: panel.tail });
 			setCandidatePanel(null);
 		}
@@ -634,7 +634,8 @@
 			}
 			function regenerationPanelFor(event, phase) {
 				const tail = event && event.currentTarget ? event.currentTarget.closest('[data-chat-flow-kind="turn-tail"]') : null;
-				return { sessionId: props.sessionId, phase: phase, guidance: "", text: "", error: "", tail: tail };
+				return { sessionId: props.sessionId, phase: phase, guidance: "", text: "", error: "", tail: tail,
+                    dialogueTarget: rollbackViewState.view?.dialogueTarget || dialogueTargets.get(props.sessionId) };
 			}
 			function openRegeneration(event) {
 				if (!canRollback || frontRunning || (activity.busy && !settlementActive) || regenBusy) return;
@@ -768,7 +769,7 @@
 				try {
 					const result = await rpc("getBodyEdit", {}, props.sessionId);
 					setRegenPanel(null); setCandidatePanel(null); setCandidateGuidePanel(null);
-					setBodyEditPanel({ sessionId: props.sessionId, edit: result.edit, texts: result.edit.parts.filter(function (part) { return part.kind === "text"; }).map(function (part) { return part.text; }), busy: false, error: "" });
+					setBodyEditPanel({ sessionId: props.sessionId, edit: result.edit, dialogueTarget: result.dialogueTarget, texts: result.edit.parts.filter(function (part) { return part.kind === "text"; }).map(function (part) { return part.text; }), busy: false, error: "" });
 				} catch (error) { tavernErrorHub.report("编辑正文", error); }
 				finally { setBusy(false); }
 			}
@@ -783,7 +784,7 @@
 			async function save() {
 				setBodyEditPanel(Object.assign({}, panel, { busy: true, error: "" }));
 				try {
-					const result = await rpc("saveBodyEdit", { token: panel.edit.token, texts: panel.texts }, props.sessionId);
+					const result = await rpc("saveBodyEdit", { token: panel.edit.token, texts: panel.texts, ...(panel.dialogueTarget ? { _dialogueTarget: panel.dialogueTarget } : {}) }, props.sessionId);
 					liveTavernView.setView(props.sessionId, result.view);
 					notifyTavernDataChanged(["sessions"], "play-controls");
 					tavernCoordination.invalidate(props.sessionId);
@@ -1543,6 +1544,59 @@
 				onCancel: function () { setRegenPanel(null); }
 			});
 		}
+        function DialogueReceiptRecovery(props) {
+            const id = props.sessionId || props.scope?.sessionId;
+            const [pending, setPending] = React.useState(null);
+            const [busy, setBusy] = React.useState(false);
+            const [notice, setNotice] = React.useState("");
+            const [withdrawn, setWithdrawn] = React.useState("");
+            const draft = props.useInput(state => state.draft);
+            const draftRef = React.useRef(draft);
+            draftRef.current = draft;
+            const confirm = useTavernConfirm(id);
+            React.useEffect(function () {
+                if (!TAVERN_HARMONY_BASIC || !id) return;
+                let disposed = false;
+                const read = () => phoneOutbox(id).restore().then(value => { if (!disposed) setPending(value); }).catch(() => {
+                    if (!disposed) setNotice("待确认操作记录不可读；请保留草稿并打开诊断，不自动重发。");
+                });
+                read();
+                const timer = setInterval(read, 1000);
+                return () => { disposed = true; clearInterval(timer); };
+            }, [id]);
+            async function recover(resubmit) {
+                if (busy) return;
+                if (resubmit && !await confirm("仅当服务器确认未收到原请求时，按原身份重试；重生成或失败重放可能产生一次模型请求。是否继续？")) return;
+                setBusy(true); setNotice("");
+                try {
+                    const result = await phoneOutbox(id)[resubmit ? "resubmitOriginal" : "recover"]();
+                    rememberDialogueTarget(result, id);
+                    if (result?.view) liveTavernView.invalidate(id);
+                    const original = result?.command?.status === "completed" ? result.operationResult?.clearedInput : null;
+                    if (typeof original === "string" && original.trim()) {
+                        // Never overwrite text entered while the query was in flight.
+                        if (!String(draftRef.current || "").trim() || draftRef.current === original) props.inputActions.setDraft(original);
+                        else setWithdrawn(original);
+                    }
+                    setNotice(result?.command?.status === "completed" ? "原操作已确认，请核对当前正文。" :
+                        result?.command?.error || "原操作尚未确认；未自动重发，草稿不变。");
+                    setPending(await phoneOutbox(id).restore());
+                } catch (error) { setNotice(String(error.message || error)); }
+                finally { setBusy(false); }
+            }
+            if (!TAVERN_HARMONY_BASIC || (!pending && !notice)) return null;
+            const h = React.createElement;
+            return h("section", { role: "status", className: "dsh-tavern-question" },
+                pending ? h("p", null, "有待确认对话操作。请先核对结果，再发送新消息；不会自动重发。") : null,
+                notice ? h("p", null, notice) : null,
+                withdrawn ? h("button", { type: "button", disabled: busy, onClick: async () => {
+                    if (String(draftRef.current || "").trim() && draftRef.current !== withdrawn &&
+                        !await confirm("输入框已有新草稿。是否用撤回的原输入替换？不会自动发送。")) return;
+                    props.inputActions.setDraft(withdrawn); setWithdrawn("");
+                } }, "恢复撤回的输入（仅草稿）") : null,
+                pending ? h("button", { type: "button", disabled: busy, onClick: () => recover(false) }, "查询原操作") : null,
+                pending ? h("button", { type: "button", disabled: busy, onClick: () => recover(true) }, "按原身份手动重试") : null);
+        }
 		function register(input) {
 			const ctx = input.ctx;
 			const slots = input.slots;
@@ -1609,6 +1663,10 @@
 				{ name: "conversation.session.header.utilities", id: "dsh-tavern-conversation-export", order: 90 },
 				function (props) { return React.createElement(TavernConversationExportAction, Object.assign({}, props, { sessions: ctx.sessions })); }
 			)), "dsh-tavern: conversation text export utility");
+			ctx.effect(() => slots.inject("conversation.input.dock", () => slots.register(
+				{ name: "conversation.input.dock", id: "dsh-tavern-dialogue-receipt", order: -140, label: "待确认对话操作" },
+                props => React.createElement(DialogueReceiptRecovery, props)
+            )), "dsh-tavern: dialogue receipt recovery");
 			ctx.effect(() => slots.inject("conversation.input.dock", () => slots.register(
 				{ name: "conversation.input.dock", id: "dsh-tavern-candidate-actions", order: -130, label: "候选项操作" },
 				function (props) { return React.createElement(CandidateDockActions, Object.assign({}, props, {

@@ -375,7 +375,78 @@ window.__ModuleLoader__.load({
 		// @include modules/session-view-sync.js
 		const beginSessionViewRead = createSessionViewReader();
 
-		function rpc(method, args, sessionId, requestOptions) {
+
+        // @include modules/dialogue-outbox.js
+        const dialogueTargets = new Map();
+        const dialogueBoxes = new Map();
+        let phoneDialogueMode;
+        function rememberDialogueTarget(result, sessionId) {
+            const view = result && (result.view || result.snapshot);
+            const target = result?.dialogueTarget || view?.dialogueTarget;
+            if (target) dialogueTargets.set(target.sessionId || sessionId, target);
+            return result;
+        }
+        function phoneOutbox(sessionId) {
+            if (dialogueBoxes.has(sessionId)) return dialogueBoxes.get(sessionId);
+            const prefix = "dsh-tavern.dialogue.v1:" + encodeURIComponent(sessionId) + ":";
+            let owned = null;
+            const box = createDialogueOutbox({
+                read: async () => {
+                    if (owned && localStorage.getItem(owned)) return JSON.parse(localStorage.getItem(owned));
+                    const keys = [];
+                    for (let i = 0; i < localStorage.length; i++) {
+                        const key = localStorage.key(i);
+                        if (key && key.startsWith(prefix)) keys.push(key);
+                    }
+                    owned = keys.sort()[0] || null;
+                    return owned ? JSON.parse(localStorage.getItem(owned)) : null;
+                },
+                write: async (value, expectedRequestId) => {
+                    if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(value)); }
+                    else if (owned) {
+                        const current = JSON.parse(localStorage.getItem(owned) || "null");
+                        if (current?.requestId === expectedRequestId) localStorage.removeItem(owned);
+                        owned = null;
+                    }
+                },
+                id: () => "dialogue-" + crypto.randomUUID(),
+                send: (envelope, id) => rawRpc("submitDialogueCommand", envelope, id),
+                query: async (identity, id) => {
+                    const result = await rawRpc("getDialogueCommand", identity, id);
+                    return result.command ? result : null;
+                }
+            });
+            dialogueBoxes.set(sessionId, box);
+            return box;
+        }
+        async function rpc(method, args, sessionId, requestOptions) {
+            const writes = ["saveBodyEdit", "regenBody", "replayTurn", "rollbackTurn", "undoRollbackTurn"];
+            if (!writes.includes(method)) return rememberDialogueTarget(await rawRpc(method, args, sessionId, requestOptions), sessionId);
+            if (!phoneDialogueMode) phoneDialogueMode = rawRpc("getMobileCapabilities").then(result => result.capabilities?.mode === "harmonyos-basic");
+            if (!await phoneDialogueMode) return rawRpc(method, args, sessionId, requestOptions);
+            const id = sessionId || args?.sessionId;
+            if (!id) throw new Error("对话操作缺少会话身份");
+            const box = phoneOutbox(id), pending = await box.restore();
+            let result;
+            if (pending) {
+                result = await box.recover();
+                if (pending.kind !== method || JSON.stringify(pending.payload) !== JSON.stringify(args || {})) {
+                    throw new Error("已查询上次操作；请核对其结果后，再重试当前操作。草稿未发送。");
+                }
+            } else {
+                if (!dialogueTargets.has(id)) rememberDialogueTarget(await rawRpc("getSession", {}, id), id);
+                const target = args?._dialogueTarget || dialogueTargets.get(id);
+                if (!target) throw new Error("无法读取操作目标版本，请刷新后重试");
+                result = await box.submit({ sessionId: id, kind: method, target, payload: args || {} });
+            }
+            rememberDialogueTarget(result, id);
+            if (result?.command?.status !== "completed") {
+                throw new Error(result?.command?.error || "上次操作结果待确认；再次点击仅查询原请求，不会自动重发模型消息。");
+            }
+            return { ...result, view: { ...result.view, ...result.operationResult } };
+        }
+
+		function rawRpc(method, args, sessionId, requestOptions) {
 			const runtimeControl = ["claimTavernScriptWork", "startTavernScriptWork", "getTavernScriptWorkState", "heartbeatTavernScriptRuntime", "completeTavernHelperEvent", "releaseTavernHelperRuntime"].includes(method);
 			const controlChannel = runtimeControl && typeof tavernSessionSignals !== "undefined" && typeof tavernSessionSignals.control === "function" ? tavernSessionSignals : null;
 			const started = Date.now();
@@ -445,6 +516,7 @@ window.__ModuleLoader__.load({
 					throw error;
 				}
 				const accepted = viewRead ? viewRead.accept(result) : result;
+                rememberDialogueTarget(accepted, payload.sessionId);
                 if (accepted.contextWindow) return {...accepted,context:expandTavernOpeningWindow(accepted.contextWindow).tavernHelper};
                 return accepted.view && accepted.view.historyWindow ? {...accepted,view:expandTavernOpeningWindow(accepted.view)} : accepted;
 			}).catch(function (error) {

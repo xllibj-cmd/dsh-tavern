@@ -27,7 +27,7 @@ async function expand(source, seen) {
     const imported = normalized(await readFile(target, 'utf8'))
     // Pure shared factories can export named symbols to Node; the classic browser
     // bundle embeds their declarations in its own scope.
-    const fragment = await expand(match[2] ? imported.replace(/^export \{[^}]+\};?$/gm, '') : imported, seen)
+    const fragment = await expand(imported.replace(/^export \{[^}]+\};?$/gm, ''), seen)
     const indented = fragment.trimEnd().split('\n').map(line => line ? match[1] + line : '').join('\n')
     output = output.slice(0, match.index) + indented + output.slice(match.index + match[0].length)
   }

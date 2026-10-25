@@ -1324,7 +1324,206 @@ window.__ModuleLoader__.load({
 		}
 		const beginSessionViewRead = createSessionViewReader();
 
-		function rpc(method, args, sessionId, requestOptions) {
+
+        /**
+         * One durable slot, owned by one factory at a time (adapters supply any cross-tab lock).
+         * read() -> record|null; write(record) must durably finish before resolving.
+         * Terminal clear uses write(null, expectedRequestId): adapters must atomically clear
+         * only that request (or delete its per-request key). A reload also skips stale owners.
+         * Cross-tab preparation/ownership locking belongs to adapters/integration.
+         * send({requestId,kind,target,payload}, sessionId) and
+         * query({requestId}, sessionId) -> {command:{requestId,status,...},view?}|null.
+         * id() must return a fresh, globally unique string, including across restarts.
+         * No work starts on construction. restore() only reads; recover()/retry() only query.
+         * resubmitOriginal() is an explicit user action: query first, then resend the exact
+         * persisted envelope only for a literal null (unknown), never minting a new ID.
+         * Transport/storage/protocol errors reject without intentionally clearing the slot.
+         */
+        function createDialogueOutbox({ read, write, send, query, id }) {
+            // Serialize this owner's operations, including reads and terminal acknowledgements.
+            let tail = Promise.resolve();
+            const usedIds = new Set();
+            function enqueue(operation) {
+                const result = tail.then(operation);
+                tail = result.catch(function () {});
+                return result;
+            }
+            function snapshot(value) {
+                const ancestors = new Set();
+                function validate(item) {
+                    if (item === null || typeof item === "string" || typeof item === "boolean") return;
+                    if (typeof item === "number" && Number.isFinite(item)) return;
+                    if (typeof item !== "object" || ancestors.has(item) ||
+                        (!Array.isArray(item) && Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null) ||
+                        Object.getOwnPropertySymbols(item).length) {
+                        throw new Error("Dialogue command must contain only JSON data");
+                    }
+                    ancestors.add(item);
+                    if (Array.isArray(item)) {
+                        for (let index = 0; index < item.length; index++) validate(item[index]);
+                    } else {
+                        Object.keys(item).forEach(function (key) { validate(item[key]); });
+                    }
+                    ancestors.delete(item);
+                }
+                validate(value);
+                return JSON.parse(JSON.stringify(value));
+            }
+            function canonical(value) {
+                if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+                if (value && typeof value === "object") {
+                    return "{" + Object.keys(value).sort().map(function (key) {
+                        return JSON.stringify(key) + ":" + canonical(value[key]);
+                    }).join(",") + "}";
+                }
+                return JSON.stringify(value);
+            }
+            function commandOf(value) {
+                if (!value || typeof value.sessionId !== "string" || !value.sessionId ||
+                    typeof value.kind !== "string" || !value.kind ||
+                    value.target === undefined || value.payload === undefined) {
+                    throw new Error("Invalid dialogue command");
+                }
+                return snapshot({ sessionId: value.sessionId, kind: value.kind, target: value.target, payload: value.payload });
+            }
+            async function load() {
+                const value = await read();
+                if (value == null) return null;
+                if (typeof value.requestId !== "string" || !value.requestId) throw new Error("Invalid outbox requestId");
+                const record = { requestId: value.requestId, ...commandOf(value) };
+                usedIds.add(record.requestId);
+                return record;
+            }
+            async function accept(record, response) {
+                if (response == null) return { command: { requestId: record.requestId, status: "pending" } };
+                const command = response.command;
+                if (!command || command.requestId !== record.requestId ||
+                    !["received", "running", "committed", "projecting", "completed", "failed", "interrupted"].includes(command.status)) {
+                    throw new Error("Mismatched or invalid dialogue command response");
+                }
+                if (["completed", "failed", "interrupted"].includes(command.status)) {
+                    const current = await load();
+                    if (current && current.requestId === record.requestId) await write(null, record.requestId);
+                }
+                return response;
+            }
+            async function lookup(record) {
+                if (!record) return null;
+                return accept(record, await query({ requestId: record.requestId }, record.sessionId));
+            }
+            function submit(input) {
+                // Capture caller-owned data before the first asynchronous boundary.
+                let command;
+                try { command = commandOf(input); }
+                catch (error) { return Promise.reject(error); }
+                return enqueue(async function () {
+                    const pending = await load();
+                    if (pending) {
+                        if (canonical(commandOf(pending)) !== canonical(command)) {
+                            throw new Error("A different dialogue command is pending");
+                        }
+                        return lookup(pending);
+                    }
+                    const requestId = await id();
+                    if (typeof requestId !== "string" || !requestId || usedIds.has(requestId)) {
+                        throw new Error("Dialogue requestId must be fresh and unique");
+                    }
+                    usedIds.add(requestId);
+                    const record = { requestId, ...command };
+                    await write(snapshot(record));
+                    const envelope = snapshot({ requestId, kind: record.kind, target: record.target, payload: record.payload });
+                    return accept(record, await send(envelope, record.sessionId));
+                });
+            }
+            // An explicit user action, never called from restore/recover/retry/submit.
+            function resubmitOriginal() {
+                return enqueue(async function () {
+                    const record = await load();
+                    if (!record) return null;
+                    const response = await query({ requestId: record.requestId }, record.sessionId);
+                    if (response !== null) return accept(record, response);
+                    const current = await load();
+                    if (!current || canonical(current) !== canonical(record)) {
+                        throw new Error("Dialogue outbox ownership changed during query");
+                    }
+                    const envelope = snapshot({ requestId: record.requestId, kind: record.kind, target: record.target, payload: record.payload });
+                    return accept(record, await send(envelope, record.sessionId));
+                });
+            }
+            function restore() { return enqueue(load); }
+            function recover() { return enqueue(async function () { return lookup(await load()); }); }
+            return { submit, restore, recover, retry: recover, resubmitOriginal };
+        }
+        const dialogueTargets = new Map();
+        const dialogueBoxes = new Map();
+        let phoneDialogueMode;
+        function rememberDialogueTarget(result, sessionId) {
+            const view = result && (result.view || result.snapshot);
+            const target = result?.dialogueTarget || view?.dialogueTarget;
+            if (target) dialogueTargets.set(target.sessionId || sessionId, target);
+            return result;
+        }
+        function phoneOutbox(sessionId) {
+            if (dialogueBoxes.has(sessionId)) return dialogueBoxes.get(sessionId);
+            const prefix = "dsh-tavern.dialogue.v1:" + encodeURIComponent(sessionId) + ":";
+            let owned = null;
+            const box = createDialogueOutbox({
+                read: async () => {
+                    if (owned && localStorage.getItem(owned)) return JSON.parse(localStorage.getItem(owned));
+                    const keys = [];
+                    for (let i = 0; i < localStorage.length; i++) {
+                        const key = localStorage.key(i);
+                        if (key && key.startsWith(prefix)) keys.push(key);
+                    }
+                    owned = keys.sort()[0] || null;
+                    return owned ? JSON.parse(localStorage.getItem(owned)) : null;
+                },
+                write: async (value, expectedRequestId) => {
+                    if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(value)); }
+                    else if (owned) {
+                        const current = JSON.parse(localStorage.getItem(owned) || "null");
+                        if (current?.requestId === expectedRequestId) localStorage.removeItem(owned);
+                        owned = null;
+                    }
+                },
+                id: () => "dialogue-" + crypto.randomUUID(),
+                send: (envelope, id) => rawRpc("submitDialogueCommand", envelope, id),
+                query: async (identity, id) => {
+                    const result = await rawRpc("getDialogueCommand", identity, id);
+                    return result.command ? result : null;
+                }
+            });
+            dialogueBoxes.set(sessionId, box);
+            return box;
+        }
+        async function rpc(method, args, sessionId, requestOptions) {
+            const writes = ["saveBodyEdit", "regenBody", "replayTurn", "rollbackTurn", "undoRollbackTurn"];
+            if (!writes.includes(method)) return rememberDialogueTarget(await rawRpc(method, args, sessionId, requestOptions), sessionId);
+            if (!phoneDialogueMode) phoneDialogueMode = rawRpc("getMobileCapabilities").then(result => result.capabilities?.mode === "harmonyos-basic");
+            if (!await phoneDialogueMode) return rawRpc(method, args, sessionId, requestOptions);
+            const id = sessionId || args?.sessionId;
+            if (!id) throw new Error("对话操作缺少会话身份");
+            const box = phoneOutbox(id), pending = await box.restore();
+            let result;
+            if (pending) {
+                result = await box.recover();
+                if (pending.kind !== method || JSON.stringify(pending.payload) !== JSON.stringify(args || {})) {
+                    throw new Error("已查询上次操作；请核对其结果后，再重试当前操作。草稿未发送。");
+                }
+            } else {
+                if (!dialogueTargets.has(id)) rememberDialogueTarget(await rawRpc("getSession", {}, id), id);
+                const target = args?._dialogueTarget || dialogueTargets.get(id);
+                if (!target) throw new Error("无法读取操作目标版本，请刷新后重试");
+                result = await box.submit({ sessionId: id, kind: method, target, payload: args || {} });
+            }
+            rememberDialogueTarget(result, id);
+            if (result?.command?.status !== "completed") {
+                throw new Error(result?.command?.error || "上次操作结果待确认；再次点击仅查询原请求，不会自动重发模型消息。");
+            }
+            return { ...result, view: { ...result.view, ...result.operationResult } };
+        }
+
+		function rawRpc(method, args, sessionId, requestOptions) {
 			const runtimeControl = ["claimTavernScriptWork", "startTavernScriptWork", "getTavernScriptWorkState", "heartbeatTavernScriptRuntime", "completeTavernHelperEvent", "releaseTavernHelperRuntime"].includes(method);
 			const controlChannel = runtimeControl && typeof tavernSessionSignals !== "undefined" && typeof tavernSessionSignals.control === "function" ? tavernSessionSignals : null;
 			const started = Date.now();
@@ -1394,6 +1593,7 @@ window.__ModuleLoader__.load({
 					throw error;
 				}
 				const accepted = viewRead ? viewRead.accept(result) : result;
+                rememberDialogueTarget(accepted, payload.sessionId);
                 if (accepted.contextWindow) return {...accepted,context:expandTavernOpeningWindow(accepted.contextWindow).tavernHelper};
                 return accepted.view && accepted.view.historyWindow ? {...accepted,view:expandTavernOpeningWindow(accepted.view)} : accepted;
 			}).catch(function (error) {
@@ -19280,7 +19480,7 @@ function bindTavernFontZoom(node, win) {
 		}
 
 		async function submitBodyRegeneration(sessionId, panel, guidance) {
-			const res = await rpc("regenBody", { guidance: String(guidance || "").trim() }, sessionId);
+			const res = await rpc("regenBody", { guidance: String(guidance || "").trim(), ...(panel.dialogueTarget ? { _dialogueTarget: panel.dialogueTarget } : {}) }, sessionId);
 			applyBodyRegenerationResult({ liveTavernView: liveTavernView, historyProjection: historyProjection, sessionId: sessionId, view: res.view, tail: panel.tail });
 			setCandidatePanel(null);
 		}
@@ -19376,7 +19576,8 @@ function bindTavernFontZoom(node, win) {
 			}
 			function regenerationPanelFor(event, phase) {
 				const tail = event && event.currentTarget ? event.currentTarget.closest('[data-chat-flow-kind="turn-tail"]') : null;
-				return { sessionId: props.sessionId, phase: phase, guidance: "", text: "", error: "", tail: tail };
+				return { sessionId: props.sessionId, phase: phase, guidance: "", text: "", error: "", tail: tail,
+                    dialogueTarget: rollbackViewState.view?.dialogueTarget || dialogueTargets.get(props.sessionId) };
 			}
 			function openRegeneration(event) {
 				if (!canRollback || frontRunning || (activity.busy && !settlementActive) || regenBusy) return;
@@ -19510,7 +19711,7 @@ function bindTavernFontZoom(node, win) {
 				try {
 					const result = await rpc("getBodyEdit", {}, props.sessionId);
 					setRegenPanel(null); setCandidatePanel(null); setCandidateGuidePanel(null);
-					setBodyEditPanel({ sessionId: props.sessionId, edit: result.edit, texts: result.edit.parts.filter(function (part) { return part.kind === "text"; }).map(function (part) { return part.text; }), busy: false, error: "" });
+					setBodyEditPanel({ sessionId: props.sessionId, edit: result.edit, dialogueTarget: result.dialogueTarget, texts: result.edit.parts.filter(function (part) { return part.kind === "text"; }).map(function (part) { return part.text; }), busy: false, error: "" });
 				} catch (error) { tavernErrorHub.report("编辑正文", error); }
 				finally { setBusy(false); }
 			}
@@ -19525,7 +19726,7 @@ function bindTavernFontZoom(node, win) {
 			async function save() {
 				setBodyEditPanel(Object.assign({}, panel, { busy: true, error: "" }));
 				try {
-					const result = await rpc("saveBodyEdit", { token: panel.edit.token, texts: panel.texts }, props.sessionId);
+					const result = await rpc("saveBodyEdit", { token: panel.edit.token, texts: panel.texts, ...(panel.dialogueTarget ? { _dialogueTarget: panel.dialogueTarget } : {}) }, props.sessionId);
 					liveTavernView.setView(props.sessionId, result.view);
 					notifyTavernDataChanged(["sessions"], "play-controls");
 					tavernCoordination.invalidate(props.sessionId);
@@ -20347,6 +20548,59 @@ function bindTavernFontZoom(node, win) {
 				onCancel: function () { setRegenPanel(null); }
 			});
 		}
+        function DialogueReceiptRecovery(props) {
+            const id = props.sessionId || props.scope?.sessionId;
+            const [pending, setPending] = React.useState(null);
+            const [busy, setBusy] = React.useState(false);
+            const [notice, setNotice] = React.useState("");
+            const [withdrawn, setWithdrawn] = React.useState("");
+            const draft = props.useInput(state => state.draft);
+            const draftRef = React.useRef(draft);
+            draftRef.current = draft;
+            const confirm = useTavernConfirm(id);
+            React.useEffect(function () {
+                if (!TAVERN_HARMONY_BASIC || !id) return;
+                let disposed = false;
+                const read = () => phoneOutbox(id).restore().then(value => { if (!disposed) setPending(value); }).catch(() => {
+                    if (!disposed) setNotice("待确认操作记录不可读；请保留草稿并打开诊断，不自动重发。");
+                });
+                read();
+                const timer = setInterval(read, 1000);
+                return () => { disposed = true; clearInterval(timer); };
+            }, [id]);
+            async function recover(resubmit) {
+                if (busy) return;
+                if (resubmit && !await confirm("仅当服务器确认未收到原请求时，按原身份重试；重生成或失败重放可能产生一次模型请求。是否继续？")) return;
+                setBusy(true); setNotice("");
+                try {
+                    const result = await phoneOutbox(id)[resubmit ? "resubmitOriginal" : "recover"]();
+                    rememberDialogueTarget(result, id);
+                    if (result?.view) liveTavernView.invalidate(id);
+                    const original = result?.command?.status === "completed" ? result.operationResult?.clearedInput : null;
+                    if (typeof original === "string" && original.trim()) {
+                        // Never overwrite text entered while the query was in flight.
+                        if (!String(draftRef.current || "").trim() || draftRef.current === original) props.inputActions.setDraft(original);
+                        else setWithdrawn(original);
+                    }
+                    setNotice(result?.command?.status === "completed" ? "原操作已确认，请核对当前正文。" :
+                        result?.command?.error || "原操作尚未确认；未自动重发，草稿不变。");
+                    setPending(await phoneOutbox(id).restore());
+                } catch (error) { setNotice(String(error.message || error)); }
+                finally { setBusy(false); }
+            }
+            if (!TAVERN_HARMONY_BASIC || (!pending && !notice)) return null;
+            const h = React.createElement;
+            return h("section", { role: "status", className: "dsh-tavern-question" },
+                pending ? h("p", null, "有待确认对话操作。请先核对结果，再发送新消息；不会自动重发。") : null,
+                notice ? h("p", null, notice) : null,
+                withdrawn ? h("button", { type: "button", disabled: busy, onClick: async () => {
+                    if (String(draftRef.current || "").trim() && draftRef.current !== withdrawn &&
+                        !await confirm("输入框已有新草稿。是否用撤回的原输入替换？不会自动发送。")) return;
+                    props.inputActions.setDraft(withdrawn); setWithdrawn("");
+                } }, "恢复撤回的输入（仅草稿）") : null,
+                pending ? h("button", { type: "button", disabled: busy, onClick: () => recover(false) }, "查询原操作") : null,
+                pending ? h("button", { type: "button", disabled: busy, onClick: () => recover(true) }, "按原身份手动重试") : null);
+        }
 		function register(input) {
 			const ctx = input.ctx;
 			const slots = input.slots;
@@ -20413,6 +20667,10 @@ function bindTavernFontZoom(node, win) {
 				{ name: "conversation.session.header.utilities", id: "dsh-tavern-conversation-export", order: 90 },
 				function (props) { return React.createElement(TavernConversationExportAction, Object.assign({}, props, { sessions: ctx.sessions })); }
 			)), "dsh-tavern: conversation text export utility");
+			ctx.effect(() => slots.inject("conversation.input.dock", () => slots.register(
+				{ name: "conversation.input.dock", id: "dsh-tavern-dialogue-receipt", order: -140, label: "待确认对话操作" },
+                props => React.createElement(DialogueReceiptRecovery, props)
+            )), "dsh-tavern: dialogue receipt recovery");
 			ctx.effect(() => slots.inject("conversation.input.dock", () => slots.register(
 				{ name: "conversation.input.dock", id: "dsh-tavern-candidate-actions", order: -130, label: "候选项操作" },
 				function (props) { return React.createElement(CandidateDockActions, Object.assign({}, props, {

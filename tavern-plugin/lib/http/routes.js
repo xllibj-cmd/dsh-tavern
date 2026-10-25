@@ -387,6 +387,10 @@ export function registerTavernHttpRoutes({
           for await (const chunk of req) {
             const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
             bodyBytes += bytes.length
+            if ((method === 'submitDialogueCommand' && bodyBytes > 2 * 1024 * 1024) ||
+                (method === 'getDialogueCommand' && bodyBytes > 64 * 1024)) {
+              throw Object.assign(new Error('手机操作请求超过大小限制'), { code: 'MOBILE_REQUEST_TOO_LARGE' })
+            }
             if (gameplayRoute && bodyBytes > 2 * 1024 * 1024) throw new Error('游戏 API 请求超过 2 MB')
             if (sceneImageRoute && bodyBytes > sceneImageBodyLimit) {
               throw new Error(method === 'saveSceneImageSettings'

@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createDialogueCommands, dialogueTarget } from './domain/dialogue-commands.js'
+import { installDialogueAdmission } from './domain/host-dialogue-admission.js'
 import { sceneSaveKeyMap } from './domain/scene-save.js'
 import { createGameSaveSnapshot } from './domain/game-save-snapshot.js'
 import { createGameSaveResources } from './domain/game-save-resources.js'
@@ -303,6 +305,13 @@ export async function apply(ctx, config = {}) {
   const dataRoot = resolveTavernDataRoot()
   // Reject a second backend before migrations, user-plugin sync or any other writer.
   const profileData = createProfileDataStore({ dataRoot, mobileCapabilities: mobileBasic ? 'harmonyos-basic' : undefined })
+  const dialogueCommands = mobileBasic ? createDialogueCommands({
+    read: id => readChat(id), forSession: id => chatForSession(id), update: (...args) => updateChat(...args),
+    session: id => ctx.get('agents')?.get(id)?.session || sessionStore.get(id),
+    isRunning: id => ctx.get('agents')?.get(id)?.phase?.kind === 'running',
+    present: chat => presentStory(chat), recover: id => recoverRegeneration(id),
+    project: (sessionId, chatId, record) => projectDialogueCommand(sessionId, chatId, record),
+  }) : null
   if (mobileBasic) ownedProfileData = profileData
 
   const persistence = ctx.get('sessionPersistence')
@@ -334,6 +343,10 @@ export async function apply(ctx, config = {}) {
     return
   }
   const agentDefaultModel = ctx.get('agentDefaultModel')
+  if (mobileBasic) ctx.inject(['sessionController'], scope => {
+    effect(() => installDialogueAdmission(scope.get('sessionController'),
+      (sessionId, invoke) => dialogueCommands.admitInput(sessionId, invoke)), 'dsh-tavern: foreground dialogue admission')
+  })
   let autoCompaction = null
   const compactionTimers = new Map()
   const compactionAbort = new AbortController()
@@ -925,7 +938,8 @@ export async function apply(ctx, config = {}) {
   }
   const chatJournalStore = createChatJournalStore({ dataRoot, legacyData: profileData, now: Date.now, logger: console, backgroundSnapshots: true, newConversations: true, migrateLegacy: process.env.DSH_TAVERN_COMPATIBLE_STORAGE === '1' })
   effect(() => () => chatJournalStore.flushMaintenance(), 'dsh-tavern: finish queued Chat snapshots')
-  const chatPersistence = createChatPersistence({ store: chatJournalStore, normalize: normalizeChat, now: Date.now })
+  const chatPersistence = createChatPersistence({ store: chatJournalStore, normalize: normalizeChat, now: Date.now,
+    decorateHeader: dialogueCommands?.decorateHeader })
   async function readChat(chatId) {
     const chat = await chatPersistence.read(chatId)
     return chat
@@ -2163,6 +2177,7 @@ export async function apply(ctx, config = {}) {
     const rollbackFields = rollbackViewFields(chat, rollbackEvidence, options.inputChanges)
     return {
       chatId: chat.id,
+      ...(mobileBasic ? { dialogueTarget: dialogueTarget(chat, ctx.get('agents')?.get(chat.sessionId)?.session || sessionStore.get(chat.sessionId)) } : {}),
       contextCompaction: chat.contextCompaction || null,
       mode: chat.mode || 'story',
       requestMode: chat.requestMode === 'sillytavern' ? 'sillytavern' : 'dsh',
@@ -2387,7 +2402,8 @@ export async function apply(ctx, config = {}) {
     return forkTargetsFromSession(session, chat?.regeneratedDshTurns)
   }
   function volatileSessionViewFields(chat, activity, changes) {
-    return { ...sessionStateView.volatile(chat, activity, changes), forkTurnsByMessageId: forkTurnsForChat(chat) }
+    return { ...sessionStateView.volatile(chat, activity, changes), forkTurnsByMessageId: forkTurnsForChat(chat),
+      ...(mobileBasic ? { dialogueTarget: dialogueTarget(chat, ctx.get('agents')?.get(chat.sessionId)?.session || sessionStore.get(chat.sessionId)) } : {}) }
   }
 
   async function projectCachedSessionView(chat, previous, activity) {
@@ -4228,7 +4244,20 @@ export async function apply(ctx, config = {}) {
       // Reconcile durable candidate bookkeeping without silently starting a
       // billable model request after a restart; the player retries explicitly.
       await candidateTasks.recover(activeChatIds, { scheduleQueued: false })
-      for (const chatId of activeChatIds) await queueSettlement(chatId)
+      for (const chatId of activeChatIds) {
+        try {
+          await recoverRegeneration(chatId)
+          const current = await readChat(chatId)
+          for (const record of Object.values(current?.dialogueCommands?.entries || {})) {
+            if (!['completed','failed','interrupted'].includes(record.status)) await dialogueCommands.query(current.sessionId, record.requestId)
+          }
+          await queueSettlement(chatId)
+        } catch {
+          // A damaged game's recovery must not prevent independent games from
+          // reconciling their own receipts. Keep the failed game's state intact.
+          console.warn('dsh-tavern: 手机单局操作恢复未完成，等待显式核对')
+        }
+      }
       return
     }
     await foregroundHandoff.recover(activeChatIds)
@@ -4263,6 +4292,7 @@ export async function apply(ctx, config = {}) {
     present: presentStory,
     sessionPatch,
     repairNative: (sessionId, session) => repairNativeStory(sessionId, session, '回退或重新生成时找不到原生位置'),
+    commands: dialogueCommands,
   })
 
   const bodyEditor = createBodyEditor({
@@ -4324,7 +4354,7 @@ export async function apply(ctx, config = {}) {
   })
   effect(() => () => conversationMigration.dispose())
 
-  async function dispatchMethod(method, args, serverTemplate = false) {
+  async function dispatchMethod(method, args, serverTemplate = false, dialogueAccepted = false) {
     if (mobileBasic) {
       // An explicit small surface, not a blacklist of today's script RPC names.
       // Future RPC methods remain closed until reviewed for this profile.
@@ -4339,8 +4369,12 @@ export async function apply(ctx, config = {}) {
         'startChat', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
         'createOpeningPreparation', 'retainOpeningPreparation', 'releaseOpeningPreparation', 'saveOpeningSelection',
         'submitTask', 'getBodyEdit', 'saveBodyEdit', 'regenBody', 'replayTurn', 'rollbackTurn',
-        'undoRollbackTurn', 'stopBackground', 'getBackgroundProgress', 'setFailedErrorVisibility'])
+        'undoRollbackTurn', 'stopBackground', 'getBackgroundProgress', 'setFailedErrorVisibility',
+        'submitDialogueCommand', 'getDialogueCommand'])
       if (!allowed.has(method)) mobileCapabilities.deny('RPC ' + method + ' 未获静态能力许可')
+      if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn'].includes(method)) {
+        throw new Error('手机写操作必须使用持久请求协议 submitDialogueCommand')
+      }
       if (args?.sessionId && !['importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
       // The phone owns one chat per native session. A desktop caller may pass a
       // chatId, but it must name exactly that session's chat, never another game.
@@ -4352,6 +4386,15 @@ export async function apply(ctx, config = {}) {
     }
     if (method.startsWith('gameplay.')) return await gameplayApi.call(method.slice(9), args || {})
     switch (method) {
+      case 'submitDialogueCommand': {
+        if (!dialogueCommands) throw new Error('该入口仅用于手机持久对话操作')
+        return dialogueCommands.run(str(args?.sessionId), args, () => dispatchMethod(args.kind,
+          { ...args.payload, sessionId: args.sessionId, chatId: args.target.chatId }, false, true))
+      }
+      case 'getDialogueCommand': {
+        if (!dialogueCommands) throw new Error('该入口仅用于手机持久对话操作')
+        return await dialogueCommands.query(str(args?.sessionId), str(args?.requestId)) || { command: null }
+      }
       case 'getMobileCapabilities': return { capabilities: mobileCapabilities.declaration }
       case 'getStorageMigration':
       case 'migrateStorage': {
@@ -4981,7 +5024,11 @@ export async function apply(ctx, config = {}) {
       case 'loadGuideLibrary': return { guides: await conversationGuides.load(args?.sessionId, args?.id) }
       case 'addGuide': return { guides: await conversationGuides.add(args?.sessionId, args?.text) }
       case 'deleteGuide': return { guides: await conversationGuides.remove(args?.sessionId, args) }
-      case 'getBodyEdit': return { edit: await bodyEditor.read(args && args.sessionId) }
+      case 'getBodyEdit': {
+        const edit = await bodyEditor.read(args?.sessionId)
+        const chat = mobileBasic ? await chatForSession(args?.sessionId) : null
+        return { edit, ...(chat ? { dialogueTarget: dialogueTarget(chat, ctx.get('agents')?.get(chat.sessionId)?.session || sessionStore.get(chat.sessionId)) } : {}) }
+      }
       case 'listGamePlugins': return { plugins: await pluginApi.gamePlugins(str(args && args.sessionId)) }
       case 'setGamePlugin': return { plugins: await pluginApi.setGamePlugin(str(args && args.sessionId), { name: args && args.name, enabled: args && args.enabled, replace: args && args.replace, task: args && args.task, taskOrder: args && args.taskOrder }) }
       case 'startPluginTask': return await startPluginTask(args && args.sessionId, args && args.key, args && args.input)
@@ -5176,6 +5223,35 @@ export async function apply(ctx, config = {}) {
       if (report) reconciledSessions.add(sessionId)
       return report
     } finally { reconciling.delete(sessionId) }
+  }
+
+  async function projectDialogueCommand(sessionId, chatId, record) {
+    let handle
+    try {
+      let native = ctx.get('agents')?.get(sessionId)?.session || sessionStore.get(sessionId)
+      if (!native) { handle = await agentRegistry.resume({ resumeSessionId: sessionId }); native = handle.agent?.session }
+      if (!native) throw new Error('无法恢复原生会话')
+      if (record.result?.clearedIncompleteTurns !== undefined) {
+        const { projectDialogueCleanup } = await import('./domain/dialogue-projection.js')
+        const current = await readChat(chatId)
+        if (await projectDialogueCleanup({ session: native, chat: current, record,
+          flush: session => sessionStore.flush(session) })) return
+      }
+      const repaired = await repairNativeStory(sessionId, native, '恢复手机对话操作')
+      if (!repaired) throw new Error('原生上下文尚未同步')
+      await sessionStore.flush(native)
+      if (record.kind === 'rollbackTurn') {
+        await updateChat(chatId, current => {
+          const point = current.rollbackUndo
+          if (!point || point.ready || !Array.isArray(point.foreground?.nodes)) return undefined
+          current.rollbackUndo = { ...point, ready: true, branchId: current.timeline?.branchId,
+            revision: current.timeline?.revision, lifecycleRevision: Number(current.tavernHelperLifecycleRevision)||0,
+            storageRevision: current._storageRevision + 1,
+            foreground: { ...point.foreground, afterCount: sessionEvents(native).length } }
+          return current
+        }, { source: 'rollback.undo-point' })
+      }
+    } finally { await handle?.dispose?.() }
   }
 
   async function repairNativeStory(sessionId, session, reason) {
@@ -5491,6 +5567,7 @@ export async function apply(ctx, config = {}) {
     const chat = await chatForSession(owner)
     if (!chat) return next()
     await assertMobileChat(chat)
+    if (id === owner) dialogueCommands.assertInput(chat, payload.messages?.findLast(message => message?.role === 'user') || userMessageForTurn(payload.agent.session, payload.turn))
     // User and assistant prose may legitimately contain markup or code samples.
     // It is transported as JSON and rendered escaped; it is never evaluated.
     return await next()
@@ -5503,6 +5580,7 @@ export async function apply(ctx, config = {}) {
     const chat = owner ? await chatForSession(owner) : null
     if (chat) {
       await assertMobileChat(chat)
+      if (id === owner) dialogueCommands.assertInput(chat, userMessageForTurn(payload.agent.session, payload.turn))
     }
     return next()
   }), { prepend: true })
