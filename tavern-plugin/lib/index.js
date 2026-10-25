@@ -5846,29 +5846,65 @@ export async function apply(ctx, config = {}) {
     userMessageForTurn,
   })
 
+  // Phone command step admission. Native logs proposed input AFTER agent/request.
+  // Evidence belongs to one live Agent/session/turn/step, never to a restored inbox.
+  const dialogueStepAdmissions = new WeakMap()
+  const dialoguePendingIdentity = chat => JSON.stringify(Object.values(chat.dialogueCommands?.entries || {})
+    .filter(record => !['completed', 'failed', 'interrupted'].includes(record.status))
+    .map(({ requestId, kind, status, hash, target }) => ({ requestId, kind, status, hash, target })))
+  const dialogueInputIdentity = message => JSON.stringify([message?.id, message?.source])
   if (mobileBasic) ctx.on('agent/pre-step', (payload, next) => phoneWork(async () => {
+    dialogueStepAdmissions.delete(payload.agent)
     const id = payload.agent.session.id
     const owner = backgroundAgentRunner.requestContext(id)?.parentSessionId || id
     const chat = await chatForSession(owner)
     if (!chat) return next()
     await assertMobileChat(chat)
-    if (id === owner) dialogueCommands.assertInput(chat, payload.messages?.findLast(message => message?.role === 'user') || userMessageForTurn(payload.agent.session, payload.turn))
-    // User and assistant prose may legitimately contain markup or code samples.
-    // It is transported as JSON and rendered escaped; it is never evaluated.
-    return await next()
+    if (id !== owner) return next()
+    const proposed = payload.messages?.findLast(message => message?.role === 'user' &&
+      (message.source?.kind === 'user' || message.source?.plugin === 'dsh-tavern-regen'))
+    const message = proposed || userMessageForTurn(payload.agent.session, payload.turn)
+    dialogueCommands.assertInput(chat, message)
+    const identity = dialoguePendingIdentity(chat)
+    const decision = await next()
+    if (decision.kind === 'enter' && !payload.signal?.aborted &&
+        (!proposed || decision.messages?.some(item => dialogueInputIdentity(item) === dialogueInputIdentity(proposed)))) {
+      dialogueStepAdmissions.set(payload.agent, {
+        session: payload.agent.session, chatId: chat.id, turn: payload.turn, step: payload.step,
+        identity, message: message && { id: message.id, source: structuredClone(message.source) }, consumed: false,
+      })
+    }
+    return decision
   }), { prepend: true })
   if (mobileBasic) ctx.on('agent/request', (payload, next) => phoneWork(async () => {
-    // Native agent/request carries agent/turn/step/signal and returns LlmCallConfig.
-    // It has no messages; proposed/admitted messages are checked at pre-step.
     const id = payload.agent?.session?.id
     const owner = backgroundAgentRunner.requestContext(id)?.parentSessionId || id
     const chat = owner ? await chatForSession(owner) : null
     if (chat) {
       await assertMobileChat(chat)
-      if (id === owner) dialogueCommands.assertInput(chat, userMessageForTurn(payload.agent.session, payload.turn))
+      if (id === owner) {
+        const admission = dialogueStepAdmissions.get(payload.agent)
+        const logged = userMessageForTurn(payload.agent.session, payload.turn)
+        const pending = dialoguePendingIdentity(chat)
+        if (pending !== '[]' && (!admission || admission.session !== payload.agent.session ||
+            admission.chatId !== chat.id || admission.turn !== payload.turn || admission.step !== payload.step ||
+            admission.identity !== pending || payload.signal?.aborted ||
+            (admission.consumed && dialogueInputIdentity(logged) !== dialogueInputIdentity(admission.message)))) {
+          dialogueStepAdmissions.delete(payload.agent)
+          throw new Error('对话请求缺少当前步骤准入，不自动恢复模型请求')
+        }
+        // Recheck the durable receipt AND the process-local active owner on every
+        // request, including native retries. A pre-step proof alone is not authority.
+        dialogueCommands.assertInput(chat, pending !== '[]' ? admission.message : logged)
+        if (admission) admission.consumed = true
+      }
     }
     return next()
   }), { prepend: true })
+  if (mobileBasic) {
+    ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') dialogueStepAdmissions.delete(agent) })
+    ctx.on('agent/error', ({ agent }) => { dialogueStepAdmissions.delete(agent) })
+  }
 
   // ---------- 模型可选工具 ----------
   const tools = ctx.get('tools')
