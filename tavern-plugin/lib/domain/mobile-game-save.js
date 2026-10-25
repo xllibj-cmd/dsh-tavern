@@ -224,6 +224,9 @@ const eventSchemas = {
   'request/header': requestHeader,
   'request/context': record({ provider: string, model: string, contextWindow: integer, systemPromptUpdate: oneOf('in-history') }, ['provider', 'model']),
   'model/selection': modelSelection,
+  // Native ordinary Tavern sessions record this inert preset identity before
+  // their first turn. Never import an arbitrary preset/plugin composition.
+  'agent-preset/selected': record({ agentPreset: oneOf('tavern') }, ['agentPreset']),
   'session/title': record({ title: string, messageSeqs: list(integer), source: record({ kind: oneOf('user', 'model', 'plugin'), provider: string, model: string, plugin: string }) }, ['title']),
   'session/end-seed': record({ inherited: oneOf(true) }),
   'dsh-tavern/required-session-patch-v1': record({version:oneOf(1),hostVersion:oneOf('0.1.5-rc.2')},['version','hostVersion'])

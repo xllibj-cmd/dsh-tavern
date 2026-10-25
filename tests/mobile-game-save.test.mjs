@@ -1025,3 +1025,18 @@ test('real pinned Agent aborted/error terminal records and subsequent static reg
     assert.deepEqual(input,before)
   }finally{await rm(root,{recursive:true,force:true})}
 })
+
+test('native Tavern preset selection is portable but arbitrary presets and credentials are not', () => {
+  const input = fixture()
+  input.session.events = [{ seq: 0, type: 'agent-preset/selected', data: { agentPreset: 'tavern' } }]
+  Object.defineProperty(input.session.events[0].data, 'credentials', { enumerable: true, get() { throw Error('credentials must never be read') } })
+  const projected = projectMobileGameSave(input, options)
+  assert.deepEqual(projected.session.events[0].data, { agentPreset: 'tavern' })
+  const restored = readMobileGameSave(buildMobileGameSave(input, options), options)
+  assert.deepEqual(restored.session.events[0].data, { agentPreset: 'tavern' })
+  for (const agentPreset of ['code', 'plugin-preset', '', undefined]) {
+    const invalid = fixture()
+    invalid.session.events = [{ seq: 0, type: 'agent-preset/selected', data: { agentPreset } }]
+    assert.throws(() => projectMobileGameSave(invalid, options), /agentPreset/)
+  }
+})
