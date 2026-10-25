@@ -18,12 +18,33 @@ fs.writeFileSync(modelPath, `
 import { LlmAdapter } from ${JSON.stringify(pathToFileURL(requireRuntime.resolve('@deepseek-ai/dsh-llm')).href)};
 import { appendFile } from 'node:fs/promises';
 export const inject = ['llm'];
+let syntheticSessions;
+export function inspectSyntheticSurface(sessionId, prose) {
+  const session = syntheticSessions?.get(sessionId);
+  if (!session) return { live: false };
+  const events = session.snapshotEvents();
+  const contains = event => JSON.stringify((event?.type === 'user/message' ? event.data : event?.data?.message) ?? null).includes(prose);
+  const nodeSeqs = session.surface.nodes;
+  return { live: true, eventCount: events.length, surfaceCount: nodeSeqs.length,
+    logHasProse: events.some(event => contains(event)),
+    surfaceHasProse: nodeSeqs.some(seq => contains(session.eventAt(seq))) };
+}
 export function apply(ctx) {
+  if (${process.env.HARMONY_DIALOGUE_BACKUP_E2E === '1'}) syntheticSessions = ctx.get('sessions');
+  if (${process.env.HARMONY_DIALOGUE_BACKUP_E2E === '1'}) ctx.on('session/event', (_session, event) => {
+    if (['agent-preset/selected', 'request/header'].includes(event.type)) {
+      console.log('SYNTHETIC_NATIVE_EVENT ' + JSON.stringify({ type: event.type }));
+    }
+  });
   class Model extends LlmAdapter {
     async resolveModel(provider, id) { return { provider, id, name: 'Synthetic phone protocol test', context: { contextWindow: 64000 } }; }
     async *stream(input) {
       const request = JSON.stringify({ system: input.system, messages: input.messages });
-      await appendFile(${JSON.stringify(path.join(parent, 'model-evidence.jsonl'))}, JSON.stringify({ worldbook: request.includes('城门日落后关闭'), user: request.includes('城门关了吗') }) + '\\n');
+      // Whitelist metadata only; never log prompt text, arbitrary purpose values, or keys.
+      const purpose = input.purpose === undefined ? 'unspecified' : ['session-title', 'compaction', 'agent'].includes(input.purpose) ? input.purpose : 'other';
+      const metadata = ${process.env.HARMONY_DIALOGUE_BACKUP_E2E === '1'} ? { purpose } : {};
+      if (${process.env.HARMONY_DIALOGUE_BACKUP_E2E === '1'}) console.log('SYNTHETIC_MODEL_METADATA ' + JSON.stringify(metadata));
+      await appendFile(${JSON.stringify(path.join(parent, 'model-evidence.jsonl'))}, JSON.stringify({ worldbook: request.includes('城门日落后关闭'), user: request.includes('城门关了吗'), ...metadata }) + '\\n');
       const text = '城门已经关闭。你决定留在酒馆，等待天明。';
       yield { type: 'block-start', index: 0, blockType: 'text' };
       for (const part of ['城门已经关闭。', '你决定留在酒馆，等待天明。']) {
@@ -103,16 +124,20 @@ async function rpc(method, args) {
     const sessionId = sessions[0].sessionId;
     const before = await rpc('getSession', { sessionId });
     assert.ok(fs.readFileSync(path.join(parent, 'model-evidence.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).some(row => row.worldbook && row.user));
+    const extra = process.env.HARMONY_DIALOGUE_BACKUP_E2E === '1'
+      ? await require('./harmonyos-dialogue-backup-e2e.cjs').beforeRestart({ page, rpc, parent, sessionId, before, card, book, repo, modelPath })
+      : null;
     await page.goto('about:blank');
     await host.close(0); host = null;
     await launch(1);
-    assert.equal((await rpc('listCards')).cards.length, 1);
-    assert.equal((await rpc('listWorldBooks')).standalone.length, 1);
+    assert.equal((await rpc('listCards')).cards.length, extra?.cardCount ?? 1);
+    assert.equal((await rpc('listWorldBooks')).standalone.length, extra?.worldBookCount ?? 1);
     const after = await rpc('getSession', { sessionId });
     assert.ok(JSON.stringify(after).includes('城门已经关闭'));
     assert.equal(typeof before.view.chatId, 'string');
     assert.notEqual(before.view.chatId, '');
     assert.equal(after.view.chatId, before.view.chatId);
+    await extra?.afterRestart();
     assert.equal(errors.length, 0, errors.join('\n'));
     console.log('HARMONY_BASIC_NATIVE_GAMEPLAY_PASSED');
   } catch (error) {
