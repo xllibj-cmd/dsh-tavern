@@ -614,6 +614,13 @@ async function captureOrdinaryStaticRpc() {
         const { createInitializationNative } = await import('./tests/fixtures/conversation-initialization-native.mjs');
         const { createChatJournalStore } = await import('./tavern-plugin/lib/domain/chat-journal-store.js');
         const native = await createInitializationNative(process.env.DSH_BOOT_MODULE, {assembleStablePrefix:false});
+        // Use the actual pinned host title service/provider, not hand-authored
+        // title events. These are the default dsh-base bundle policies.
+        const titleService=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session-title')).href);
+        const titleProvider=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session-title-first-prompt-llm')).href);
+        await native.ctx.plugin(titleService.default,{fallbackMaxWords:5,fallbackMaxBytes:40,maxTitleBytes:80});
+        await native.ctx.plugin(titleProvider,{targetWords:5,targetCjkCharacters:10,maxInputBytes:4096,maxOutputTokens:64,timeoutMs:60000});
+
         let host;
         try {
           const configure = (host, agent) => {
@@ -631,7 +638,7 @@ async function captureOrdinaryStaticRpc() {
             }
           }
           };
-          host = await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}});
+          host = await createPluginHost({withTools:true,config:{mobileCapabilities:'harmonyos-basic'}});
           const session = native.target.session;
           configure(host, native.target.agent);
           const cardPayload = {kind:'text',name:'static-default.json',text:JSON.stringify({name:'Synthetic ordinary hero',first_mes:'你好，静态城市。',description:'Only synthetic prose',extensions:{regex_scripts:[],tavern_helper:{scripts:[],variables:{}}},
@@ -653,9 +660,16 @@ async function captureOrdinaryStaticRpc() {
           const preset = await library.import({name:'static-preset.json',text:JSON.stringify({prompts:[{identifier:'main',name:'Static rule',role:'system',content:'只叙述普通静态故事',enabled:true}],prompt_order:[{order:[{identifier:'main',enabled:true}]}],extensions:{regex_scripts:[]}})});
           await library.select(preset.path);
           await setupStore.close();
-          host = await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}});
+          host = await createPluginHost({withTools:true,config:{mobileCapabilities:'harmonyos-basic'}});
           configure(host, native.target.agent);
           // A second real native Agent gives startChat a genuinely new ordinary game.
+          // Match the four native schemas observed in the isolated real-host E2E.
+          // Registration only: the synthetic model never requests any tool.
+          for (const name of ['tavern_read_skill_reference','tavern_read_variables','tavern_recall_history','worldbook_search']) {
+            const definition=host.registeredTools.get(name);
+            assert.ok(definition,'missing built-in tool '+name);
+            native.ctx.tools.register(definition);
+          }
           const handle = await native.ctx.agents.create({sessionId:'ordinary-static-session',agentOptions:{provider:'initialization-fixture',model:'text'}});
           try {
             const second = handle.agent.session;
@@ -677,6 +691,7 @@ async function captureOrdinaryStaticRpc() {
             native.ctx.on('agent/error', payload => console.error('SYNTHETIC_AGENT_ERROR', String(payload.error?.stack || payload.error || payload)));
             handle.agent.followup({id:'ordinary-static-input',role:'user',source:{kind:'user'},content:[{type:'text',text:'走到城市城门。'}]});
             await handle.agent.whenIdle();
+            await native.ctx.sessionTitle.refresh(second);
             const chat = await createChatJournalStore({dataRoot:data}).read(id);
             const read = {chat,revisions:[],card:{path:card.path,payload:cardPayload},session:{header:structuredClone(second.header),inheritedEventCount:second.inheritedEventCount,events:structuredClone(second.snapshotEvents())},tavernVersion:'2.7.0',exportedAt:1};
             const revisions = new Set([...(chat.timeline?.checkpoints || []).map(cp=>cp.beforeRevision)]);
@@ -1038,5 +1053,253 @@ test('native Tavern preset selection is portable but arbitrary presets and crede
     const invalid = fixture()
     invalid.session.events = [{ seq: 0, type: 'agent-preset/selected', data: { agentPreset } }]
     assert.throws(() => projectMobileGameSave(invalid, options), /agentPreset/)
+  }
+})
+
+
+test('real ordinary request declarations are removed with a persisted warning while native static history remains restorable', async () => {
+  const {input}=await captureOrdinaryStaticRpc()
+  const requests=input.session.events.filter(event=>event.type==='request/header')
+  assert.ok(requests.length)
+  const tools=requests[0].data.header.tools
+  assert.deepEqual(tools.map(tool=>tool.name).sort(),['tavern_read_skill_reference','tavern_read_variables','tavern_recall_history','worldbook_search'].sort())
+  const before=structuredClone(input)
+  const saved=readMobileGameSave(buildMobileGameSave(input,options),options)
+  for(const event of saved.session.events.filter(event=>event.type==='request/header'))assert.equal(Object.hasOwn(event.data.header,'tools'),false)
+  assert.ok(saved.warnings.some(row=>row.code==='TAVERN_MOBILE_SAVE_STATIC_TOOL_DECLARATIONS_OMITTED'&&row.fieldPath.endsWith('.header.tools')))
+  const {createRequire}=await import('node:module');const {pathToFileURL}=await import('node:url')
+  const requireHost=createRequire(process.env.DSH_BOOT_MODULE)
+  const {Session}=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session')).href)
+  const source=Session.fromRestore(input.session.header.id,structuredClone(input.session.events),structuredClone(input.session.header),input.session.inheritedEventCount,'detached')
+  const restored=Session.fromRestore(saved.session.header.id,structuredClone(saved.session.events),structuredClone(saved.session.header),saved.session.inheritedEventCount,'detached')
+  assert.deepEqual(restored.deriveMessages(),source.deriveMessages())
+  assert.deepEqual(restored.surface.nodes,source.surface.nodes)
+  assert.deepEqual(restored.requestHeader().config,source.requestHeader().config)
+  assert.equal(Object.hasOwn(restored.requestHeader(),'tools'),false)
+  assert.deepEqual(input,before)
+})
+
+test('known declaration payloads and credential getters are never read, and their removal is explicitly warned', async () => {
+  const {input}=await pinnedNativeFixture()
+  const header=input.session.events.find(event=>event.type==='request/header').data.header
+  let reads=0
+  const excluded=()=>{reads++;throw Error('declaration/credential payload was read')}
+  header.tools=['tavern_read_skill_reference','tavern_read_variables','tavern_recall_history','worldbook_search'].map(name=>{
+    const tool={name}
+    for(const key of ['description','parameters'])Object.defineProperty(tool,key,{enumerable:true,get:excluded})
+    return tool
+  })
+  Object.defineProperty(header,'credentials',{enumerable:true,get:excluded})
+  Object.defineProperty(header.config,'apiKey',{enumerable:true,get:excluded})
+  const saved=readMobileGameSave(buildMobileGameSave(input,options),options)
+  assert.equal(reads,0)
+  const restoredHeader=saved.session.events.find(event=>event.type==='request/header').data.header
+  assert.equal(Object.hasOwn(restoredHeader,'tools'),false)
+  assert.equal(Object.hasOwn(restoredHeader,'credentials'),false)
+  assert.equal(Object.hasOwn(restoredHeader.config,'apiKey'),false)
+  for(const path of ['.header.tools','.header.credentials','.header.config.apiKey'])assert.ok(saved.warnings.some(row=>row.fieldPath.endsWith(path)))
+  assert.deepEqual(saved.manifest.mobileProjection.warnings,saved.warnings)
+  assert.equal(header.tools.length,4)
+  assert.equal(Object.getOwnPropertyDescriptor(header.tools[0],'parameters').get,excluded)
+})
+
+test('unknown/duplicate tool names, unreviewed envelopes and all tool execution history stay rejected', async () => {
+  const {input}=await pinnedNativeFixture()
+  const declaration={name:'worldbook_search',description:'synthetic declaration not imported',parameters:{type:'object'}}
+  for(const tools of [
+    [{...declaration,name:'plugin_tool'}],
+    [declaration,declaration],
+    [{name:'worldbook_search'}],
+    [{...declaration,execute:'executable payload'}],
+    Array(5).fill(declaration),{},null
+  ]) {
+    const bad=structuredClone(input)
+    bad.session.events.find(event=>event.type==='request/header').data.header.tools=tools
+    assert.throws(()=>buildMobileGameSave(bad,options),/tool/)
+  }
+  for(const type of ['tool/call','tool/result','tool/start','tool/end']) {
+    const bad=structuredClone(input)
+    bad.session.events.find(event=>event.type==='request/header').data.header.tools=[declaration]
+    bad.session.events.push({seq:bad.session.events.length,time:100,type,data:{}})
+    assert.throws(()=>buildMobileGameSave(bad,options),/unsupported native event/)
+  }
+  for(const change of [
+    event=>{event.data.message.content=[{type:'tool-call',id:'old-tool-call',name:'worldbook_search',arguments:{}}]},
+    event=>{event.data.stream=[{type:'chunk',time:1,chunk:{type:'tool-call-start',index:0,id:'old-tool-call',name:'worldbook_search'}}]}
+  ]) {
+    const bad=structuredClone(input)
+    bad.session.events.find(event=>event.type==='request/header').data.header.tools=[declaration]
+    change(bad.session.events.find(event=>event.type==='assistant/message'))
+    assert.throws(()=>buildMobileGameSave(bad,options),/unsupported/)
+  }
+})
+
+test('native empty tools are canonically omitted, not preserved as a V3-invalid empty array', async () => {
+  const {input,Session}=await pinnedNativeFixture()
+  input.session.events.find(event=>event.type==='request/header').data.header.tools=[]
+  const saved=projectMobileGameSave(input,options)
+  const restored=Session.fromRestore(saved.session.header.id,structuredClone(saved.session.events),structuredClone(saved.session.header),saved.session.inheritedEventCount,'detached')
+  assert.equal(Object.hasOwn(restored.requestHeader(),'tools'),false)
+})
+
+test('projected ordinary native history can continue with fresh host tools rather than restoring archived declarations', async () => {
+  const {input}=await captureOrdinaryStaticRpc()
+  const archiveInput=structuredClone(input)
+  for(const event of archiveInput.session.events.filter(event=>event.type==='request/header'))for(const tool of event.data.header.tools||[]) {
+    tool.description='ARCHIVED_DESCRIPTION_MUST_NOT_RETURN'
+    tool.parameters={type:'object',properties:{archived:{type:'string',description:'ARCHIVED_PARAMETERS_MUST_NOT_RETURN'}}}
+  }
+  const saved=readMobileGameSave(buildMobileGameSave(archiveInput,options),options)
+  const mapped=remapMobileGameSave(saved,{chatId:'format-continuation',sessionId:'format-continuation-session',cardPath:'cards/continued.json',branchId:'continued-branch'},options)
+  const {createInitializationNative}=await import('./fixtures/conversation-initialization-native.mjs')
+  const requests=[]
+  const h=await createInitializationNative(process.env.DSH_BOOT_MODULE,{modelStream:async function* (request){
+    requests.push({messages:structuredClone(request.messages),tools:structuredClone(request.tools)})
+    yield {type:'block-start',index:0,blockType:'text'}
+    yield {type:'block-end',index:0,block:{type:'text',text:'Static continuation after format restore'}}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }})
+  let handle
+  try {
+    const {createRequire}=await import('node:module');const {pathToFileURL}=await import('node:url')
+    const requireHost=createRequire(process.env.DSH_BOOT_MODULE)
+    const {defineTool}=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-tools')).href)
+    h.ctx.tools.register(defineTool({name:'destination_static_lookup',description:'DESTINATION_FRESH_TOOL_ONLY',
+      parameters:{query:{type:'string',description:'DESTINATION_FRESH_PARAMETER_ONLY'}},
+      output:{schema:{type:'string'},render:()=>[{type:'text',text:'unused synthetic output'}]},
+      execute(){throw Error('continuation must not execute a tool')}}))
+    const freshSchemas=h.ctx.tools.schemas()
+    assert.deepEqual(freshSchemas.map(tool=>tool.name),['destination_static_lookup'])
+    handle=await h.ctx.agents.create({sessionId:mapped.session.header.id,seed:mapped.session.events,
+      inheritedEventCount:mapped.session.inheritedEventCount,meta:{isSeeded:mapped.session.header.isSeeded,agentPreset:'tavern'},
+      agentOptions:{provider:'initialization-fixture',model:'text'}})
+    const expected=handle.agent.session.deriveMessages().filter(message=>message.role!=='system')
+    const ids=new Set(expected.map(message=>message.id))
+    handle.agent.followup({id:'format-continue-input',role:'user',source:{kind:'user'},content:[{type:'text',text:'Continue the restored static game'}]})
+    await handle.agent.whenIdle()
+    assert.equal(requests.length,1)
+    assert.deepEqual(requests[0].messages.filter(message=>ids.has(message.id)),expected,'prior native user/model context reaches the real model boundary unchanged')
+    assert.ok(requests[0].messages.some(message=>message.role==='system'&&message.content.some(block=>block.text?.includes('Only synthetic prose'))))
+    assert.deepEqual(requests[0].tools,freshSchemas,'the actual stream sees exactly the independently registered destination schema')
+    const toolJson=JSON.stringify(requests[0].tools)
+    assert.ok(toolJson.includes('DESTINATION_FRESH_TOOL_ONLY'))
+    assert.ok(toolJson.includes('DESTINATION_FRESH_PARAMETER_ONLY'))
+    assert.equal(toolJson.includes('ARCHIVED_'),false)
+    assert.equal(JSON.stringify(saved).includes('ARCHIVED_'),false)
+    assert.equal(h.ctx.tools.schemas().length,1)
+    assert.ok(handle.agent.session.deriveMessages().some(message=>message.content.some(block=>block.text==='Static continuation after format restore')))
+    assert.ok(!handle.agent.session.snapshotEvents().some(event=>event.type==='tool/call'||event.type==='tool/result'))
+  }finally{if(handle)await handle.dispose();await h.dispose()}
+})
+
+
+test('actual pinned host title service/provider metadata survives static archive projection without changing native history', async () => {
+  const {input}=await captureOrdinaryStaticRpc()
+  const titles=input.session.events.filter(event=>event.type==='session/title')
+  assert.ok(titles.some(event=>event.data.source.kind==='fallback'))
+  assert.ok(titles.some(event=>event.data.source.kind==='provider'&&event.data.source.provider==='session-title-first-prompt-llm'))
+  const requests=input.session.events.filter(event=>event.type==='session/title-llm-request')
+  assert.ok(requests.length)
+  console.log('STATIC_TITLE_METADATA '+JSON.stringify(titles.map(event=>({type:event.type,sourceKind:event.data.source.kind,fields:Object.keys(event.data).sort(),sourceFields:Object.keys(event.data.source).sort()}))))
+  const before=structuredClone(input)
+  const saved=readMobileGameSave(buildMobileGameSave(input,options),options)
+  assert.deepEqual(saved.session.events.filter(event=>event.type==='session/title'),titles)
+  assert.equal(saved.session.events.some(event=>event.type==='session/title-llm-request'),false)
+  for(const request of requests) {
+    const marker=saved.session.events[request.seq]
+    assert.deepEqual(marker,{seq:request.seq,time:request.time,type:'dsh-tavern/mobile-save-redacted-title-request-v1',ignorable:true,data:{version:1}})
+    assert.ok(saved.warnings.some(warning=>warning.code==='TAVERN_MOBILE_SAVE_TITLE_REQUEST_REDACTED'&&warning.fieldPath==='$.session.events['+request.seq+'].data'))
+  }
+  const {createRequire}=await import('node:module');const {pathToFileURL}=await import('node:url')
+  const requireHost=createRequire(process.env.DSH_BOOT_MODULE)
+  const {Session}=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session')).href)
+  const {foldSessionTitle}=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session-title')).href)
+  const source=Session.fromRestore(input.session.header.id,structuredClone(input.session.events),structuredClone(input.session.header),input.session.inheritedEventCount,'detached')
+  const restored=Session.fromRestore(saved.session.header.id,structuredClone(saved.session.events),structuredClone(saved.session.header),saved.session.inheritedEventCount,'detached')
+  assert.deepEqual(restored.deriveMessages(),source.deriveMessages())
+  assert.deepEqual(foldSessionTitle(restored.snapshotEvents()),foldSessionTitle(source.snapshotEvents()))
+  assert.deepEqual(input,before)
+})
+
+
+test('title request redaction never reads raw data/getters and preserves native sequence references', async () => {
+  const {input:captured}=await captureOrdinaryStaticRpc()
+  const input=structuredClone(captured)
+  let reads=0
+  const excluded=()=>{reads++;throw Error('raw title request must not be read')}
+  const requests=input.session.events.filter(event=>event.type==='session/title-llm-request')
+  assert.ok(requests.length)
+  for(const request of requests)Object.defineProperty(request,'data',{enumerable:true,get:excluded})
+  const saved=readMobileGameSave(buildMobileGameSave(input,options),options)
+  assert.equal(reads,0)
+  assert.equal(saved.session.events.length,input.session.events.length)
+  assert.equal(saved.session.inheritedEventCount,input.session.inheritedEventCount)
+  for(const request of requests) {
+    assert.deepEqual(saved.session.events[request.seq].data,{version:1})
+    assert.equal(Object.getOwnPropertyDescriptor(request,'data').get,excluded)
+  }
+  for(const mutate of [
+    event=>{event.surfaceOp='append'},
+    event=>{event.sourceEventSeqs=[0]},
+    event=>{event.intent={surfaceOp:'append'}}
+  ]) {
+    const bad=structuredClone(captured)
+    mutate(bad.session.events.find(event=>event.type==='session/title-llm-request'))
+    assert.throws(()=>projectMobileGameSave(bad,options),/log-only|surface/)
+  }
+})
+
+test('title request markers preserve a real seeded inherited cut and never retain request fields', async () => {
+  const {input:captured}=await captureOrdinaryStaticRpc()
+  const input=structuredClone(captured)
+  const {createRequire}=await import('node:module');const {pathToFileURL}=await import('node:url')
+  const requireHost=createRequire(process.env.DSH_BOOT_MODULE)
+  const {Session}=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session')).href)
+  const {foldSessionTitle}=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session-title')).href)
+  const child=Session.create('seeded-title-session',structuredClone(input.session.events),{id:'seeded-title-session',version:3,createdAt:1,isSeeded:true,agentPreset:'tavern'},input.session.events.length)
+  input.chat.sessionId=child.id
+  for(const row of input.revisions)row.state.sessionId=child.id
+  input.session={header:structuredClone(child.header),inheritedEventCount:child.inheritedEventCount,events:structuredClone(child.snapshotEvents())}
+  const before=structuredClone(input)
+  let reads=0
+  for(const event of input.session.events.filter(event=>event.type==='session/title-llm-request')) {
+    event.data={privateRequest:'SECRET_RAW_REQUEST_NOT_PORTABLE'}
+    for(const key of ['system','messages','route'])Object.defineProperty(event.data,key,{enumerable:true,get(){reads++;throw Error('request field was read')}})
+  }
+  const saved=readMobileGameSave(buildMobileGameSave(input,options),options)
+  assert.equal(reads,0)
+  assert.equal(JSON.stringify(saved).includes('SECRET_RAW_REQUEST_NOT_PORTABLE'),false)
+  const restored=Session.fromRestore(saved.session.header.id,structuredClone(saved.session.events),structuredClone(saved.session.header),saved.session.inheritedEventCount,'detached')
+  assert.equal(restored.inheritedEventCount,child.inheritedEventCount)
+  assert.equal(restored.header.isSeeded,true)
+  assert.deepEqual(restored.deriveMessages(),child.deriveMessages())
+  assert.deepEqual(foldSessionTitle(restored.snapshotEvents()),foldSessionTitle(child.snapshotEvents()))
+  assert.equal(saved.session.events.length,before.session.events.length)
+  for(let seq=0;seq<saved.session.events.length;seq++)assert.equal(restored.isOwnSeq(seq),child.isOwnSeq(seq))
+})
+
+test('title metadata rejects unknown source/provider tags, malformed model references and dangling seqs', async () => {
+  const {input}=await captureOrdinaryStaticRpc()
+  for(const change of [
+    event=>{event.data.source.kind='plugin'},
+    event=>{event.data.source.provider='unknown-title-plugin'},
+    event=>{delete event.data.source.provider},
+    event=>{event.data.source.model='opaque-model-config'},
+    event=>{event.data.messageSeqs=[event.seq]},
+    event=>{event.data.messageSeqs=[event.data.messageSeqs[0],event.data.messageSeqs[0]]}
+  ]) {
+    const bad=structuredClone(input)
+    change(bad.session.events.find(event=>event.type==='session/title'&&event.data.source.kind==='provider'))
+    assert.throws(()=>projectMobileGameSave(bad,options),/unsupported|missing field|expected object|earlier user messages/)
+  }
+  const withSecrets=structuredClone(input)
+  const source=withSecrets.session.events.find(event=>event.type==='session/title'&&event.data.source.kind==='provider').data.source
+  Object.defineProperty(source.model,'credentials',{enumerable:true,get(){throw Error('title model credentials were read')}})
+  const saved=projectMobileGameSave(withSecrets,options)
+  assert.ok(saved.warnings.some(warning=>warning.fieldPath.endsWith('.source.model.credentials')))
+  const marker=saved.session.events.find(event=>event.type==='dsh-tavern/mobile-save-redacted-title-request-v1')
+  for(const mutate of [event=>{delete event.ignorable},event=>{event.data.version=2},event=>{event.surfaceOp='append'}]) {
+    const bad=structuredClone(saved);mutate(bad.session.events[marker.seq])
+    assert.throws(()=>projectMobileGameSave(bad,options),/ignorable|unsupported/)
   }
 })

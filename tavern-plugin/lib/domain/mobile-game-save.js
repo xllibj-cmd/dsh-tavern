@@ -20,7 +20,8 @@ import { readZipEntries, writeZipEntries } from './zip-entries.js'
 // allowlisted; disabled entries are checked too. Pending native inbox is rejected.
 // Still excluded: scripted presets, MVU/nonempty variables,
 // runtime import checkpoints, scene archives/images, CHARX, model attachments,
-// tool-enabled headers and opaque provider replayState. Unknown event types
+// tool execution history, unknown tool declarations and opaque provider replayState.
+// Auxiliary title requests become fixed ignorable markers without reading data. Unknown event types
 // variants outside the reviewed bounded failure taxonomy are rejected. V2-shaped data gets an explicit
 // migration warning; this module does not run DSH's session-format migrations.
 // SHA-256 inventory detects corruption, NOT authenticity or encryption.
@@ -206,12 +207,53 @@ function streamRecord(value, path) {
 }
 const modelSelection = record({ provider: string, model: string, reasoningEffort: string }, ['provider', 'model'])
 const callConfig = record({ provider: string, model: string, reasoningEffort: string, temperature: number, maxTokens: integer, stop: list(string) }, ['provider', 'model'])
+// These four declarations are emitted by an ordinary static Tavern foreground
+// request. They are NOT imported tool registrations. Never inspect/copy their
+// description or parameter payloads (which may contain provider/user secrets).
+// Tool events and tool-call content/stream blocks still fail the event allowlist
+// for the entire save, so a declaration can be removed only from text-only history.
+const staticForegroundToolNames = new Set([
+  'tavern_read_skill_reference', 'tavern_read_variables',
+  'tavern_recall_history', 'worldbook_search'
+])
 function requestHeader(value, path) {
-  const header = own(value, 'header')
-  if (nonempty(own(header, 'tools'))) fail(path, 'tool-enabled request headers are not supported')
-  return record({ header: record({ config: callConfig, adapterDefaults: record({ reasoningEffort: oneOf(true), maxTokens: oneOf(true) }), tools: emptyArray }, ['config']),
+  const tools = own(own(value, 'header'), 'tools')
+  if (tools !== undefined) {
+    if (!Array.isArray(tools) || tools.length > staticForegroundToolNames.size) fail(path + '.header.tools', 'unsupported tool declarations')
+    const seen = new Set()
+    for (let index = 0; index < tools.length; index++) {
+      const tool = own(tools, String(index))
+      const field = path + '.header.tools[' + index + ']'
+      if (!tool || typeof tool !== 'object' || Array.isArray(tool) ||
+          Object.keys(tool).some(key => !['name', 'description', 'parameters'].includes(key)) ||
+          !['name', 'description', 'parameters'].every(key => Object.hasOwn(tool, key))) fail(field, 'unsupported built-in tool envelope')
+      const name = own(tool, 'name')
+      if (!staticForegroundToolNames.has(name) || seen.has(name)) fail(field + '.name', 'unknown or duplicate tool declaration')
+      seen.add(name)
+    }
+  }
+  const result = record({ header: record({ config: callConfig,
+    adapterDefaults: record({ reasoningEffort: oneOf(true), maxTokens: oneOf(true) }) }, ['config'], ['tools']),
     reason: oneOf('initial', 'resume', 'change', 'series'), startsSeries: oneOf(true) }, ['header', 'reason'])(value, path)
+  // Native V3 canonical headers must OMIT tools rather than carry tools: [].
+  // The resumed host assembles fresh tools; archived schemas must not enable any.
+  if (tools?.length) OMITTED.get(result.header).push({
+    code: 'TAVERN_MOBILE_SAVE_STATIC_TOOL_DECLARATIONS_OMITTED',
+    fieldPath: path + '.header.tools',
+    reason: 'Known built-in declaration payloads excluded without reading descriptions/parameters; only text-only history is supported, tools are assembled by the destination host'
+  })
+  return result
 }
+// Title records are log-only native metadata, not model messages or plugin
+// execution. Keep their own tagged source vocabulary separate from message.source.
+const titleProvider = oneOf('session-title-first-prompt-llm')
+const titleRoute = record({ provider: string, model: string }, ['provider', 'model'])
+function titleSource(value, path) {
+  return own(value, 'kind') === 'provider'
+    ? record({ kind: oneOf('provider'), provider: titleProvider, model: titleRoute }, ['kind', 'provider'])(value, path)
+    : record({ kind: oneOf('user', 'fallback') }, ['kind'])(value, path)
+}
+const redactedTitleRequestType = 'dsh-tavern/mobile-save-redacted-title-request-v1'
 const eventSchemas = {
   'user/message': message,
   'assistant/message': record({ turn: integer, step: integer, message, stream: list(streamRecord), usage, interrupted: oneOf(true), tavernRestoredSurfaceSeqs:list(integer) }, ['turn', 'step', 'message']),
@@ -227,12 +269,27 @@ const eventSchemas = {
   // Native ordinary Tavern sessions record this inert preset identity before
   // their first turn. Never import an arbitrary preset/plugin composition.
   'agent-preset/selected': record({ agentPreset: oneOf('tavern') }, ['agentPreset']),
-  'session/title': record({ title: string, messageSeqs: list(integer), source: record({ kind: oneOf('user', 'model', 'plugin'), provider: string, model: string, plugin: string }) }, ['title']),
+  'session/title': record({ title: string, messageSeqs: list(integer), source: titleSource }, ['title', 'messageSeqs', 'source']),
+  [redactedTitleRequestType]: record({ version: oneOf(1) }, ['version']),
   'session/end-seed': record({ inherited: oneOf(true) }),
   'dsh-tavern/required-session-patch-v1': record({version:oneOf(1),hostVersion:oneOf('0.1.5-rc.2')},['version','hostVersion'])
 }
 function event(value, path) {
   const base = record({ seq: integer, ts: number, time: integer, ignorable: oneOf(true), type: string, intent, surfaceOp, sourceEventSeqs: list(integer) }, ['seq', 'type'], ['data'])(value, path)
+  if (base.type === 'session/title-llm-request') {
+    // Request logs are explicitly outside the backup boundary. Do NOT inspect
+    // value.data, even its descriptor: it can contain prompts, routes or secrets.
+    // Preserve every seq/time and inherited cut with a distinct inert marker,
+    // never masquerade as a valid native title request or delete cited events.
+    if (base.intent !== undefined || base.surfaceOp !== undefined || base.sourceEventSeqs !== undefined) fail(path, 'title request must be log-only')
+    base.type = redactedTitleRequestType
+    base.ignorable = true
+    base.data = { version: 1 }
+    OMITTED.get(base).push({ code: 'TAVERN_MOBILE_SAVE_TITLE_REQUEST_REDACTED',
+      fieldPath: path + '.data', reason: 'Auxiliary title request log replaced without reading its contents; request prompts, messages and routing are not restored' })
+    return base
+  }
+  if (base.type === redactedTitleRequestType && (base.ignorable !== true || base.intent !== undefined || base.surfaceOp !== undefined || base.sourceEventSeqs !== undefined)) fail(path, 'redacted title marker must be ignorable and log-only')
   if (!Object.hasOwn(eventSchemas, base.type)) fail(path + '.type', 'unsupported native event type ' + base.type)
   base.data = record({ data: eventSchemas[base.type] }, ['data'])(value, path).data
   const msg = base.type === 'user/message' ? base.data : base.data.message
@@ -396,7 +453,7 @@ function validateProjection(save, original, capabilities) {
   }
   for (const [index, row] of session.events.entries()) {
     const rawEvent = original.session.events[index]
-    const rawMessage = row.type === 'user/message' ? own(rawEvent, 'data') : own(own(rawEvent, 'data'), 'message')
+    const rawMessage = row.type === redactedTitleRequestType ? undefined : row.type === 'user/message' ? own(rawEvent, 'data') : own(own(rawEvent, 'data'), 'message')
     const rawSource = own(rawMessage, 'source')
     if (rawSource) {
       // Check execution declarations, not arbitrary transport/config metadata.
@@ -807,6 +864,10 @@ function assertNativeSession(session) {
     if (event.type === 'model/selection' || event.type === 'request/header' || event.type === 'request/context') {
       const config = event.type === 'request/header' ? event.data.header.config : event.data
       if (!config.provider.trim() || !config.model.trim()) fail('session.events.config', 'missing provider/model')
+    }
+    if (event.type === 'session/title') {
+      const seqs = event.data.messageSeqs
+      if (new Set(seqs).size !== seqs.length || seqs.some(seq => seq >= event.seq || session.events[seq]?.type !== 'user/message')) fail('session.events.messageSeqs', 'title metadata must cite earlier user messages')
     }
     const msg = event.type === 'user/message' ? event.data : event.data.message
     if (!msg) continue
