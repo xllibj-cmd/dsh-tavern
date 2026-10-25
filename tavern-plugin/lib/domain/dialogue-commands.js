@@ -240,6 +240,12 @@ export function createDialogueCommands({read,forSession,update,session,project,r
   function assertInput(chat,message) {
     const pending=Object.values(entries(chat)).find(r=>!TERMINAL.has(r.status))
     if(!pending) return
+    // A persisted inbox item is not authorization to restart a billable action.
+    // Only this process's still-executing command may admit its own prompt;
+    // restart recovery has no active owner and must restore/query instead.
+    if (pending.status !== 'running' || active.get(chat.id)?.requestId !== pending.requestId) {
+      throw new Error('上次对话操作仍待恢复或确认，不自动恢复模型请求')
+    }
     if(pending.kind==='replayTurn' && message?.source?.kind==='user' && message.source.rpcId===pending.requestId) return
     if(pending.kind==='regenBody' && message?.source?.plugin==='dsh-tavern-regen' &&
       message.source.regenerationId===chat.regenRecovery?.id) return

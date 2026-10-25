@@ -451,3 +451,19 @@ test('failed precommit compensation remains pending and blocks new input until o
  assert.equal(await h.commands.admitInput('s',()=> 'queued'),'queued')
  assert.equal((await h.db.read('c')).messages[0].text,'before')
 })
+for (const kind of ['regenBody','replayTurn']) test(`persisted queued ${kind} cannot resume a model merely by matching its old source identity`,async t=>{
+ const h=await harness(t),req=await h.request('queued-old',kind)
+ let entered,release
+ const ready=new Promise(done=>entered=done),hold=new Promise(done=>release=done)
+ const live=h.commands.run('s',req,async()=>{
+  await h.db.update('c',chat=>{chat.regenRecovery={id:'old-generation'};return chat},{source:'test.regen-marker'})
+  entered();await hold
+ })
+ await ready
+ const message=kind==='regenBody'?{source:{kind:'plugin',plugin:'dsh-tavern-regen',regenerationId:'old-generation'}}:
+  {source:{kind:'user',rpcId:req.requestId}}
+ h.commands.assertInput(await h.db.read('c'),message)
+ h.restart()
+ const awaitedChat=await h.db.read('c')
+ try {assert.throws(()=>h.commands.assertInput(awaitedChat,message),/恢复|确认|未完成/)} finally {release();await live}
+})
