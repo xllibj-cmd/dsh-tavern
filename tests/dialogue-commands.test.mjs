@@ -8,7 +8,7 @@ import { createDialogueCommands, dialogueTarget } from '../tavern-plugin/lib/dom
 import { createChatPersistence } from '../tavern-plugin/lib/domain/chat-persistence.js'
 import { createChatJournalStore } from '../tavern-plugin/lib/domain/chat-journal-store.js'
 
-async function harness(t,{onProject,onRead,onUpdate,isRunning}={}) {
+async function harness(t,{onProject,onRead,onUpdate,isRunning,onRecover}={}) {
   const root = await mkdtemp(join(tmpdir(),'dialogue-commands-')); t.after(()=>rm(root,{recursive:true,force:true}))
   let db, calls=0, failProjection=false
   const session = { id:'s', events:[], surface:{nodes:[]} }
@@ -17,7 +17,7 @@ async function harness(t,{onProject,onRead,onUpdate,isRunning}={}) {
       read:id=>db.read(id), forSession:async id=>{if(id!=='s')return;const chat=await db.read('c');await onRead?.();return chat},
       update:async(...args)=>{await onUpdate?.(...args);return db.update(...args)}, session:()=>session,isRunning,
       project:async()=>{calls++;if(failProjection)throw Error('flush failed');await onProject?.()},
-      recover:async()=>{}, present:async chat=>({chatId:chat.id,text:chat.messages.at(-1)?.text})
+      recover:async()=>{await onRecover?.()}, present:async chat=>({chatId:chat.id,text:chat.messages.at(-1)?.text})
     })
     db=createChatPersistence({store:createChatJournalStore({dataRoot:root}),decorateHeader:commands.decorateHeader})
     return commands
@@ -436,4 +436,18 @@ test('post-execute result whitelist keeps clearedIncompleteTurns and preserves c
   assert.deepEqual(result.operationResult,{clearedInput,clearedIncompleteTurns:2})
   h.restart()
   assert.deepEqual((await h.commands.query('s',req.requestId)).operationResult,{clearedInput,clearedIncompleteTurns:2})
+})
+test('failed precommit compensation remains pending and blocks new input until original state is recovered',async t=>{
+ let broken=true
+ const h=await harness(t,{onRecover:()=>{if(broken)throw Error('disk unavailable')}})
+ const req=await h.request('recovery-failed','regenBody')
+ const result=await h.commands.run('s',req,async()=>{throw Error('model interrupted')})
+ assert.equal(result.command.status,'running')
+ await assert.rejects(h.commands.admitInput('s',()=>assert.fail('must not admit while original body recovery failed')),/确认|未完成/)
+ h.restart()
+ await assert.rejects(h.commands.query('s',req.requestId),/disk unavailable/)
+ broken=false
+ assert.equal((await h.commands.query('s',req.requestId)).command.status,'interrupted')
+ assert.equal(await h.commands.admitInput('s',()=> 'queued'),'queued')
+ assert.equal((await h.db.read('c')).messages[0].text,'before')
 })

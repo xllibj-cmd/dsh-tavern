@@ -224,8 +224,12 @@ export function createDialogueCommands({read,forSession,update,session,project,r
         if(record && ['committed','projecting'].includes(record.status)) resolve(await finish(chat.id,requestId))
         else {
           if(record && !TERMINAL.has(record.status)) {
-            try { if(recover)await recover(chat.id) } catch { /* Keep recovery markers. */ }
-            await state(chat.id,requestId,r=>{if(!TERMINAL.has(r.status)){r.status='failed';r.error='操作失败，未自动重发；请核对后手动重试'}})
+            let recovered = true
+            try { if(recover)await recover(chat.id) } catch { recovered = false }
+            await state(chat.id,requestId,r=>{if(!TERMINAL.has(r.status)){
+              r.status=recovered?'failed':'running'
+              r.error=recovered?'操作失败，未自动重发；请核对后手动重试':'未提交操作的原正文恢复未完成，请查询原操作；暂不接收新输入'
+            }})
           }
           if(record) resolve(await response(chat.id,requestId)); else resolve(await rejectBeforeAcceptance(chat,envelope,hash,error))
         }
