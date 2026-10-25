@@ -48,3 +48,17 @@ for (const block of [
   assert.equal(result.sessionText, source)
   assert.deepEqual(result.displayParts, [{ kind: 'markdown', text: '之前\r\n' }, { kind: 'markdown', text: '\r\n之后' }])
 })
+
+test('imported authoritative body marker forces an inert projection without a body-edit transaction', async () => {
+  const { projectReplyHistory } = await import('../tavern-plugin/lib/domain/reply-presentation.js')
+  const message = { role: 'assistant', turn: 2, text: 'Edited body keeps chat-old/session-old verbatim',
+    sourceText: 'Edited body keeps chat-old/session-old verbatim', mobileBodyProjection: true }
+  const before = structuredClone(message)
+  const result = projectReplyHistory([message])
+  assert.equal(result.projections.length, 1)
+  assert.equal(result.projections[0].text, message.text)
+  assert.deepEqual(message, before)
+  assert.equal(Object.hasOwn(message, 'bodyEdit'), false)
+  const ordinary = { ...message }; delete ordinary.mobileBodyProjection
+  assert.equal(projectReplyHistory([ordinary]).projections.length, 0, 'ordinary native Markdown semantics stay unchanged')
+})

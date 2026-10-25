@@ -87,10 +87,20 @@ try {
  if(process.env.MOBILE_SAVE_SEEDED_CUT==='1')source.append('session/title',{title:'Own title after inherited cut',messageSeqs:[],source:{kind:'user'}})
  if(process.env.MOBILE_SAVE_SEEDED_CUT==='1'){assert.ok(source.inheritedEventCount>0);assert.ok(source.inheritedEventCount<source.snapshotEvents().length)}
  input.session={header:structuredClone(source.header),inheritedEventCount:source.inheritedEventCount,events:structuredClone(source.snapshotEvents())}
+ // Real RPC history must restore display ownership for every rollback snapshot,
+ // not only the currently selected Chat. Anchors are inert seq references.
+ input.chat.messages.at(-1).nativeAnchor={turn:1,input:1,reply:2}
+ const historical=structuredClone(input.chat)
+ historical.messages.at(-1).text='historical '+prose
+ input.revisions=[{revision:1,state:historical}]
+ input.chat._storageRevision=2
+ input.chat.timeline.checkpoints=[{id:'saved-before-edit',turn:1,beforeRevision:1}]
+
  // A readable legacy archive is not silently migrated or created as native.
  const legacy={...structuredClone(input),session:{header:{id:'session-source',version:2},inheritedEventCount:0,events:[
   {seq:0,type:'user/message',data:{id:'legacy-user',role:'user',content:[{type:'text',text:'legacy'}]},intent:{surfaceOp:'append'}}
  ]}}
+ for(const state of [legacy.chat,...legacy.revisions.map(row=>row.state)])delete state.messages.at(-1).nativeAnchor
  const legacyBytes=buildMobileGameSave(legacy,{capabilities})
  const oldTicket=(await host.rpc('createMobileSaveUpload')).ticket
  await transfer('POST','/api/dsh-tavern/mobile-save/upload/'+oldTicket,legacyBytes)
@@ -190,6 +200,19 @@ try {
  assert.equal(downloaded.status,200)
  const restored=readMobileGameSave(downloaded.body,{capabilities,tavernVersion:'2.7.0'})
  assert.equal(restored.chat.messages.at(-1).text,prose)
+ assert.equal(restored.chat.messages.at(-1).mobileBodyProjection,true)
+ assert.deepEqual(restored.chat.messages.at(-1).nativeAnchor,{turn:1,input:1,reply:2})
+ assert.ok(restored.revisions.length>0,'rollback snapshot must survive real RPC re-export')
+ for(const revision of restored.revisions) {
+  const row=revision.state.messages.at(-1)
+  assert.equal(row.text,'historical '+prose)
+  assert.equal(row.mobileBodyProjection,true,'historical assistant must retain inert authoritative projection')
+  assert.deepEqual(row.nativeAnchor,{turn:1,input:1,reply:2})
+  assert.equal(Object.hasOwn(row,'bodyEdit'),false)
+ }
+ const opened=(await host.rpc('getSession',{sessionId:imported.sessionId})).view
+ assert.ok(opened.replyProjections.some(row=>row.text===prose),'real RPC view must carry authoritative body projection')
+
  assert.equal(restored.chat.openingWorldbookSnapshot.document.entries[0].content,'Gate closes at dusk')
  assert.equal(restored.chat.id,imported.chatId);assert.equal(creates,1)
  const ticket2=(await host.rpc('createMobileSaveUpload')).ticket

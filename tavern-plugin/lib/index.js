@@ -1908,6 +1908,9 @@ export async function apply(ctx, config = {}) {
       const mapped = remapMobileGameSave(save, { ...plan.targets, branchId: 'branch-' + plan.targets.chatId, revisionMap }, { capabilities: mobileCapabilities })
       let revision = 0
       for (const state of [...mapped.revisions.map(row => row.state), mapped.chat]) {
+        // Inert display ownership only: archived native streams retain their
+        // original generation text. Never transplant bodyEdit execution IDs.
+        for (const message of state.messages) if (message.role === 'assistant') message.mobileBodyProjection = true
         state._storageRevision = revision
         state.mobileSaveImport = { requestId: plan.requestId, digest: plan.digest }
         state.mvu = { enabled: false }

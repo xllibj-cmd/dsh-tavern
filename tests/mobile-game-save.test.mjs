@@ -1303,3 +1303,80 @@ test('title metadata rejects unknown source/provider tags, malformed model refer
     assert.throws(()=>projectMobileGameSave(bad,options),/ignorable|unsupported/)
   }
 })
+
+test('presentation metadata survives archive/remap in current and historical states without old execution identities', () => {
+  const input = fixture()
+  input.session.events = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'user/message', data: { id: 'player', role: 'user', content: [{ type: 'text', text: 'input' }], source: { kind: 'user' } }, intent: { surfaceOp: 'append' } },
+    { seq: 2, type: 'assistant/message', data: { turn: 1, step: 1, message: { id: 'reply', role: 'assistant', content: [{ type: 'text', text: prose }], source: { kind: 'model', provider: 'synthetic', model: 'text' } } }, intent: { surfaceOp: 'append' } },
+    { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 4, type: 'turn/start', data: { turn: 2 } },
+    { seq: 5, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } }
+  ]
+  input.chat.regeneratedDshTurns = { 1: 2 }
+  input.chat.suppressedDshTurns = [2]
+  Object.assign(input.chat.messages[0], { nativeAnchor: { turn: 1, input: 1, reply: 2 }, mobileBodyProjection: true,
+    bodyEdit: { id: 'old-execution-id', seq: 2, turn: 1 } })
+  const historical = structuredClone(input.chat); historical._storageRevision = 1
+  historical.messages[0].text = 'historical ' + prose
+  input.revisions = [{ revision: 1, state: historical }]
+  const before = structuredClone(input)
+  const saved = readMobileGameSave(buildMobileGameSave(input, options), options)
+  const mapped = remapMobileGameSave(saved, { chatId: 'new-chat', sessionId: 'new-session', cardPath: 'cards/new.json' }, options)
+  for (const state of [mapped.chat, ...mapped.revisions.map(row => row.state)]) {
+    assert.deepEqual(state.regeneratedDshTurns, { 1: 2 })
+    assert.deepEqual(state.suppressedDshTurns, [2])
+    assert.deepEqual(state.messages[0].nativeAnchor, { turn: 1, input: 1, reply: 2 })
+    assert.equal(state.messages[0].mobileBodyProjection, true)
+    assert.equal(Object.hasOwn(state.messages[0], 'bodyEdit'), false)
+  }
+  assert.equal(mapped.chat.messages[0].text, prose)
+  assert.equal(mapped.revisions[0].state.messages[0].text, historical.messages[0].text)
+  assert.deepEqual(input, before)
+})
+
+test('logical turn 2 may retain physical turn 3 anchors in current and historical snapshots; broken references reject', () => {
+  const input = fixture()
+  const user = turn => ({ id: 'u'+turn, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'input' }] })
+  const reply = turn => ({ turn, step: 1, message: { id: 'a'+turn, role: 'assistant', source: { kind: 'model', provider: 'synthetic', model: 'text' }, content: [{ type: 'text', text: prose }] } })
+  input.session.events = [
+    { seq: 0, type: 'turn/start', data: { turn: 2 } },
+    { seq: 1, type: 'user/message', data: user(2), intent: { surfaceOp: 'append' } },
+    { seq: 2, type: 'assistant/message', data: reply(2), intent: { surfaceOp: 'append' } },
+    { seq: 3, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+    { seq: 4, type: 'turn/start', data: { turn: 3 } },
+    { seq: 5, type: 'user/message', data: user(3), intent: { surfaceOp: 'append' } },
+    { seq: 6, type: 'assistant/message', data: reply(3), intent: { surfaceOp: 'append' } },
+    { seq: 7, type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } }
+  ]
+  input.chat.messages[0].turn = 2
+  input.chat.messages[0].nativeAnchor = { turn: 3, input: 5, reply: 6 }
+  input.chat.regeneratedDshTurns = { 2: 3 }
+  input.chat.suppressedDshTurns = [3]
+  const historical = structuredClone(input.chat); historical._storageRevision = 1
+  input.revisions = [{ revision: 1, state: historical }]
+  const saved = readMobileGameSave(buildMobileGameSave(input, options), options)
+  for (const state of [saved.chat, ...saved.revisions.map(row => row.state)]) {
+    assert.equal(state.messages[0].turn, 2)
+    assert.deepEqual(state.messages[0].nativeAnchor, { turn: 3, input: 5, reply: 6 }, 'never rewrite physical anchor to fit logical turn')
+  }
+  for (const historical of [false, true]) for (const mutate of [
+    state => { delete state.regeneratedDshTurns },
+    state => { state.messages[0].nativeAnchor.reply = 5 },
+    state => { state.messages[0].nativeAnchor.input = 6 },
+    state => { state.messages[0].nativeAnchor.input = 1 },
+    state => { state.messages[0].nativeAnchor.turn = 2 },
+    state => { state.messages[0].nativeAnchor.reply = 999 },
+    state => { state.regeneratedDshTurns = { 2: 999 } },
+    state => { state.regeneratedDshTurns = { '02': 3 } },
+    state => { state.regeneratedDshTurns = { 2: 2 } },
+    state => { state.suppressedDshTurns = [3, 3] },
+    state => { state.suppressedDshTurns = [999] },
+    state => { state.messages[0].mobileBodyProjection = { callback: 'never' } }
+  ]) {
+    const bad = structuredClone(input)
+    mutate(historical ? bad.revisions[0].state : bad.chat)
+    assert.throws(() => buildMobileGameSave(bad, options), /nativeAnchor|native turn|logical turn|suppressedDshTurns|mobileBodyProjection|unsupported/)
+  }
+})

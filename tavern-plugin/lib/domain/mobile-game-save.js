@@ -327,6 +327,18 @@ const staticPreset = record({ ...fields('presetPath presetName text digest', str
   compatibilityPreset: inspectedPreset, compatibilityPresetDocument: presetDocument }, ['front', 'middle', 'back', 'text'])
 const preparedBook = record({ schemaVersion: oneOf(2), turn: integer, branchId: string, revision: integer, mode: oneOf('keywords', 'skip', 'error'), refs: list(string),
   diagnostics: list(record({ ref: string, reason: string, stage: string, limit: scalar }, ['ref', 'reason'])) }, ['schemaVersion', 'mode', 'refs'])
+const positiveInteger = (value, path) => integer(value, path) > 0 ? value : fail(path, 'expected positive safe integer')
+function nativeTurnMap(value, path) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length > 20000) fail(path, 'expected bounded native turn map')
+  const result = {}
+  for (const key of Object.keys(value)) {
+    if (!/^[1-9][0-9]*$/.test(key) || !Number.isSafeInteger(Number(key))) fail(path, 'invalid logical turn key')
+    result[key] = positiveInteger(own(value, key), path + '.' + key)
+  }
+  return result
+}
+// Pure presentation/context references: never import bodyEdit or request receipts.
+const nativeAnchor = record({ turn: positiveInteger, input: integer, reply: integer }, ['turn', 'input', 'reply'])
 const state = record({ id: string, sessionId: string, cardPath: string, cardName: string, mode: string,
   _storageRevision: number, title: string,
   ...fields('createdAt updatedAt lastOpenedAt cardContextSnapshotVersion', number),
@@ -335,7 +347,9 @@ const state = record({ id: string, sessionId: string, cardPath: string, cardName
   runtimePresetSnapshot: nullable(staticPreset), runtimePresetPath: string,
   preparedWorldBook: nullable(preparedBook), lastWorldBookRecall: nullable(preparedBook),
   variables: emptyObject, mvu: record({ enabled: oneOf(false) }, ['enabled']),
+  regeneratedDshTurns: nativeTurnMap, suppressedDshTurns: list(positiveInteger),
   messages: list(record({ role: string, turn: number, text: string,
+    nativeAnchor, mobileBodyProjection: oneOf(true),
     ...fields('sourceText projectionText sessionText displayText displayMode name', string),
     ...fields('ts swipeId', number), ...fields('native greeting', boolean), swipes: list(string), variables: list(emptyObject), displayParts: list(record({kind:oneOf('markdown','html'),text:string},['kind','text']))
   }, ['role', 'text'])),
@@ -414,11 +428,31 @@ function validateProjection(save, original, capabilities) {
     if (known.size && row.revision < Math.max(...known)) fail('revisions', 'revisions must be ascending')
     known.add(row.revision)
   }
+  const nativeTurns = new Set(session.events.filter(event => event.type === 'turn/start').map(event => event.data.turn))
+  const nativeEventTurns = new Map()
+  let nativeTurn
+  for (const event of session.events) {
+    if (event.type === 'turn/start') nativeTurn = event.data.turn
+    nativeEventTurns.set(event.seq, nativeTurn)
+  }
   for (const [index, value] of [chat, ...revisions.map(row => row.state)].entries()) {
     if (value.mode !== 'story') fail('chat.mode', 'only static story saves are supported')
     if (value.id !== chat.id || value.sessionId !== chat.sessionId || value.cardPath !== chat.cardPath) fail('revisions', 'state identity mismatch')
     if (value.timeline?.schemaVersion !== undefined && value.timeline.schemaVersion !== 1) fail('timeline.schemaVersion', 'unsupported timeline version')
+    const regenerated = Object.entries(value.regeneratedDshTurns || {})
+    if (new Set(regenerated.map(([, physical]) => physical)).size !== regenerated.length ||
+      regenerated.some(([logical, physical]) => !nativeTurns.has(Number(logical)) || !nativeTurns.has(physical) || physical <= Number(logical))) fail('regeneratedDshTurns', 'invalid native turn mapping')
+    const suppressed = value.suppressedDshTurns || []
+    if (new Set(suppressed).size !== suppressed.length || suppressed.some(turn => !nativeTurns.has(turn))) fail('suppressedDshTurns', 'invalid native turn references')
     for (const msg of value.messages) {
+      if (msg.mobileBodyProjection !== undefined && msg.role !== 'assistant') fail('mobileBodyProjection', 'only assistant bodies may force presentation')
+      if (msg.nativeAnchor) {
+        const anchor = msg.nativeAnchor, input = session.events[anchor.input], reply = session.events[anchor.reply]
+        const mappedTurn = value.regeneratedDshTurns?.[String(msg.turn)]
+        if (msg.role !== 'assistant' || ![msg.turn, mappedTurn].includes(anchor.turn) || anchor.input >= anchor.reply ||
+          input?.type !== 'user/message' || (input.data.turn ?? nativeEventTurns.get(anchor.input)) !== anchor.turn ||
+          reply?.type !== 'assistant/message' || reply.data.turn !== anchor.turn) fail('nativeAnchor', 'invalid native anchor references')
+      }
       if (!['user', 'assistant'].includes(msg.role)) fail('chat.messages.role', 'unsupported story message role')
       if (msg.displayMode !== undefined && !['markdown', 'text', 'html'].includes(msg.displayMode)) fail('chat.messages.displayMode', 'unsupported story display mode')
       try {
