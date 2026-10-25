@@ -238,8 +238,18 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     return promise
   }
   function assertInput(chat,message) {
-    const pending=Object.values(entries(chat)).find(r=>!TERMINAL.has(r.status))
-    if(!pending) return
+    const records=entries(chat)
+    const pending=Object.values(records).find(r=>!TERMINAL.has(r.status))
+    if(!pending) {
+      // Terminal receipts end ownership, not the identity of queued commands.
+      // Recovery must never turn an old inbox item into a fresh model request.
+      const source=message?.source
+      if (source?.kind==='user' && typeof source.rpcId==='string' && Object.hasOwn(records,source.rpcId) ||
+          source?.kind==='plugin' && ['dsh-tavern-regen','dsh-tavern-replay'].includes(source.plugin)) {
+        throw new Error('旧对话操作已失去执行归属，不自动恢复模型请求')
+      }
+      return
+    }
     // A persisted inbox item is not authorization to restart a billable action.
     // Only this process's still-executing command may admit its own prompt;
     // restart recovery has no active owner and must restore/query instead.

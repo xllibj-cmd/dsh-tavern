@@ -5853,6 +5853,12 @@ export async function apply(ctx, config = {}) {
     .filter(record => !['completed', 'failed', 'interrupted'].includes(record.status))
     .map(({ requestId, kind, status, hash, target }) => ({ requestId, kind, status, hash, target })))
   const dialogueInputIdentity = message => JSON.stringify([message?.id, message?.source])
+  // These arrays contain this step's claimed/new messages plus plugin context,
+  // NOT session.deriveMessages() history. Check every semantic input in both the
+  // claimed batch and final decision; a valid last item cannot authorize others.
+  const dialogueStepInputs = messages => (Array.isArray(messages) ? messages : []).filter(message =>
+    message?.role === 'user' && (message.source?.kind === 'user' ||
+      message.source?.kind === 'plugin' && ['dsh-tavern-regen', 'dsh-tavern-replay'].includes(message.source.plugin)))
   if (mobileBasic) ctx.on('agent/pre-step', (payload, next) => phoneWork(async () => {
     dialogueStepAdmissions.delete(payload.agent)
     const id = payload.agent.session.id
@@ -5861,12 +5867,14 @@ export async function apply(ctx, config = {}) {
     if (!chat) return next()
     await assertMobileChat(chat)
     if (id !== owner) return next()
-    const proposed = payload.messages?.findLast(message => message?.role === 'user' &&
-      (message.source?.kind === 'user' || message.source?.plugin === 'dsh-tavern-regen'))
+    const proposedInputs = dialogueStepInputs(payload.messages)
+    for (const input of proposedInputs) dialogueCommands.assertInput(chat, input)
+    const proposed = proposedInputs.at(-1)
     const message = proposed || userMessageForTurn(payload.agent.session, payload.turn)
-    dialogueCommands.assertInput(chat, message)
+    if (!proposed) dialogueCommands.assertInput(chat, message)
     const identity = dialoguePendingIdentity(chat)
     const decision = await next()
+    if (decision.kind === 'enter') for (const input of dialogueStepInputs(decision.messages)) dialogueCommands.assertInput(chat, input)
     if (decision.kind === 'enter' && !payload.signal?.aborted &&
         (!proposed || decision.messages?.some(item => dialogueInputIdentity(item) === dialogueInputIdentity(proposed)))) {
       dialogueStepAdmissions.set(payload.agent, {
