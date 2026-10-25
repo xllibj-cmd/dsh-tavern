@@ -267,8 +267,10 @@ test('real native Agent contracts check pre-step messages and request/continue p
     await mkdir(join(data,'chats'),{recursive:true});
     await writeFile(join(data,'sessions.json'),JSON.stringify({'opening-session':'native-contract'}));
     await writeFile(join(data,'chats/native-contract.json'),JSON.stringify({id:'native-contract',sessionId:'opening-session',mode:'story',requestMode:'dsh',cardPath:card.path,messages:[],mvu:{enabled:false},_storageRevision:1}));
-    const requestGuard=host.eventHandlers.get('agent/request').find(fn => fn.toString().includes('Native agent/request'));
-    const inputGuard=host.eventHandlers.get('agent/pre-step').find(fn => fn.toString().includes('User and assistant prose'));
+    const requestGuard=host.eventHandlers.get('agent/request').find(fn => fn.toString().includes('dialogueStepAdmissions.get'));
+    const inputGuard=host.eventHandlers.get('agent/pre-step').find(fn => fn.toString().includes('dialogueStepInputs(payload.messages)'));
+    assert.equal(typeof requestGuard,'function','actual phone request guard must be installed');
+    assert.equal(typeof inputGuard,'function','actual phone step guard must be installed');
     let requests=0,inputs=0;
     h.ctx.on('agent/request',async(payload,next)=>{
       requests++;
