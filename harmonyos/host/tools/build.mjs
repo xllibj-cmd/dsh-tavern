@@ -36,7 +36,7 @@ function run(args) {
 run([path.join(project, '../../bin/build-tavern-client.mjs'), '--check']);
 run(['tools/prepare-runtime.mjs']);
 run(['tools/prepare-daily-runtime.mjs']);
-run(['tools/package-runtime-payload.mjs', '--runtime-sequence', '23']);
+run(['tools/package-runtime-payload.mjs', '--runtime-sequence', '24']);
 const nativeLibraries = readdirSync(path.join(project, 'entry/libs/arm64-v8a'));
 if (nativeLibraries.length !== 1 || nativeLibraries[0] !== 'libnode.so.137') {
   throw new Error('UNEXPECTED_NATIVE_LIBRARIES: ' + nativeLibraries.join(', '));
