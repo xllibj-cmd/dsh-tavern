@@ -40,6 +40,7 @@ export async function createPluginHost({ withTools = false, config = {} } = {}) 
   } catch (error) { await dispose(); throw error }
   return {
     services, events, eventHandlers, registeredTools, dispose,
+    async request(req, res) { return routes.get('/api/dsh-tavern')(req, res) },
     async rpc(method, args = {}) {
       const req = Readable.from([Buffer.from(JSON.stringify(args))])
       Object.assign(req, { method: 'POST', url: '/api/dsh-tavern/' + method, headers: {} })

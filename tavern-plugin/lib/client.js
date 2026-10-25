@@ -1454,6 +1454,44 @@ window.__ModuleLoader__.load({
             function recover() { return enqueue(async function () { return lookup(await load()); }); }
             return { submit, restore, recover, retry: recover, resubmitOriginal };
         }
+        // The browser streams the user-selected File. Progress is byte-based, never a
+        // fabricated percentage; no base64 expansion or arbitrary URL is accepted.
+        function uploadMobileSaveFile({ ticket, file, progress, signal, Xhr = XMLHttpRequest }) {
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket) ||
+                !Number.isSafeInteger(file?.size) || file.size < 0 || file.size > 50 * 1024 * 1024) {
+                return Promise.reject(new Error("备份票据或文件大小无效"));
+            }
+            return new Promise((resolve, reject) => {
+                const xhr = new Xhr();
+                let settled = false;
+                const finish = (error, value) => {
+                    if (settled) return;
+                    settled = true;
+                    signal?.removeEventListener("abort", abort);
+                    xhr.onload = xhr.onerror = xhr.onabort = xhr.ontimeout = null;
+                    xhr.upload.onprogress = null;
+                    error ? reject(error) : resolve(value);
+                };
+                const abort = () => { xhr.abort(); finish(new Error("已取消备份上传")); };
+                if (signal?.aborted) { finish(new Error("已取消备份上传")); return; }
+                xhr.open("POST", "/api/dsh-tavern/mobile-save/upload/" + ticket);
+                xhr.withCredentials = true;
+                xhr.timeout = 180000;
+                xhr.responseType = "json";
+                xhr.setRequestHeader("Content-Type", "application/octet-stream");
+                xhr.upload.onprogress = event => progress?.({ bytes: event.loaded, ...(event.lengthComputable ? { total: event.total } : {}) });
+                xhr.onload = () => {
+                    const value = xhr.response;
+                    if (xhr.status !== 200 || value?.ok !== true) finish(new Error(value?.errorCode || "备份上传未完成"));
+                    else finish(null, value.transfer);
+                };
+                xhr.onerror = () => finish(new Error("备份上传连接中断"));
+                xhr.onabort = () => finish(new Error("已取消备份上传"));
+                xhr.ontimeout = () => finish(new Error("备份上传超时"));
+                signal?.addEventListener("abort", abort, { once: true });
+                try { xhr.send(file); } catch { finish(new Error("备份上传未完成")); }
+            });
+        }
         const dialogueTargets = new Map();
         const dialogueBoxes = new Map();
         let phoneDialogueMode;
@@ -14183,6 +14221,9 @@ function bindTavernFontZoom(node, win) {
 			}, [historyGroupState]);
 			const [picking, setPicking] = React.useState(false);
 			const [busy, setBusy] = React.useState(false);
+            const [saveTransfer, setSaveTransfer] = React.useState("");
+            const saveTransferAbort = React.useRef(null);
+            React.useEffect(() => () => saveTransferAbort.current?.abort(), []);
 			const cardBatch = useCardBatchDeletion(cards, busy, setBusy, refresh, props.archiveSession);
 			const organization = useCardOrganization(cards, busy, refresh, error => setError(error), cardBatch);
 			const [error, setError] = usePersistentError("左侧栏操作");
@@ -14712,6 +14753,70 @@ function bindTavernFontZoom(node, win) {
 				if (busy) return;
 				setBusy(true); setError("");
 				try {
+                    const capabilities = await call("getMobileCapabilities");
+                    if (capabilities.capabilities?.mode === "harmonyos-basic") {
+                        const key = "dsh-tavern.mobile-save-import.v1";
+                        const pending = JSON.parse(localStorage.getItem(key) || "null");
+                        let imported;
+                        if (pending) {
+                            const result = await call("getMobileSaveImport", { requestId: pending.requestId });
+                            if (result.workspacePending) throw new Error("新局已持久登记，工作区关联仍待恢复；请重启后查询原导入，不要另建请求。");
+                            if (!result.imported) {
+                                if (!await askConfirm("服务器尚未登记原导入请求。是否按原身份手动重试？不会另建第二个请求。")) return;
+                                const retried = await call("commitMobileSaveImport", pending);
+                                if (retried.workspacePending) throw new Error("新局已持久登记，工作区关联仍待恢复；请重启后查询原导入。");
+                                imported = retried.imported;
+                            } else {
+                            if (result.imported.phase !== "completed") {
+                                if (result.imported.phase === "failed") localStorage.removeItem(key);
+                                throw new Error(result.imported.errorCode || "上次导入尚未完成，请核对后重试");
+                            }
+                            imported = result.imported;
+                            }
+                        } else {
+                            if (file.size > 50 * 1024 * 1024) throw new Error("存档归档超过50 MiB");
+                            const upload = await call("createMobileSaveUpload");
+                            try {
+                                const controller = new AbortController();
+                                saveTransferAbort.current = controller;
+                                setSaveTransfer("准备上传备份");
+                                await uploadMobileSaveFile({ ticket: upload.ticket, file, signal: controller.signal, progress: value => {
+                                    setSaveTransfer("上传备份：" + value.bytes + " 字节" + (value.total !== undefined ? " / " + value.total : ""));
+                                } });
+                                setSaveTransfer("校验存档与静态能力");
+                                const cancelCheck = () => { if (controller.signal.aborted) throw new Error("已取消导入"); };
+                                cancelCheck();
+                                const { preview } = await call("inspectMobileSaveImport", { ticket: upload.ticket });
+                                cancelCheck();
+                                const message = "将作为新局导入，不覆盖现有内容。\n人物卡：" + preview.cardName + "\n轮次：" + preview.turns +
+                                    "；回退版本：" + preview.revisions + "\n来源版本：" + preview.tavernVersion +
+                                    "\n内容：角色卡" + (preview.content?.avatar ? "及头像" : "") +
+                                    (preview.content?.staticWorldbook ? "、静态世界书快照与绑定" : "（无静态世界书）") +
+                                    "、前台上下文 " + String(preview.content?.nativeEvents ?? "待核对") + " 条事件。" +
+                                    (preview.duplicate ? "\n此备份已导入过；继续将创建另一份副本。" : "") +
+                                    (preview.warnings.length ? "\n以下非剧情元数据不会恢复：\n" + preview.warnings.map(item =>
+                                        typeof item === "string" ? item : String(item.fieldPath || item.code) + "：" + String(item.reason || "不在手机恢复字段清单中")).join("\n") : "");
+                                if (!await askConfirm(message)) { await call("cancelMobileSaveTransfer", { ticket: upload.ticket }); return; }
+                                cancelCheck();
+                                const request = { requestId: "import-" + crypto.randomUUID(), ticket: upload.ticket, digest: preview.digest, confirmDuplicate: preview.duplicate };
+                                localStorage.setItem(key, JSON.stringify(request));
+                                saveTransferAbort.current = null;
+                                setSaveTransfer("正在持久写入新局；中断后只查询原请求");
+                                const result = await call("commitMobileSaveImport", request);
+                                if (result.workspacePending) throw new Error("新局已持久登记，工作区关联仍待恢复；请重启后查询原导入，不会重复创建。");
+                                imported = result.imported;
+                            } catch (error) {
+                                // Retain uncertain committed requests; only an unsubmitted upload is cancelled.
+                                if (!localStorage.getItem(key)) await call("cancelMobileSaveTransfer", { ticket: upload.ticket }).catch(() => {});
+                                throw error;
+                            }
+                        }
+                        if (!imported || imported.phase !== "completed") throw new Error("导入尚未持久完成");
+                        localStorage.removeItem(key);
+                        notifyDataChanged(["cards", "worldbooks", "sessions"]); closePicker();
+                        await finishPendingOpen({ sessionId: imported.sessionId, targetMode: "story" });
+                        return;
+                    }
 					if (file.size > 512 * 1024 * 1024) throw new Error("存档文件超过 512 MB");
 					const bytes = new Uint8Array(await file.arrayBuffer());
 					let binary = "";
@@ -14721,7 +14826,7 @@ function bindTavernFontZoom(node, win) {
 					closePicker();
 					await finishPendingOpen({ sessionId: imported.sessionId, targetMode: "story" });
 				} catch (error) { setError("导入存档失败：" + String(error.message || error)); }
-				finally { setBusy(false); }
+				finally { saveTransferAbort.current = null; setSaveTransfer(""); setBusy(false); }
 			}
 			async function importConversation() {
 				if (busy || !chatImport || !openingPicker || chatImport.cardPath !== openingPicker.card.path) return;
@@ -15140,7 +15245,7 @@ function bindTavernFontZoom(node, win) {
 			) : null;
 			const playPicker = h("div", { ref: openingLayoutRef, className: "dsh-tavern-card-picker", role: "dialog", "aria-modal": "true", "aria-label": openingPicker ? "游戏准备" : "选择人物卡开始游玩" }, pickerError, openingPicker ? h(React.Fragment, null, importChoice, h("div", { style: { display: importChoice ? "none" : "contents" } }, openingChoice)) : h(React.Fragment, null,
 				h("div", { className: "dsh-tavern-card-picker-head" }, h("span", null, "选择人物卡 · 开始游玩"), h("span", { className: "dsh-tavern-spacer" }), cardBatch.managing ? null : h("button", { className: "dsh-tavern-btn", disabled: busy || !cards.length, onClick: function () { cardBatch.begin(); } }, "批量管理"), h(MobileCardImportButton, { inputRef: fileRef, disabled: busy, onImported: async function () { await refresh(); notifyDataChanged(["cards"]); } }),
-					h("input", { ref: saveImportFile, type: "file", accept: ".dshsave,.zip", style: { display: "none" }, onChange: function (event) { const file = event.target.files && event.target.files[0]; event.target.value = ""; if (file) importGameSave(file); } }),
+					!TAVERN_HARMONY_BASIC ? h("input", { ref: saveImportFile, type: "file", accept: ".dshsave,.zip", style: { display: "none" }, onChange: function (event) { const file = event.target.files && event.target.files[0]; event.target.value = ""; if (file) importGameSave(file); } }) : null,
 					h("input", { ref: sillyTavernChatFile, type: "file", accept: ".jsonl", style: { display: "none" }, onChange: function (event) { const file = event.target.files && event.target.files[0]; event.target.value = ""; void chooseSillyTavernChat(file); } }),
 					h("div", { className: "dsh-tavern-more-actions dsh-tavern-save-import-menu", ref: saveImportMenu },
 						h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy, "aria-haspopup": "menu", "aria-expanded": saveImportMenuOpen, onClick: function () { setSaveImportMenuOpen(function (value) { return !value; }); } }, "导入存档"),
@@ -15274,12 +15379,19 @@ function bindTavernFontZoom(node, win) {
 					h("button", { className: "dsh-tavern-update-button", disabled: checkingOrRunning || updateStatus.phase === "restart-required" || updateStatus.phase === "installed-restart-required", onClick: checkUpdate }, updateStatus.phase === "checking" ? "正在检查…" : (updateStatus.phase === "running" ? "正在更新…" : (updateStatus.phase === "cancelling" ? "正在取消…" : (updateStatus.phase === "blocked" ? "等待安全停止" : (updateStatus.phase === "installed-restart-required" ? "请手动重启" : (updateStatus.phase === "restart-required" ? "重启 Desktop 后可用" : "检查更新")))))),
 					cancelSupported ? h("button", { className: "dsh-tavern-update-button", disabled: updateStatus.phase === "cancelling", onClick: cancelUpdate }, updateStatus.phase === "cancelling" ? "正在取消…" : "取消更新") : null);
 			return h(React.Fragment, null, h(TavernErrorCenter), collapsedSidebar, h("div", { className: "dsh-tavern-sidebar", style: { display: collapsed ? "none" : undefined, position: "relative", width: props.embedded ? "100%" : props.width + "px" } },
+                TAVERN_HARMONY_BASIC ? h("input", { ref: saveImportFile, type: "file", accept: ".dshsave", style: { display: "none" }, onChange: event => {
+                    const file = event.target.files?.[0]; event.target.value = ""; if (file) importGameSave(file);
+                } }) : null,
+                saveTransfer ? h("section", { role: "status" }, saveTransfer,
+                    saveTransferAbort.current ? h("button", { type: "button", onClick: () => { saveTransferAbort.current?.abort(); setSaveTransfer("正在取消导入"); } }, "取消导入") : null) : null,
 				h("div", { className: "dsh-tavern-side-head" }, h("div", { className: "dsh-tavern-side-brand dsh-tavern-lockup", role: "img", "aria-label": "DSH Tavern" }), props.embedded ? null : h("button", { className: "dsh-tavern-side-icon", title: "收起侧栏", onClick: props.toggleSidebar }, "◧")),
 				h("div", { className: "dsh-tavern-mode-switch" + (compatibilityAvailable ? " compatibility-enabled" : "") },
 					h("button", { className: uiMode === "play" && requestMode === "dsh" ? "active" : "", disabled: busy, onClick: function () { switchPlayRequestMode("dsh"); } }, "游玩"),
 					!TAVERN_HARMONY_BASIC ? h("button", { className: uiMode === "card" ? "active" : "", disabled: busy, onClick: function () { switchMode("card"); } }, "卡片") : null
 				),
 				h("button", { className: "dsh-tavern-side-new", disabled: busy, onClick: function () { openPicker(); } }, uiMode === "play" ? (openingPicker ? "继续开局 · " + openingPicker.card.name : requestMode === "sillytavern" ? "＋ 选择人物卡 · 新开silly 对话" : "＋ 选择人物卡 · 新开游玩") : "＋ 新建卡片工作台对话"),
+                TAVERN_HARMONY_BASIC ? h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy,
+                    onClick: () => saveImportFile.current?.click() }, "导入可恢复存档") : null,
 				uiMode === "play" && requestMode === "sillytavern" ? h("div", { className: "dsh-tavern-compatibility-notice" },
 					h("strong", null, "silly 模式"),
 					h("div", null, "按 SillyTavern 方式组织对话。未选择外部预设时使用内置纯净预设；选择后使用整份外部预设。对话与普通游玩分别保存。")
@@ -18733,6 +18845,13 @@ function bindTavernFontZoom(node, win) {
 				async function exportSave() {
 					setBusy(true);
 					try {
+                        const capabilities = await rpc("getMobileCapabilities");
+                        if (capabilities.capabilities?.mode === "harmonyos-basic") {
+                            if (!await askTavernConfirm("此备份包含本局对话明文、角色卡、世界书和回退历史，不包含模型密钥。请妥善保管。继续导出？")) return;
+                            const prepared = await rpc("prepareMobileSaveExport", {}, props.sessionId);
+                            window.location.assign("/__harmony_host__/backup-save/" + prepared.transfer.ticket);
+                            return;
+                        }
 						const result = await rpc("exportGameSave", { images: true }, props.sessionId);
 						const bytes = Uint8Array.from(atob(result.base64), function (value) { return value.charCodeAt(0); });
 						const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
@@ -18761,7 +18880,7 @@ function bindTavernFontZoom(node, win) {
                         React.createElement("svg", { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, React.createElement("path", { d: "M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" })),
                         React.createElement("span", { className: "dsh-tavern-header-action-label" }, busy ? "导出中…" : "导出")),
                     React.createElement("div", { className: "dsh-tavern-more-menu", role: "menu", "aria-label": "导出", hidden: !open, onClick: function (event) { if (event.target.closest("button:not(:disabled)")) setOpen(false); } },
-                        React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出这一局的存档，可在其他电脑的酒馆里导入继续玩", onClick: exportSave }, "存档"),
+                        React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出这一局的存档，可在其他电脑的酒馆里导入继续玩", onClick: exportSave }, "导出可恢复存档"),
                         React.createElement("button", { type: "button", role: "menuitem", "data-tavern-log-export": "", disabled: busy, "aria-label": "日志", title: "下载 Session、MVU、生图与更新日志；含私人剧情，分享前请检查隐私", onClick: exportLogs }, "日志（用于排查错误）"),
                         React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出玩家与角色正文的 Markdown；有配图时连同图片打包为 zip", onClick: exportText }, "故事正文")
                     ));

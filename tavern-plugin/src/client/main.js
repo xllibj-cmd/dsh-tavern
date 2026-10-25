@@ -377,6 +377,7 @@ window.__ModuleLoader__.load({
 
 
         // @include modules/dialogue-outbox.js
+        // @include modules/mobile-save-upload.js
         const dialogueTargets = new Map();
         const dialogueBoxes = new Map();
         let phoneDialogueMode;

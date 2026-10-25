@@ -41,6 +41,13 @@
 				async function exportSave() {
 					setBusy(true);
 					try {
+                        const capabilities = await rpc("getMobileCapabilities");
+                        if (capabilities.capabilities?.mode === "harmonyos-basic") {
+                            if (!await askTavernConfirm("此备份包含本局对话明文、角色卡、世界书和回退历史，不包含模型密钥。请妥善保管。继续导出？")) return;
+                            const prepared = await rpc("prepareMobileSaveExport", {}, props.sessionId);
+                            window.location.assign("/__harmony_host__/backup-save/" + prepared.transfer.ticket);
+                            return;
+                        }
 						const result = await rpc("exportGameSave", { images: true }, props.sessionId);
 						const bytes = Uint8Array.from(atob(result.base64), function (value) { return value.charCodeAt(0); });
 						const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
@@ -69,7 +76,7 @@
                         React.createElement("svg", { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, React.createElement("path", { d: "M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" })),
                         React.createElement("span", { className: "dsh-tavern-header-action-label" }, busy ? "导出中…" : "导出")),
                     React.createElement("div", { className: "dsh-tavern-more-menu", role: "menu", "aria-label": "导出", hidden: !open, onClick: function (event) { if (event.target.closest("button:not(:disabled)")) setOpen(false); } },
-                        React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出这一局的存档，可在其他电脑的酒馆里导入继续玩", onClick: exportSave }, "存档"),
+                        React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出这一局的存档，可在其他电脑的酒馆里导入继续玩", onClick: exportSave }, "导出可恢复存档"),
                         React.createElement("button", { type: "button", role: "menuitem", "data-tavern-log-export": "", disabled: busy, "aria-label": "日志", title: "下载 Session、MVU、生图与更新日志；含私人剧情，分享前请检查隐私", onClick: exportLogs }, "日志（用于排查错误）"),
                         React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出玩家与角色正文的 Markdown；有配图时连同图片打包为 zip", onClick: exportText }, "故事正文")
                     ));

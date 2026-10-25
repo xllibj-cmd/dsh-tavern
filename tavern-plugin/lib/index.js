@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createDialogueCommands, dialogueTarget } from './domain/dialogue-commands.js'
 import { installDialogueAdmission } from './domain/host-dialogue-admission.js'
+import { installMobileSaveVisibility } from './domain/mobile-save-visibility.js'
+import { createMobileSaveTransfers } from './domain/mobile-save-transfers.js'
+import { createMobileSaveImport } from './domain/mobile-save-import.js'
+import { buildMobileGameSave, readMobileGameSave, remapMobileGameSave } from './domain/mobile-game-save.js'
 import { sceneSaveKeyMap } from './domain/scene-save.js'
 import { createGameSaveSnapshot } from './domain/game-save-snapshot.js'
 import { createGameSaveResources } from './domain/game-save-resources.js'
@@ -218,7 +222,7 @@ import { readZipEntries, writeZipEntries } from './domain/zip-entries.js'
 import { createGameFootprint } from './domain/game-footprint.js'
 import { buildGameSave, collectSaveRevisions, readGameSave } from './domain/game-save.js'
 import { readFileSync } from 'node:fs'
-import { readdir, readFile, rm } from 'node:fs/promises'
+import { readdir, readFile, rm, lstat } from 'node:fs/promises'
 import path from 'node:path'
 
 const TAVERN_PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
@@ -258,6 +262,7 @@ export async function apply(ctx, config = {}) {
   const installEffect = ctx.effect.bind(ctx)
   const phoneDisposers = []
   let ownedProfileData = null
+  let ownedMobileSaveTransfers = null
   let phoneClosing = false
   const phoneRequests = new Set()
   const phoneRequestScope = new AsyncLocalStorage()
@@ -290,6 +295,9 @@ export async function apply(ctx, config = {}) {
   }
   if (mobileBasic) installEffect(() => async () => {
     phoneClosing = true
+    // A stalled streaming request is itself in phoneRequests. Destroy it before
+    // awaiting the request set, otherwise its disposer would never be reached.
+    await ownedMobileSaveTransfers?.close()
     // Includes HTTP body reads, fileResources writes and direct/Remote dispatch.
     await Promise.allSettled([...phoneRequests])
     const all = phoneDisposers.splice(0).reverse()
@@ -898,7 +906,7 @@ export async function apply(ctx, config = {}) {
     resources: {
       globalSources: async function () { return await fileResources.globalWorldBookSources() },
       setGlobal: async function (path, enabled) { return await fileResources.setGlobalWorldBook(path, enabled) },
-      list: async function (kind) { return await fileResources.list(kind) },
+      list: async function (kind) { return await mobileResourcePaths(kind) },
       readText: async function (path) { return await fileResources.readText(path) },
       metadata: async function (path) { return await fileResources.metadata(path) },
       import: async function (prepared, working) { return await fileResources.importWorldBook(prepared, working) },
@@ -909,7 +917,7 @@ export async function apply(ctx, config = {}) {
       unbind: async function (cardPath) { return await fileResources.unbindWorldBook(cardPath) }
     },
     cards: {
-      listPaths: async function () { return await fileResources.list('card') },
+      listPaths: async function () { return await mobileResourcePaths('card') },
       read: readCard,
       metadata: async function (cardPath) { return await fileResources.metadata(cardPath) },
       update: async function (cardPath, patch) { return await updateCard(cardPath, patch) }
@@ -1241,7 +1249,7 @@ export async function apply(ctx, config = {}) {
     }
   })
   async function listCards() {
-    const cardPaths = await fileResources.list('card')
+    const cardPaths = await mobileResourcePaths('card')
     const scriptBindings = await fileResources.scriptBindingsForCards(cardPaths)
     const cards = await Promise.all(cardPaths.map(async function (cardPath) {
       try {
@@ -1775,6 +1783,258 @@ export async function apply(ctx, config = {}) {
       throw error
     } finally { importingGameSaves.delete(sourceChatId) }
   }
+  // Phone single-game saves are a separate capability boundary: never call the
+  // desktop exporter (plugins/media/global adapters) from this profile.
+  const mobileSaveCwd = path.join(dataRoot, 'resources')
+  const mobileSaveAuthority = Object.freeze({})
+  const mobileNativeSession = mobileBasic ? await import('@deepseek-ai/dsh-session') : null
+  function assertMobileNativeSnapshot(save) {
+    const { header, events, inheritedEventCount } = save.session
+    if (!Number.isSafeInteger(mobileNativeSession?.SESSION_FORMAT_VERSION) || header.version !== mobileNativeSession.SESSION_FORMAT_VERSION) {
+      throw Object.assign(new Error('TAVERN_MOBILE_SAVE_NATIVE_VERSION'), { code: 'TAVERN_MOBILE_SAVE_NATIVE_VERSION' })
+    }
+    // Detached validation only: no ctx.sessions, agents, events, credentials or
+    // migration. Preserve the durable fork cut, NOT the constructor seed length.
+    mobileNativeSession.Session.fromRestore(header.id, structuredClone(events), structuredClone(header), inheritedEventCount, 'detached')
+  }
+  const mobileSaveTransfers = mobileBasic ? createMobileSaveTransfers({ root: path.join(dataRoot, 'mobile-save-transfers'),
+    authorize: authority => authority === mobileSaveAuthority }) : null
+  if (mobileSaveTransfers) effect(() => () => mobileSaveTransfers.close(), 'dsh-tavern: close mobile save transfers')
+  ownedMobileSaveTransfers = mobileSaveTransfers
+  let mobileImportInFlight = false
+  const mobileImportCache = new Map()
+  let mobileImportPublishing = false
+  let mobileImportTail = Promise.resolve()
+  const mobileImportStore = {
+    read: id => profileData.readJson('mobile-save-imports/' + id + '.json'),
+    write: (id, record) => profileData.writeJson('mobile-save-imports/' + id + '.json', record),
+    list: async () => (await readdir(path.join(dataRoot, 'mobile-save-imports')).catch(error => {
+      if (error.code === 'ENOENT') return []; throw error
+    })).filter(name => /^[A-Za-z0-9_-]{1,128}\.json$/.test(name)).map(name => name.slice(0,-5))
+  }
+  const mobileBookPath = targets => 'worldbooks/mobile-' + targets.chatId + '.json'
+  const { createMobileSaveImportAdapter } = mobileBasic ? await import('./domain/mobile-save-import-adapter.js') : {}
+  const mobileSaveOwnership = mobileBasic ? createMobileSaveImportAdapter({
+    store: {
+      read: id => profileData.readJson('mobile-save-import-owners/' + id + '.json'),
+      write: (id, record) => profileData.writeJson('mobile-save-import-owners/' + id + '.json', record)
+    },
+    paths: ({ targets, cardKind }) => {
+      const nativeFile = ctx.get('sessionPersistence').locate({ id: targets.sessionId, cwd: mobileSaveCwd }).path
+      return {
+        cardWorking: fileResources.absolute(targets.cardPath),
+        cardOriginal: fileResources.absolute(targets.cardPath.replace(/\.json$/, cardKind === 'png' ? '.png' : '.json'), true),
+        bookWorking: fileResources.absolute(mobileBookPath(targets)), bookOriginal: fileResources.absolute(mobileBookPath(targets), true),
+        nativeDirectory: path.dirname(nativeFile), nativeFile
+      }
+    },
+    readChat, readLinks: readSessionMap, readIndex,
+    isActive: sessionId => !!ctx.get('agents')?.get(sessionId),
+    removeChat: chatId => conversationRegistry.remove(chatId),
+    unbind: cardPath => worldBooks.unbind(cardPath),
+    detach: async plan => { await (await ctx.get('workspaceRegistry')?.resolveByPath(mobileSaveCwd))?.detachSession(plan.targets.sessionId) },
+    attach: async plan => {
+      const owner = await ctx.get('workspaceRegistry')?.resolveByPath(mobileSaveCwd)
+      if (!owner) return false
+      await owner.attachSession(plan.targets.sessionId)
+      return true
+    }
+  }) : null
+  const { createMobileSaveVisibility } = mobileBasic ? await import('./domain/mobile-save-visibility.js') : {}
+  // Closure is evaluated only by readers after startup. It waits for recovery,
+  // never the active import tail/query lock; snapshots remain readable mid-commit.
+  const mobileVisibility = mobileBasic ? createMobileSaveVisibility({
+    store: mobileImportStore,
+    hasReservation: (...args) => mobileSaveOwnership.hasReservation(...args),
+    awaitReady: () => mobileImportReady
+  }) : null
+  function isMobileSaveSessionVisible(sessionId, signal) { return mobileVisibility.sessionVisible(sessionId, signal) }
+  function isMobileSaveResourceVisible(resourcePath, signal) { return mobileVisibility.resourceVisible(resourcePath, signal) }
+  const mobileOwnershipPlan = record => ({ requestId: record.request.requestId, digest: record.request.digest, targets: record.targets })
+  async function readMobileUpload(ticket, digest) {
+    const item = await mobileSaveTransfers.openUpload(ticket, mobileSaveAuthority)
+    const chunks = []; let bytes = 0
+    try {
+      for await (const chunk of item.stream) {
+        bytes += chunk.length
+        if (bytes > 50 * 1024 * 1024) throw new Error('存档归档超过50 MiB')
+        chunks.push(chunk)
+      }
+    } finally { item.stream.destroy() }
+    const buffer = Buffer.concat(chunks, bytes)
+    const actual = createHash('sha256').update(buffer).digest('hex')
+    if (actual !== item.sha256 || (digest && actual !== digest)) throw new Error('备份内容已变化或损坏')
+    const save = readMobileGameSave(buffer, { capabilities: mobileCapabilities, tavernVersion: TAVERN_PACKAGE_VERSION })
+    assertMobileNativeSnapshot(save)
+    return { save, digest: actual }
+  }
+  async function mobileSource(plan) {
+    const cached = mobileImportCache.get(plan.requestId)
+    if (cached && cached.digest !== plan.digest) throw new Error('导入摘要不匹配')
+    if (!cached) mobileImportCache.set(plan.requestId, { digest: plan.digest, save: (await readMobileUpload(plan.ticket, plan.digest)).save })
+    return mobileImportCache.get(plan.requestId).save
+  }
+  function mobileResult(record) {
+    return { requestId: record.request.requestId, phase: record.phase, errorCode: record.failure?.code || '',
+      ...(record.phase === 'completed' ? { chatId: record.targets.chatId, sessionId: record.targets.sessionId, cardPath: record.targets.cardPath } : {}) }
+  }
+  const mobileSaveImports = mobileBasic ? createMobileSaveImport({
+    store: mobileImportStore,
+    makeIds: () => { const chatId = 'chat-mobile-' + randomUUID(); return { chatId, sessionId: 'session-mobile-' + randomUUID(), cardPath: 'cards/mobile-' + chatId + '.json' } },
+    validate: async plan => {
+      const save = await mobileSource(plan)
+      if (await readChat(plan.targets.chatId)) throw new Error('新局身份冲突')
+      for (const candidate of [fileResources.absolute(plan.targets.cardPath), fileResources.absolute(plan.targets.cardPath, true),
+        fileResources.absolute(mobileBookPath(plan.targets)), path.dirname(ctx.get('sessionPersistence').locate({ id: plan.targets.sessionId, cwd: mobileSaveCwd }).path)]) {
+        try { await lstat(candidate); throw new Error('保留导入身份已经存在') }
+        catch (error) { if (error.code !== 'ENOENT') throw error }
+      }
+      for (const id of await mobileImportStore.list()) {
+        const prior = await mobileImportStore.read(id)
+        if (prior?.phase === 'completed' && prior.request.digest === plan.digest && plan.options.confirmDuplicate !== true) throw new Error('该备份已导入，请先确认创建另一份副本')
+      }
+      return { cardName: save.chat.cardName || '', revisions: save.revisions.length }
+    },
+    // No library resource is exposed until the publication barrier below.
+    resources: async plan => {
+      const save = await mobileSource(plan)
+      await mobileSaveOwnership.prepare(plan, { cardKind: save.card?.payload?.kind === 'png' ? 'png' : 'text', hasBook: !!save.chat.openingWorldbookSnapshot?.document })
+      return { staged: true }
+    },
+    history: async plan => {
+      await mobileSaveOwnership.assertHistoryTarget(plan)
+      const save = await mobileSource(plan)
+      const revisionMap = new Map([...save.revisions.map(row => row.revision), save.chat._storageRevision].map((rev,index)=>[rev,index+1]))
+      const mapped = remapMobileGameSave(save, { ...plan.targets, branchId: 'branch-' + plan.targets.chatId, revisionMap }, { capabilities: mobileCapabilities })
+      let revision = 0
+      for (const state of [...mapped.revisions.map(row => row.state), mapped.chat]) {
+        state._storageRevision = revision
+        state.mobileSaveImport = { requestId: plan.requestId, digest: plan.digest }
+        state.mvu = { enabled: false }
+        state.backgroundConfigVersion = 1
+        state.conversationFeaturesVersion = 1
+        const saved = await rawWriteChat(state, { source: 'mobile-save.import-history' })
+        revision = saved._storageRevision
+      }
+      return { revisions: revision }
+    },
+    native: async plan => mobileSaveOwnership.createNative(plan, async () => {
+      const save = await mobileSource(plan)
+      const mapped = remapMobileGameSave(save, plan.targets, { capabilities: mobileCapabilities })
+      const { events, inheritedEventCount } = mapped.session
+      const header = { ...mapped.session.header, id: plan.targets.sessionId, cwd: mobileSaveCwd }
+      // Direct storage only. Creating an Agent would publish session/created and
+      // register controller-visible live state before the import journal commits.
+      const handle = await ctx.get('sessionPersistence').create(header, { inheritedEventCount })
+      try {
+        if (events.length) await handle.append(events)
+        await handle.flush()
+      } finally { await handle.close() }
+      return { saved: true }
+    }),
+    publish: async plan => {
+      mobileImportPublishing = true
+      try {
+        const save = await mobileSource(plan)
+        const payload = save.card?.payload || { kind: 'text', text: JSON.stringify(save.chat.cardDefinitionSnapshot.raw || save.chat.cardDefinitionSnapshot) }
+        const name = path.posix.basename(plan.targets.cardPath, '.json') + (payload.kind === 'png' ? '.png' : '.json')
+        const portable = { ...payload, name }
+        const workspace = cardPreparation.create({ kind: 'import', payload: portable })
+        const actual = await mobileSaveOwnership.createResource(plan, 'card', () => fileResources.importCard(portable, workspace))
+        if (actual !== plan.targets.cardPath) throw new Error('导入资源路径不匹配')
+        const document = save.chat.openingWorldbookSnapshot?.document
+        if (document) {
+          const book = await mobileSaveOwnership.createResource(plan, 'book', () => worldBooks.import({ kind: 'text', name: path.posix.basename(mobileBookPath(plan.targets)), text: JSON.stringify(document) }))
+          if (book.path !== mobileBookPath(plan.targets)) throw new Error('世界书导入路径不匹配')
+          await worldBooks.bind(plan.targets.cardPath, { kind: 'standalone', path: book.path })
+        }
+        const chat = await readChat(plan.targets.chatId)
+        if (chat?.mobileSaveImport?.requestId !== plan.requestId) throw new Error('导入所有权不匹配')
+        chat.title = (save.chat.title || save.chat.cardName || '游戏') + '（导入）'
+        await conversationRegistry.publish(chat)
+        // Workspace attachment is a separate durable compensation, never grounds
+        // for deleting an already published game after a lost/error receipt.
+        return { published: true }
+      } finally { mobileImportPublishing = false }
+    },
+    isPublished: plan => mobileSaveOwnership.isPublished(plan),
+    cleanup: plan => mobileSaveOwnership.cleanup(plan)
+  }) : null
+  // Recovery runs before phone RPCs can expose newly staged resources/games.
+  const mobileImportReady = mobileSaveImports ? (async () => {
+    const ids = await mobileSaveImports.recoverAll()
+    for (const id of ids) {
+      const record = await mobileSaveImports.query(id)
+      if (record?.phase === 'completed') await mobileSaveOwnership.repairWorkspace(mobileOwnershipPlan(record))
+    }
+  })() : Promise.resolve()
+  mobileImportReady.catch(()=>{})
+  async function prepareMobileSaveExport(sessionId) {
+    // Read authoritative story data only: the legacy session reader may adopt
+    // image configuration and resolve credentials, which export must never do.
+    const chatId = (await readSessionMap())[sessionId]
+    const chat = chatId ? await readChat(chatId) : null
+    if (!chat) throw new Error('请先打开游玩会话')
+    await assertMobileChat(chat)
+    if (Object.values(chat.dialogueCommands?.entries || {}).some(record => !['completed','failed','interrupted'].includes(record.status))) throw new Error('请先恢复未完成的对话操作')
+    return gameSaveSnapshot(chat.id, sessionId, async ({ chat, session }) => {
+      const revisions = await collectSaveRevisions(chat, readChatRevision)
+      const payload = await fileResources.originalCardPayload(chat.cardPath)
+      const bytes = buildMobileGameSave({ chat, revisions, session, card: { path: chat.cardPath, payload },
+        tavernVersion: TAVERN_PACKAGE_VERSION, exportedAt: Date.now() }, { capabilities: mobileCapabilities })
+      const filename = 'DSH-' + new Date().toISOString().replace(/[:.]/g,'-') + '.dshsave'
+      const ticket = await mobileSaveTransfers.createDownload({ bytes, filename }, mobileSaveAuthority)
+      return { transfer: await mobileSaveTransfers.status(ticket, mobileSaveAuthority) }
+    })
+  }
+  async function inspectMobileSaveImport(ticket) {
+    const { save, digest } = await readMobileUpload(ticket)
+    let duplicate = false
+    for (const id of await mobileImportStore.list()) {
+      const record = await mobileImportStore.read(id)
+      if (record?.phase === 'completed' && record.request.digest === digest) duplicate = true
+    }
+    return { preview: { ticket, digest, cardName: save.chat.cardName || '', title: save.chat.title || '',
+      turns: save.chat.messages.filter(row=>row.role==='assistant'&&!row.greeting).length,
+      revisions: save.revisions.length, tavernVersion: save.manifest?.tavernVersion || '',
+      warnings: save.warnings || [], duplicate, encrypted: false,
+      content: { card: true, avatar: save.card?.payload?.kind === 'png', staticWorldbook: Boolean(save.chat.openingWorldbookSnapshot?.document), nativeEvents: save.session.events.length },
+      conflicts: { alwaysNew: true, duplicate } } }
+  }
+  async function queryMobileSaveImport(requestId) {
+    const record = await mobileSaveImports.query(requestId)
+    const workspace = record?.phase === 'completed'
+      ? await mobileSaveOwnership.repairWorkspace(mobileOwnershipPlan(record)) : { pending: false }
+    return { imported: record ? mobileResult(record) : null, workspacePending: workspace.pending }
+  }
+  async function commitMobileSaveImport(args) {
+    const request = { requestId: args.requestId, ticket: args.ticket, digest: args.digest, options: { confirmDuplicate: args.confirmDuplicate === true } }
+    const work = mobileImportTail.catch(()=>{}).then(async()=>{
+      mobileImportInFlight = true
+      try {
+        const record = await mobileSaveImports.commit(request)
+        const workspace = await mobileSaveOwnership.repairWorkspace(mobileOwnershipPlan(record))
+        await mobileSaveTransfers.markImported(request.ticket, mobileSaveAuthority)
+        return { imported: mobileResult(record), workspacePending: workspace.pending }
+      } finally {
+        mobileImportCache.delete(request.requestId)
+        mobileImportPublishing = false
+        mobileImportInFlight = false
+      }
+    })
+    mobileImportTail = work
+    return work
+  }
+
+  async function mobileResourcePaths(kind) {
+    const paths = await fileResources.list(kind)
+    return mobileBasic ? mobileVisibility.filterPaths(paths) : paths
+  }
+  if (mobileBasic) ctx.inject(['sessionController'], scope => {
+    effect(() => installMobileSaveVisibility(scope.get('sessionController'), mobileVisibility),
+      'dsh-tavern: hide uncommitted mobile imports')
+  })
+
   async function exportTavernLogs(sessionId) {
     const chat = await chatForSession(str(sessionId))
     if (!chat) throw new Error('当前 Session 没有绑定 Tavern 对话')
@@ -4221,6 +4481,7 @@ export async function apply(ctx, config = {}) {
     return await readIndex()
   }
   async function recoverRuntimeHistory(recoveredIndex) {
+    if (mobileBasic) await mobileImportReady
     const activeChatIds = []
     for (const row of recoveredIndex.chats || []) {
       try { await recoverRegeneration(row.id) }
@@ -4356,6 +4617,19 @@ export async function apply(ctx, config = {}) {
 
   async function dispatchMethod(method, args, serverTemplate = false, dialogueAccepted = false) {
     if (mobileBasic) {
+      await mobileImportReady
+      if (mobileImportPublishing || mobileImportInFlight) throw new Error('正在提交新存档，请稍后再操作')
+      if (typeof args?.sessionId === 'string' && args.sessionId && !await isMobileSaveSessionVisible(args.sessionId)) {
+        throw Object.assign(new Error('该导入尚未发布，请查询原导入结果'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
+      }
+      // Only typed resource references participate. Story prose is never scanned
+      // for path-looking text, rewritten, or treated as a filesystem address.
+      const resourcePaths = [args?.path, args?.cardPath, args?.source?.path, args?.source?.cardPath,
+        ...(Array.isArray(args?.sources) ? args.sources.flatMap(source => [source?.path, source?.cardPath]) : [])]
+        .filter(value => typeof value === 'string')
+      for (const resourcePath of resourcePaths) if (!await isMobileSaveResourceVisible(resourcePath)) {
+        throw Object.assign(new Error('该导入资源尚未发布'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
+      }
       // An explicit small surface, not a blacklist of today's script RPC names.
       // Future RPC methods remain closed until reviewed for this profile.
       const allowed = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'getCardOpenings',
@@ -4370,7 +4644,8 @@ export async function apply(ctx, config = {}) {
         'createOpeningPreparation', 'retainOpeningPreparation', 'releaseOpeningPreparation', 'saveOpeningSelection',
         'submitTask', 'getBodyEdit', 'saveBodyEdit', 'regenBody', 'replayTurn', 'rollbackTurn',
         'undoRollbackTurn', 'stopBackground', 'getBackgroundProgress', 'setFailedErrorVisibility',
-        'submitDialogueCommand', 'getDialogueCommand'])
+        'submitDialogueCommand', 'getDialogueCommand', 'prepareMobileSaveExport', 'createMobileSaveUpload',
+        'inspectMobileSaveImport', 'commitMobileSaveImport', 'getMobileSaveImport', 'getMobileSaveTransfer', 'cancelMobileSaveTransfer'])
       if (!allowed.has(method)) mobileCapabilities.deny('RPC ' + method + ' 未获静态能力许可')
       if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn'].includes(method)) {
         throw new Error('手机写操作必须使用持久请求协议 submitDialogueCommand')
@@ -4386,6 +4661,13 @@ export async function apply(ctx, config = {}) {
     }
     if (method.startsWith('gameplay.')) return await gameplayApi.call(method.slice(9), args || {})
     switch (method) {
+      case 'prepareMobileSaveExport': return prepareMobileSaveExport(str(args?.sessionId))
+      case 'createMobileSaveUpload': return { ticket: await mobileSaveTransfers.createUpload(mobileSaveAuthority) }
+      case 'inspectMobileSaveImport': return inspectMobileSaveImport(str(args?.ticket))
+      case 'commitMobileSaveImport': return commitMobileSaveImport(args || {})
+      case 'getMobileSaveImport': return queryMobileSaveImport(str(args?.requestId))
+      case 'getMobileSaveTransfer': return { transfer: await mobileSaveTransfers.status(str(args?.ticket), mobileSaveAuthority) }
+      case 'cancelMobileSaveTransfer': return { transfer: await mobileSaveTransfers.cancel(str(args?.ticket), mobileSaveAuthority) }
       case 'submitDialogueCommand': {
         if (!dialogueCommands) throw new Error('该入口仅用于手机持久对话操作')
         return dialogueCommands.run(str(args?.sessionId), args, () => dispatchMethod(args.kind,
@@ -4723,7 +5005,9 @@ export async function apply(ctx, config = {}) {
       }
       case 'listSessions': {
         const settings = await readTavernSettings()
-        return { sessions: (await listTavernSessions()).filter(chat => chat.requestMode !== 'sillytavern'), capabilities: { compatibilityMode: false, trustedCardMode: settings.trustedCardMode } }
+        const rows = (await listTavernSessions()).filter(chat => chat.requestMode !== 'sillytavern')
+        return { sessions: mobileBasic ? await mobileVisibility.filterSessions(rows) : rows,
+          capabilities: { compatibilityMode: false, trustedCardMode: settings.trustedCardMode } }
       }
       case 'renameConversation': {
         const chat = await chatForSession(args && args.sessionId)
@@ -5158,6 +5442,7 @@ export async function apply(ctx, config = {}) {
     fileResources,
     helperHistoryAccess,
     mobileCardImport,
+    mobileSaveTransfers, mobileSaveAuthority,
     performanceDiagnostics,
     runtimeGeneration,
     runtimeReadiness,

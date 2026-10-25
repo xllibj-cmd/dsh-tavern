@@ -1,4 +1,5 @@
 import { createReadStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
 import { FULL_PROMPT_TEMPLATE_ASSET_PREFIX, readFullPromptTemplateAsset } from '../domain/full-prompt-template-assets.js'
 import { OFFICIAL_MVU_VERSION, readOfficialMvuBundle } from '../domain/official-mvu-assets.js'
 import { TAVERN_CLIENT_ASSET_PREFIX, readTavernClientAsset } from '../domain/tavern-client-assets.js'
@@ -16,6 +17,8 @@ export function registerTavernHttpRoutes({
   fileResources,
   helperHistoryAccess,
   mobileCardImport,
+  mobileSaveTransfers,
+  mobileSaveAuthority,
   performanceDiagnostics,
   runtimeGeneration,
   runtimeReadiness,
@@ -62,6 +65,34 @@ export function registerTavernHttpRoutes({
   async function handleTavernRequest(req, res) {
       {
         const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)
+        if (pathname.startsWith('/api/dsh-tavern/mobile-save/')) {
+          if (!mobileSaveTransfers) { res.writeHead(404); res.end(); return }
+          const connection = ctx.get('connection')
+          const rejection = connection?.requestRejection ? connection.requestRejection(req) : 401
+          if (rejection !== undefined) { res.writeHead(rejection); res.end(); return }
+          const match = /^\/api\/dsh-tavern\/mobile-save\/(upload|download)\/([0-9a-f-]{36})$/.exec(pathname)
+          if (!match || (match[1] === 'upload' ? req.method !== 'POST' : req.method !== 'GET')) {
+            res.writeHead(400); res.end(); return
+          }
+          try {
+            if (match[1] === 'upload') {
+              const result = await mobileSaveTransfers.receive(match[2], req, mobileSaveAuthority)
+              res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+              res.end(JSON.stringify({ ok: true, transfer: result }))
+            } else {
+              const item = await mobileSaveTransfers.openDownload(match[2], mobileSaveAuthority)
+              res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
+                'Content-Length': String(item.bytes), 'X-DSH-SHA256': item.sha256,
+                'Content-Disposition': 'attachment; filename="' + item.filename + '"', 'X-Content-Type-Options': 'nosniff' })
+              res.on('close', () => item.stream.destroy())
+              await pipeline(item.stream, res)
+            }
+          } catch (error) {
+            if (res.headersSent) res.destroy()
+            else { res.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ ok: false, errorCode: error.code || 'MOBILE_SAVE_TRANSFER_FAILED' })) }
+          }
+          return
+        }
         const cachedAssetMatch = /^\/api\/dsh-tavern\/remote-assets\/([0-9a-f]{64})(?:\/[^/]*)?$/i.exec(pathname)
         const readsStaticAsset = req.method === 'GET' && pathname === '/api/dsh-tavern/static-assets'
         const readsFullTemplate = req.method === 'GET' && pathname.startsWith(FULL_PROMPT_TEMPLATE_ASSET_PREFIX)
@@ -388,7 +419,7 @@ export function registerTavernHttpRoutes({
             const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
             bodyBytes += bytes.length
             if ((method === 'submitDialogueCommand' && bodyBytes > 2 * 1024 * 1024) ||
-                (method === 'getDialogueCommand' && bodyBytes > 64 * 1024)) {
+                (/^(?:prepareMobileSaveExport|createMobileSaveUpload|inspectMobileSaveImport|commitMobileSaveImport|getMobileSaveImport|getMobileSaveTransfer|cancelMobileSaveTransfer|getDialogueCommand)$/.test(method) && bodyBytes > 64 * 1024)) {
               throw Object.assign(new Error('手机操作请求超过大小限制'), { code: 'MOBILE_REQUEST_TOO_LARGE' })
             }
             if (gameplayRoute && bodyBytes > 2 * 1024 * 1024) throw new Error('游戏 API 请求超过 2 MB')

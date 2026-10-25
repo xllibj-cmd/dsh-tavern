@@ -60,6 +60,12 @@ function targetsOf(input) {
       typeof value.cardPath !== 'string' || !/^cards\/[A-Za-z0-9_-]{1,128}\.json$/.test(value.cardPath)) throw fail(C.INVALID)
   return value
 }
+function validationTombstone(record) {
+  const summary = record.summaries?.validate
+  return record.phase === 'failed' && record.failure?.code === C.VALIDATION && record.cleanup?.state === 'completed' &&
+    Object.keys(record.summaries).length === 1 && summary && typeof summary === 'object' && !Array.isArray(summary) &&
+    Object.keys(summary).length === 1 && summary.rejected === true
+}
 function recordOf(input, requestId) {
   try {
     const value = json(input, 131072)
@@ -87,15 +93,21 @@ function recordOf(input, requestId) {
       exact(value.failure, ['code'])
       if (!Object.values(C).includes(value.failure.code) || value.cleanup.state === 'not-needed') throw fail(C.RECORD)
     } else if (value.failure !== null || value.cleanup.state !== 'not-needed') throw fail(C.RECORD)
+    // Reserved, terminal no-effects marker; never accept it on a stage-bearing
+    // record where skipping publication/ownership checks would be unsafe.
+    if (value.summaries.validate?.rejected === true && !validationTombstone(value)) throw fail(C.RECORD)
     return { format: MOBILE_SAVE_IMPORT_FORMAT, version: MOBILE_SAVE_IMPORT_VERSION,
       request, targets, phase: value.phase, summaries: value.summaries, failure: value.failure, cleanup: value.cleanup }
   } catch { throw fail(C.RECORD) }
 }
+/** Pure validation of an atomically read journal snapshot; no locks, I/O, or callbacks. */
+export function validateMobileSaveImportRecord(raw, requestId) { return recordOf(raw, requestId) }
+
 function plan(record) { return freeze({ ...clone(record.request), targets: clone(record.targets) }) }
 function cleanupPlan(record) { return freeze({ requestId: record.request.requestId, targets: clone(record.targets) }) }
 
 /** Exports: createMobileSaveImport, MOBILE_SAVE_IMPORT_FORMAT,
- * MOBILE_SAVE_IMPORT_VERSION, MOBILE_SAVE_IMPORT_CODES. No default export.
+ * MOBILE_SAVE_IMPORT_VERSION, MOBILE_SAVE_IMPORT_CODES, validateMobileSaveImportRecord. No default export.
  *
  * Public async API:
  * commit({requestId,ticket,digest,options?}) -> completed record or fixed-code error.
@@ -126,7 +138,13 @@ function cleanupPlan(record) { return freeze({ requestId: record.request.request
  * All callbacks except makeIds and cleanup receive an immutable plan
  * {requestId,ticket,digest,options,targets}. makeIds runs before validation solely
  * to form this plan, with NO side effects. validate(plan) MUST throw on invalid
- * content and runs before any durable write or effect. All stage callbacks MUST
+ * content and runs before any durable write or effect. Once request/targets are
+ * valid, rejection writes a terminal failed tombstone with validate:{rejected:true},
+ * failure VALIDATION and cleanup completed. It is queryable and binds parameters
+ * across restart; duplicate/recover never validate, probe publication or cleanup.
+ * Tombstone write errors remain STORE: a failed/absent write is not represented
+ * as a confirmed durable rejection. Malformed requests/targets have no record.
+ * All stage callbacks MUST
  * throw on failure, not return an error as a receipt. They must never dispatch a
  * model. resources/history/native/publish(plan) must use
  * exclusive create / ownership checks, never overwrite existing objects, and
@@ -165,7 +183,7 @@ export function createMobileSaveImport(dependencies = {}) {
     return result
   }
   async function settle(record, reason = C.INTERRUPTED) {
-    if (record.phase === 'completed') return record
+    if (record.phase === 'completed' || validationTombstone(record)) return record
     let published
     try { published = await visible(record) } catch {
       if (record.phase === 'failed' && ['failed', 'completed'].includes(record.cleanup.state)) return record
@@ -195,7 +213,15 @@ export function createMobileSaveImport(dependencies = {}) {
         const targets = targetsOf(await makeIds(freeze({ requestId: request.requestId })))
         let record = { format: MOBILE_SAVE_IMPORT_FORMAT, version: MOBILE_SAVE_IMPORT_VERSION,
           request, targets, phase: 'planned', summaries: {}, failure: null, cleanup: { state: 'not-needed' } }
-        try { record.summaries.validate = json((await validate(plan(record))) ?? null) } catch { throw fail(C.VALIDATION) }
+        try { record.summaries.validate = json((await validate(plan(record))) ?? null) } catch {
+          // validate is read-only: no resource/native ownership was acquired.
+          // Bind the rejected identity durably without probing or cleaning any
+          // possibly conflicting targets. A failed write remains STORE (unknown
+          // durability), never a fabricated confirmed VALIDATION outcome.
+          await save({ ...record, phase: 'failed', summaries: { validate: { rejected: true } },
+            failure: { code: C.VALIDATION }, cleanup: { state: 'completed' } })
+          throw fail(C.VALIDATION)
+        }
         await save(record)
         try {
           for (const stage of stages) {

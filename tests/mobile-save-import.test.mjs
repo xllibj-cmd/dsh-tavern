@@ -83,18 +83,26 @@ test('per-request serialization coalesces duplicates and rejects changed ticket/
   assert.equal(f.calls.filter(call => call === 'validate').length, 1)
 })
 
-test('validation and unsafe targets fail before intent or effects; request paths are never accepted', async t => {
+test('validation rejection persists a tombstone, while malformed requests/targets never reserve an identity', async t => {
   const f = await fixture(t)
   await assert.rejects(f.create({ validate: () => { throw Error('private archive failure') } }).commit(request), code('VALIDATION'))
-  assert.equal(await f.store.read(request.requestId), null)
+  const tombstone = await f.store.read(request.requestId)
+  assert.equal(tombstone.phase, 'failed')
+  assert.deepEqual(tombstone.summaries, { validate: { rejected: true } })
+  assert.deepEqual(tombstone.failure, code('VALIDATION'))
+  assert.deepEqual(tombstone.cleanup, { state: 'completed' })
   for (const bad of [{ path: '/old/game' }, { cardPath: 'cards/old.json' }, { requestId: '../outside' }]) {
     await assert.rejects(f.create().commit({ ...request, ...bad }), code('INVALID'))
   }
+  let index = 0
   for (const cardPath of ['../old.json', '/old.json', 'cards/../old.json', 'https://host/card', 'cards\\old.json']) {
-    await assert.rejects(f.create({ makeIds: () => ({ ...targets, cardPath }) }).commit(request), code('INVALID'))
+    const invalid = { ...request, requestId: 'invalid-target-' + index++ }
+    await assert.rejects(f.create({ makeIds: () => ({ ...targets, cardPath }) }).commit(invalid), code('INVALID'))
+    assert.equal(await f.store.read(invalid.requestId), null)
   }
-  assert.equal(await f.store.read(request.requestId), null)
+  assert.deepEqual(await f.store.read(request.requestId), tombstone)
   assert.equal(f.calls.includes('resources'), false)
+  assert.deepEqual(await f.store.list(), [request.requestId])
 })
 
 for (const boundary of ['resources', 'history', 'native']) {
@@ -300,7 +308,8 @@ test('parameters and summaries are bounded JSON, not accessors, sparse arrays or
   assert.deepEqual(f.calls, [])
   assert.deepEqual(await f.store.list(), [])
   await assert.rejects(f.create({ validate: () => ({ data: 'x'.repeat(20000) }) }).commit(request), code('VALIDATION'))
-  assert.deepEqual(await f.store.list(), [])
+  assert.deepEqual(await f.store.list(), [request.requestId])
+  assert.deepEqual((await f.store.read(request.requestId)).summaries, { validate: { rejected: true } })
 })
 
 test('an oversized aggregate receipt recovers using the last valid durable plan, not invalid callback output', async t => {
@@ -315,4 +324,97 @@ test('an oversized aggregate receipt recovers using the last valid durable plan,
   assert.equal(record.phase, 'failed')
   assert.equal(record.cleanup.state, 'completed')
   assert.equal(f.calls.includes('publish'), false)
+})
+
+test('validation tombstone is queryable across restart, binds parameters and never probes publication or cleans foreign resources', async t => {
+  const f = await fixture(t)
+  await mkdir(join(f.root,'cards'))
+  const foreign = join(f.root,targets.cardPath)
+  await writeFile(foreign,'FOREIGN_RESOURCE')
+  let validations = 0
+  const service = f.create({ validate: () => { validations++; throw Error('expired ticket or conflict') } })
+  const rejected = await Promise.allSettled([service.commit(request),service.commit(copy(request))])
+  for (const result of rejected) { assert.equal(result.status,'rejected'); assert.equal(result.reason.code,'TAVERN_MOBILE_IMPORT_VALIDATION') }
+  const record = await service.query(request.requestId)
+  assert.equal(record.phase,'failed')
+  assert.deepEqual(record.summaries,{validate:{rejected:true}})
+  assert.equal(validations,1)
+  const callsBefore = [...f.calls]
+  const unexpected = () => { f.calls.push('unexpected-effect'); throw Error('must not execute') }
+  const restarted = f.create({makeIds:unexpected,validate:unexpected,resources:unexpected,history:unexpected,native:unexpected,publish:unexpected,
+    isPublished:unexpected,cleanup:async()=>{await rm(foreign);unexpected()}})
+  assert.deepEqual(await restarted.query(request.requestId),record)
+  assert.deepEqual(await restarted.recover(request.requestId),record)
+  assert.deepEqual(await restarted.recoverAll(),[request.requestId])
+  await assert.rejects(restarted.commit(copy(request)),code('VALIDATION'))
+  for (const changes of [{digest:'b'.repeat(64)},{ticket:'22345678-1234-4234-8234-123456789012'},{options:{title:'different'}}]) {
+    await assert.rejects(restarted.commit({...request,...changes}),code('CONFLICT'))
+  }
+  assert.deepEqual(f.calls,callsBefore)
+  assert.equal(await readFile(foreign,'utf8'),'FOREIGN_RESOURCE')
+})
+
+for (const persisted of [false,true]) test(`validation tombstone store failure ${persisted?'after durable write':'before write'} remains STORE uncertainty`, async t => {
+  const f=await fixture(t)
+  const store={...f.store,async write(id,value){
+    assert.equal(value.phase,'failed');assert.deepEqual(value.summaries,{validate:{rejected:true}})
+    if(persisted)await f.store.write(id,value)
+    throw Error('private storage failure')
+  }}
+  const service=f.create({store,validate:()=>{throw Error('validation rejected')}})
+  await assert.rejects(service.commit(request),code('STORE'))
+  assert.equal(f.calls.includes('resources'),false)
+  assert.equal(f.calls.includes('cleanup'),false)
+  assert.equal(f.calls.includes('isPublished'),false)
+  const record=await service.query(request.requestId)
+  if(persisted){
+    assert.equal(record.phase,'failed')
+    const restarted=f.create({validate:()=>assert.fail('must not validate again')})
+    await assert.rejects(restarted.commit(request),code('VALIDATION'))
+    assert.deepEqual(await restarted.query(request.requestId),record)
+  }else assert.equal(record,null) // no fabricated durable outcome
+})
+
+test('reserved rejection marker is accepted only as an exact terminal no-effects tombstone', async t => {
+  const f=await fixture(t)
+  await assert.rejects(f.create({validate:()=>{throw Error('rejected')}}).commit(request),code('VALIDATION'))
+  const record=await f.store.read(request.requestId)
+  for(const change of [
+    {phase:'completed',failure:null,cleanup:{state:'not-needed'}},
+    {cleanup:{state:'pending'}},
+    {failure:{code:'TAVERN_MOBILE_IMPORT_FAILED'}},
+    {summaries:{validate:{rejected:true},resources:null}},
+    {summaries:{validate:{rejected:true,untrusted:true}}}
+  ]){
+    await f.store.write(request.requestId,{...record,...change})
+    await assert.rejects(f.create().query(request.requestId),code('RECORD'))
+    await assert.rejects(f.create().recover(request.requestId),code('RECORD'))
+  }
+  assert.equal(f.calls.includes('cleanup'),false)
+  assert.equal(f.calls.includes('isPublished'),false)
+})
+
+test('unreadable request state stays STORE uncertainty and does not start validation or reserve a fake result', async t => {
+  const f=await fixture(t)
+  const service=f.create({store:{...f.store,read:async()=>{throw Error('read unavailable')}}})
+  await assert.rejects(service.commit(request),code('STORE'))
+  await assert.rejects(service.query(request.requestId),code('STORE'))
+  await assert.rejects(service.recover(request.requestId),code('STORE'))
+  assert.deepEqual(f.calls,[])
+  assert.deepEqual(await f.store.list(),[])
+})
+
+test('pure record validator accepts a detached atomic snapshot without coordinator locks or callbacks',async t=>{
+ const f=await fixture(t)
+ const record=await f.create().commit(request)
+ const {validateMobileSaveImportRecord}=await import('../tavern-plugin/lib/domain/mobile-save-import.js')
+ assert.equal(typeof validateMobileSaveImportRecord,'function')
+ const calls=[...f.calls]
+ const valid=validateMobileSaveImportRecord(record,request.requestId)
+ assert.deepEqual(valid,record);assert.notEqual(valid,record)
+ valid.targets.cardPath='cards/mutated.json'
+ assert.equal(record.targets.cardPath,targets.cardPath)
+ assert.throws(()=>validateMobileSaveImportRecord(record,'different'),code('RECORD'))
+ assert.throws(()=>validateMobileSaveImportRecord({...record,extra:true},request.requestId),code('RECORD'))
+ assert.deepEqual(f.calls,calls)
 })
