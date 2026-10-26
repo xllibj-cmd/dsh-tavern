@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "measuredAt": "2026-10-25T04:48:14.523Z",
+  "stage": "implementation-in-progress",
+  "baseline": {
+    "branch": "codex/harmonyos-native-probe",
+    "revision": "c03604ec",
+    "installedRuntime": 20
+  },
+  "localSnapshot": {
+    "revision": "a7b5ccc4528a2c4b250e208d159408874bc6d742",
+    "uncommittedBackupIntegration": true,
+    "sources": {
+      "tavern-plugin/lib/index.js": "495bf64941b7173e7de415dbae471562b1c282620a35653ca0828e00ad50a7f4",
+      "tavern-plugin/lib/domain/dialogue-commands.js": "31f6c6c7e3ec7329096d39b363fb48c1e21114978704d56b6f94b0681eecfd1c",
+      "tavern-plugin/lib/domain/mobile-game-save.js": "c9c19b60b90e72bb159e3a1392f3bd8e4bfe9b2f94ed74a8f8d8d2360f33f1ff",
+      "tavern-plugin/lib/domain/mobile-save-import.js": "3dd4e87ba7c56b2d7cdd50fb981c8924168d11aaf9a847261ed7be586fd948ca",
+      "tavern-plugin/lib/domain/mobile-save-import-adapter.js": "6b9f2ea32ba30b2f7bb6ced8d7efa48fe24e7d8207bd48069993972f707fd18b",
+      "tavern-plugin/lib/domain/mobile-save-transfers.js": "3c7dc83eb6cb4d464c6bee10b506d74fd4952b1209f2da98521639e2d1da201d",
+      "tavern-plugin/lib/client.js": "be0002cf58bb9bfa04142d3fcd11cffb38190518358628dc44dc987342315158"
+    }
+  },
+  "focusedTests": {
+    "passed": 391,
+    "failed": 0,
+    "skipped": 0,
+    "total": 391,
+    "log": "temporary developer-host log: dialogue-backup-focused.log",
+    "pinnedDsh": "0.1.5-rc.2",
+    "scope": "related dialogue persistence/native adapters/static save/transfer/import/UI regressions; not full suite; temporary synthetic profiles only"
+  },
+  "device": {
+    "connectionObserved": true,
+    "newPackageInstalled": false,
+    "isolatedFaultVerification": false,
+    "normalLibraryUserConfirmation": false,
+    "upgradeWithin180Seconds": null,
+    "coldStartsWithin60Seconds": []
+  },
+  "delivery": {
+    "signedHap": null,
+    "sha256": null,
+    "sourceRevision": null
+  },
+  "boundaries": [
+    "no real model calls",
+    "no model credential reads",
+    "no uninstall or data clearing",
+    "no push",
+    "native SDK adapters and local host tests are not device acceptance",
+    "native import visibility and current source integration still need final checks"
+  ],
+  "stageComplete": false
+}
