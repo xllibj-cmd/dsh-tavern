@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "recordedAtUtc": "2026-10-26T19:48:30Z",
+  "event": "same-signature replace install of v25 candidate",
+  "device": {
+    "targetIdSha256": "dec2fd9ea4fb207b5d058aaf296129c0d60ef0c74ff5b6762ddfda9e5a330d1b",
+    "connectedVia": "local HDC",
+    "bundleName": "io.github.flizzywine.dshtavern.host"
+  },
+  "artifact": {
+    "hap": "dsh-tavern-9724651b-v25-signed.hap",
+    "hapSha256": "7489ad1988dbc6e9f401ede2a5d26a54764ab29dcaad57c74005a08f257cce69",
+    "sourceRevision": "9724651babac5bb70e9ea62438ee3fbfeb536080",
+    "runtimeSequence": 25
+  },
+  "install": {
+    "command": "hdc install -r <v25-signed.hap>",
+    "installerReport": "install bundle successfully; AppMod finish",
+    "exitCode": 0
+  },
+  "postInstall": {
+    "enabled": true,
+    "versionName": "0.1.0",
+    "versionCode": 1,
+    "fingerprint": "15FF5A2BA19E4B6747CE08AB3F8DDF9C2C4D367BF7D269CE4EC060C1AB74F003",
+    "installTimeUtc": "2026-10-22T13:21:09.124Z",
+    "updateTimeUtc": "2026-10-26T19:47:58.184Z",
+    "firstInstallTimeUnchanged": true
+  },
+  "preservation": {
+    "uninstallUsed": false,
+    "dataClearUsed": false,
+    "modelKeyRead": false,
+    "automaticPush": false
+  },
+  "notVerified": [
+    "application launch",
+    "upgrade-to-ready duration",
+    "offline fault injection",
+    "system picker roundtrip",
+    "normal library regression",
+    "five cold starts"
+  ]
+}
