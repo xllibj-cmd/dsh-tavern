@@ -32,6 +32,8 @@ import { registerCardEditingTools } from './tools/card-editing.js'
 import { createConversationGuides } from './domain/conversation-guides.js'
 import { createGuideLibrary } from './domain/guide-library.js'
 import { createMobileGuidance } from './domain/mobile-guidance.js'
+import { createMobileCompaction, createMobileCompactionCheckpointStore } from './domain/mobile-compaction.js'
+import { createMobileContextOverview } from './domain/mobile-context-overview.js'
 import { createRegexLibrary } from './domain/regex-library.js'
 import { copyJsonTree } from './domain/copy-json-tree.js'
 import { createCandidateContextReader } from './domain/candidate-context-reader.js'
@@ -223,7 +225,7 @@ import { readZipEntries, writeZipEntries } from './domain/zip-entries.js'
 import { createGameFootprint } from './domain/game-footprint.js'
 import { buildGameSave, collectSaveRevisions, readGameSave } from './domain/game-save.js'
 import { readFileSync } from 'node:fs'
-import { readdir, readFile, rm, lstat } from 'node:fs/promises'
+import { readdir, readFile, rm, lstat, statfs } from 'node:fs/promises'
 import path from 'node:path'
 
 const TAVERN_PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
@@ -314,12 +316,14 @@ export async function apply(ctx, config = {}) {
   const dataRoot = resolveTavernDataRoot()
   // Reject a second backend before migrations, user-plugin sync or any other writer.
   const profileData = createProfileDataStore({ dataRoot, mobileCapabilities: mobileBasic ? 'harmonyos-basic' : undefined })
+  let mobileCompaction = null
   const dialogueCommands = mobileBasic ? createDialogueCommands({
     read: id => readChat(id), forSession: id => chatForSession(id), update: (...args) => updateChat(...args),
     session: id => ctx.get('agents')?.get(id)?.session || sessionStore.get(id),
     isRunning: id => ctx.get('agents')?.get(id)?.phase?.kind === 'running',
     present: chat => presentStory(chat), recover: id => recoverRegeneration(id),
     project: (sessionId, chatId, record) => projectDialogueCommand(sessionId, chatId, record),
+    resolve: (chat, record) => mobileCompaction?.resolve(chat, record),
   }) : null
   if (mobileBasic) ownedProfileData = profileData
 
@@ -3479,6 +3483,66 @@ export async function apply(ctx, config = {}) {
       })
     }
   })
+  // Phone compaction is foreground-only: the second auto-compaction instance sees
+  // the same chat with the persistent background participant stripped, so it can
+  // never create or compact a background session on behalf of a phone write.
+  if (mobileBasic) {
+    const stripBackground = chat => chat ? { ...chat, timeline: chat.timeline ? { ...chat.timeline, participants: { ...chat.timeline.participants, background: undefined } } : chat.timeline } : chat
+    const phoneAutoCompaction = createAutoCompaction({
+      readChat: async id => stripBackground(await chatForSession(id)), readState: async id => stripBackground(await sessionStateForSession(id)),
+      readMetadata: taskStateReader.forSession, updateChat,
+      policy: async () => (await readTavernSettings()).contextCompaction,
+      activity: chat => backgroundTasks.activity(chat),
+      exclusive: backgroundTasks.exclusive,
+      settle: chat => queueSettlement(chat.id),
+      pressure: (agent, signal, pendingMessages = [], sessionId) => {
+        const measure = target => measureForegroundPressure({
+          agent: target, signal, pendingMessages, projections: ctx.get('sessionProjections'),
+          defaultModel: agentDefaultModel, llm: ctx.llm, meter: ctx.get('tokenMeter')
+        })
+        return agent ? measure(agent) : withCompactionSession(sessionId, measure)
+      },
+      checkpoint: id => withCompactionSession(id, agent => agent.session.seq),
+      recover: (id, before) => withCompactionSession(id, agent => {
+        const events = sessionEvents(agent.session).filter(event => event.seq >= before)
+        const summary = events.find(event => event.type === 'compaction/summary')
+        const completed = summary && events.some(event => event.type === 'compaction/end' && event.data?.compactionId === summary.data.compactionId && !event.data?.error)
+        const replaced = summary && events.some(event => event.type === 'user/message' && event.surfaceOp?.op === 'replace' && event.data?.source?.compactionId === summary.data.compactionId)
+        return completed && replaced ? 'succeeded' : 'unknown'
+      }),
+      markBackground: () => {},
+      compact: (id, side, options, signal) => {
+        if (side === 'background') return { message: '手机模式不压缩后台会话' }
+        return withCompactionSession(id, async agent => {
+          await retireOldForegroundFrames(agent, agent.phase?.kind === 'running' ? agent.phase.turn : undefined)
+          return (await agentCompaction(agent)).compactNow(agent, signal)
+        })
+      }
+    })
+    mobileCompaction = createMobileCompaction({
+      readChat: id => readChat(id), chatForSession, updateChat,
+      session: id => ctx.get('agents')?.get(id)?.session || sessionStore.get(id),
+      flush: nativeSession => sessionStore.flush(nativeSession),
+      compaction: { run: (sessionId, options) => phoneAutoCompaction.run(sessionId, { ...options, manual: true }) },
+      checkpoint: createMobileCompactionCheckpointStore({ dataRoot }),
+      lock: backgroundTasks.exclusive,
+      space: async () => { try { const info = await statfs(dataRoot); return Number(info.bsize) * Number(info.bavail) } catch { return null } },
+      policy: async () => (await readTavernSettings()).contextCompaction,
+      usage: async sessionId => {
+        try {
+          const pressure = await measureForegroundPressure({
+            agent: agentRegistry.get(sessionId), projections: ctx.get('sessionProjections'),
+            defaultModel: agentDefaultModel, llm: ctx.llm, meter: ctx.get('tokenMeter')
+          })
+          return Number.isFinite(pressure?.percent) ? pressure : null
+        } catch { return null }
+      }
+    })
+  }
+  const mobileContextOverview = createMobileContextOverview({
+    readChat: chatForSession, sessionFor: id => ctx.get('agents')?.get(id)?.session || sessionStore.get(id),
+    llm: ctx.llm, meter: ctx.get('tokenMeter'), projections: ctx.get('sessionProjections'), requestLog: modelRequestLog,
+  })
   async function configureAgentCompaction(agent) {
     const engine = await agentCompaction(agent)
     if (configuredCompactionEngines.has(engine)) return engine
@@ -4679,6 +4743,8 @@ export async function apply(ctx, config = {}) {
         'getSettings', 'getModels', 'getDisplayPreferences', 'getTavernSettings', 'getCardOrganization',
         'getResourceWorkspace', 'getUserPreferenceProfile', 'getConversationBackgroundConfig',
         'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview',
+        'getMobileContextOverview', 'listMobileContextSections', 'readMobileContextSection',
+        'compactContext', 'restoreContext', 'mobileCompactionPreview',
         'getConversationBackgroundModel', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
         'startChat', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
@@ -4692,7 +4758,7 @@ export async function apply(ctx, config = {}) {
         !await isMobileSaveSessionVisible(args.request.target.sessionId)) {
         throw Object.assign(new Error('该导入尚未发布，请查询原导入结果'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
       }
-      if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn'].includes(method)) {
+      if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn','compactContext','restoreContext'].includes(method)) {
         throw new Error('手机写操作必须使用持久请求协议 submitDialogueCommand')
       }
       if (args?.sessionId && !['importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
@@ -4716,7 +4782,7 @@ export async function apply(ctx, config = {}) {
       case 'submitDialogueCommand': {
         if (!dialogueCommands) throw new Error('该入口仅用于手机持久对话操作')
         return dialogueCommands.run(str(args?.sessionId), args, () => dispatchMethod(args.kind,
-          { ...args.payload, sessionId: args.sessionId, chatId: args.target.chatId }, false, true))
+          { ...args.payload, sessionId: args.sessionId, chatId: args.target.chatId, requestId: args.requestId }, false, true))
       }
       case 'getDialogueCommand': {
         if (!dialogueCommands) throw new Error('该入口仅用于手机持久对话操作')
@@ -5313,6 +5379,21 @@ export async function apply(ctx, config = {}) {
         return { dismissed: true }
       }
       case 'compactionStatus': return { state: (await sessionStateForSession(args && args.sessionId))?.contextCompaction || null }
+      case 'compactContext': {
+        if (!mobileCompaction) throw new Error('手机压缩仅在前台持久协议中可用')
+        return { view: (await mobileCompaction.compact({ sessionId: str(args?.sessionId), chatId: str(args?.chatId), requestId: str(args?.requestId), signal: compactionAbort.signal })).view }
+      }
+      case 'restoreContext': {
+        if (!mobileCompaction) throw new Error('手机恢复仅在前台持久协议中可用')
+        return { view: (await mobileCompaction.restore({ sessionId: str(args?.sessionId), chatId: str(args?.chatId), requestId: str(args?.requestId) })).view }
+      }
+      case 'mobileCompactionPreview': {
+        if (!mobileCompaction) throw new Error('手机压缩预览不可用')
+        return await mobileCompaction.preview(str(args?.sessionId))
+      }
+      case 'getMobileContextOverview': return { overview: await mobileContextOverview.overview({ sessionId: str(args?.sessionId), pendingMessages: [] }) }
+      case 'listMobileContextSections': return await mobileContextOverview.sections({ sessionId: str(args?.sessionId) })
+      case 'readMobileContextSection': return { read: await mobileContextOverview.readSection({ sessionId: str(args?.sessionId), sectionId: str(args?.sectionId), offset: args?.offset }) }
       case 'syncSession': {
         const sync = await requestPerformance.stage('candidateSync', () => candidateTasks.sync(args && args.sessionId, { requestId: args && args.requestId, kind: args && args.kind }))
         requestPerformance.state({ foregroundRunning: agentRegistry.get(str(args?.sessionId))?.phase?.kind === 'running', backgroundBusy: sync.activity?.busy, backgroundRole: sync.activity?.role })
