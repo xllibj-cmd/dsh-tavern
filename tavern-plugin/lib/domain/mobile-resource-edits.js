@@ -39,7 +39,7 @@ const CARD_FIELDS = Object.freeze(['name','description','personality','scenario'
 const WORLD_BOOK_UPDATE_FIELDS = Object.freeze(['name','description','scanDepth','tokenBudget','recursiveScanning','operations'])
 const WORLD_BOOK_ENTRY_FIELDS = Object.freeze(WORLD_BOOK_PATCH_FIELDS)
 const KINDS = new Set(['resource.cardSave','resource.worldbookSave','resource.applyToGame'])
-const RECEIPT_LIMIT = 64
+
 
 function cardPatchOf(raw) {
  keys(raw, CARD_FIELDS)
@@ -96,7 +96,7 @@ function applyTargetOf(raw) {
  return { sessionId: raw.sessionId, chatId: raw.chatId, version: raw.version, branchId: raw.branchId, revision: raw.revision, turn: raw.turn, messageCount: raw.messageCount, body: raw.body }
 }
 function requestOf(raw) {
- const request = json(raw); keys(request, ['requestId','kind','target','payload'])
+ const request = json(raw); keys(request, ['requestId','sessionId','kind','target','payload'])
  identity(request.requestId); if (!KINDS.has(request.kind)) invalid()
  const kind = request.kind, target = request.target ?? {}, payload = request.payload ?? {}
  if (kind === 'resource.applyToGame') applyTargetOf(target)
@@ -115,6 +115,7 @@ function requestOf(raw) {
   // mode 决定 targetPath 或 sources，另一个键可以整体缺省。
   keys(payload, ['sessionId','mode','targetPath','sources','expectedGameDigest','expectedResourceDigest'])
   identity(payload.sessionId)
+  if (target.sessionId !== payload.sessionId) throw error('MOBILE_RESOURCE_TARGET')
   if (payload.mode === 'card') {
    if (payload.sources !== undefined) invalid()
    payload.targetPath = resourcePath(payload.targetPath)
@@ -125,6 +126,7 @@ function requestOf(raw) {
   } else invalid()
   payload.expectedGameDigest = digest(payload.expectedGameDigest); payload.expectedResourceDigest = digest(payload.expectedResourceDigest)
  }
+ if (request.sessionId !== undefined && request.sessionId !== ownerOf(request)) throw error('MOBILE_RESOURCE_TARGET')
  if (JSON.stringify(request).length > 262144) invalid()
  return json(request)
 }
@@ -136,10 +138,6 @@ const digestOfCard = card => digestOf({ path: card?.path || '', name: card?.name
 const digestOfBook = record => digestOf({ source: record?.source ?? null, document: record?.document ?? record?.view?.raw ?? null })
 const digestOfSources = records => digestOf(records.map(digestOfBook))
 function versionOf(doc) { return Number(doc?.version) || 0 }
-function trimRecords(records, at) {
- const entries = Object.entries(records || {}).sort((left, right) => (left[1].at || 0) - (right[1].at || 0))
- return Object.fromEntries(entries.slice(-RECEIPT_LIMIT).map(([id, record]) => [id, { ...record, at: record.at || at }]))
-}
 function bodyOf(chat) {
  const last = (chat?.messages || []).at(-1)
  return digestOf(last ? [last.id || '', last.role, last.sourceText ?? last.text ?? '', last.swipeId || 0] : [])
@@ -185,11 +183,11 @@ function bookEntryChanges(before, after) {
 /** One durable phone surface for library resource edits and apply-to-current-game.
  * Every request is a canonical JSON document with a stable identity hash; effects
  * and their receipts are committed together (chat writes embed the receipt in the
- * same atomic update, library journals record effect+receipt in one store write).
+ * same atomic update, library journals persist operation intent separately; interrupted effects require reconciliation).
  * Digests bind the reviewed resource and the reviewed game target; a stale target
  * never silently merges. No body text is ever globally searched or replaced. */
 export function createMobileResourceEdits({ store, readCard, updateCard, importCard, readWorldBook, updateWorldBook, importWorldBook,
- chatForSession, updateChat, exclusive = async (_owner, work) => work(), applyCardReplacement, now = Date.now }) {
+ chatForSession, updateChat, libraryEffect = (_plan, work) => work(), recoverLibraryEffect = async () => null, synchronize = async () => {}, exclusive = async (_owner, work) => work(), applyCardReplacement, now = Date.now }) {
  for (const name of ['readJson','writeJson','updateJson']) {
   if (typeof store?.[name] !== 'function') throw Object.assign(new Error('缺少手机资源编辑依赖: store.' + name), { code: 'MOBILE_RESOURCE_DEPS' })
  }
@@ -207,9 +205,10 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
  const response = (plan, result, version) => ({ requestId: plan.request.requestId, status: 'completed', targetVersion: version, result: clone(result) })
  async function planWrite(owner, mutate) {
   await store.updateJson(journalPath(owner), raw => {
-   const doc = raw && raw.schema === 1 && raw.owner === owner ? raw : { schema: 1, owner, version: 0, plans: {}, receipts: {} }
+   if (raw && (raw.schema !== 1 || raw.owner !== owner || !raw.plans || !raw.receipts)) throw error('MOBILE_RESOURCE_RECORD')
+   const doc = raw || { schema: 1, owner, version: 0, plans: {}, receipts: {} }
    const next = mutate(doc)
-   return next === undefined ? undefined : { ...next, plans: trimRecords(next.plans, now()), receipts: trimRecords(next.receipts, now()) }
+   return next
   })
  }
  function receiptOf(doc, plan) {
@@ -221,6 +220,7 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
   const { mode, sourcePath, expectedDigest, patch } = plan.request.payload
   const source = await readCard(sourcePath)
   if (source === undefined || source === null) throw error('MOBILE_RESOURCE_TARGET')
+  capabilities.assertContent({ ...source, ...patch })
   if (digestOfCard(source) !== expectedDigest) throw Object.assign(new Error('人物卡已被修改，未保存草稿；请刷新后重试'), { code: 'MOBILE_RESOURCE_STALE' })
   if (mode === 'original') {
    const change = await updateCard(sourcePath, patch)
@@ -331,19 +331,50 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
    assertGameTarget(current, payload.sessionId, target)
    const next = Object.assign({}, current, resolution.patch)
    if (payload.mode === 'card') next.cardPath = payload.targetPath
+   next.timeline = { ...current.timeline, revision: (Number(current.timeline?.revision) || 0) + 1 }
    next.tavernHelperLifecycleRevision = (Number(current.tavernHelperLifecycleRevision) || 0) + 1
    result = response(plan, { mode: payload.mode, ...(payload.mode === 'card' ? { cardPath: payload.targetPath } : { sources: payload.sources }),
     cardContextRevision: resolution.patch.cardContextRevision, nextTurnOnly: true, appliedTo: payload.sessionId }, target.version + 1)
-   next.mobileResourceReceipts = { ...current.mobileResourceReceipts, [plan.request.requestId]: { hash: plan.hash, response: result, at: now() } }
+   next.mobileResourceReceipts = { ...current.mobileResourceReceipts, [plan.request.requestId]: { hash: plan.hash, response: { ...result, status: 'projecting' }, at: now() } }
    return next
   }, { source: 'mobile-resource.apply-to-game' })
   if (!result) throw error('MOBILE_RESOURCE_FAILED')
+  return finishProjection(payload.sessionId, plan.request.requestId)
+ }
+ async function finishProjection(owner, id) {
+  const chat = await chatForSession(owner)
+  const receipt = chat?.mobileResourceReceipts?.[id]
+  if (!receipt) throw error('MOBILE_RESOURCE_RECORD')
+  if (receipt.response.status !== 'projecting') return clone(receipt.response)
+  await synchronize(owner, chat)
+  let result
+  await updateChat(chat.id, current => {
+   const currentReceipt = current.mobileResourceReceipts?.[id]
+   if (!currentReceipt || currentReceipt.hash !== receipt.hash) throw error('MOBILE_RESOURCE_CONFLICT')
+   result = { ...currentReceipt.response, status: 'completed' }
+   current.mobileResourceReceipts = { ...current.mobileResourceReceipts, [id]: { ...currentReceipt, response: result } }
+   return current
+  }, { source: 'mobile-resource.projection-confirmed' })
   return result
  }
  async function chatReceipt(owner, plan) {
   if (owner === 'resources') return null
   const chat = await chatForSession(owner)
   return chat?.mobileResourceReceipts?.[plan.request.requestId] || null
+ }
+ async function recoverLibrary(plan) {
+  const result = await recoverLibraryEffect(plan)
+  if (!result) return null
+  let completed
+  await planWrite('resources', doc => {
+   const previous = doc.receipts[plan.request.requestId]
+   if (previous) { if (previous.hash !== plan.hash) throw error('MOBILE_RESOURCE_CONFLICT'); completed = previous.response; return undefined }
+   completed = response(plan, result, versionOf(doc) + 1)
+   return { ...doc, version: versionOf(doc) + 1,
+    plans: { ...doc.plans, [plan.request.requestId]: { ...plan, status: 'completed', updatedAt: now() } },
+    receipts: { ...doc.receipts, [plan.request.requestId]: { hash: plan.hash, response: completed, at: now() } } }
+  })
+  return completed
  }
  async function execute(owner, request, hash) {
   const id = request.requestId
@@ -356,9 +387,11 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
   const chatSide = await chatReceipt(owner, { request, hash })
   if (chatSide) {
    if (chatSide.hash !== hash) throw error('MOBILE_RESOURCE_CONFLICT')
-   await planWrite(owner, doc => ({ ...doc, receipts: { ...doc.receipts, [id]: chatSide } }))
-   return clone(chatSide.response)
+   const result = await exclusive(owner, () => finishProjection(owner, id))
+   await planWrite(owner, doc => ({ ...doc, receipts: { ...doc.receipts, [id]: { ...chatSide, response: result } } }))
+   return result
   }
+  if (owner === 'resources' && existingPlan) { const recovered = await recoverLibrary({ ...existingPlan, request, hash }); if (recovered) return recovered }
   if (!existingPlan) await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: plan } }))
   else if (existingPlan.status === 'running') {
    await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'interrupted', errorCode: 'MOBILE_RESOURCE_INTERRUPTED', updatedAt: now() } } }))
@@ -367,9 +400,14 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
   const run = async () => {
    await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'running', updatedAt: now() } } }))
    let result
+   if (owner !== 'resources') {
+    const current = await chatForSession(owner)
+    if (Object.entries(current?.mobileResourceReceipts || {}).some(([key, receipt]) => key !== id && receipt.response?.status === 'projecting')) throw error('MOBILE_RESOURCE_PROJECTION_PENDING')
+   }
+   if (request.kind !== 'resource.applyToGame' && request.target.version !== versionOf(await load(owner))) throw error('MOBILE_RESOURCE_STALE')
    if (request.kind === 'resource.applyToGame') result = await applyToGame({ request, hash })
    else {
-    const effect = request.kind === 'resource.cardSave' ? await cardSave({ request, hash }) : await worldbookSave({ request, hash })
+    const effect = await libraryEffect({ request, hash }, () => request.kind === 'resource.cardSave' ? cardSave({ request, hash }) : worldbookSave({ request, hash }))
     const journalNow = await load(owner)
     if ((journalNow?.plans?.[id]?.hash || hash) !== hash) throw error('MOBILE_RESOURCE_CONFLICT')
     result = response({ request, hash }, effect, versionOf(journalNow) + 1)
@@ -388,6 +426,8 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
    return await exclusive(owner, run, request.kind)
   } catch (cause) {
    const recovered = await chatReceipt(owner, { request, hash })
+   if (owner === 'resources') { const saved = await recoverLibrary({ request, hash }).catch(() => null); if (saved) return saved }
+   if (recovered?.response?.status === 'projecting') throw Object.assign(new Error('资源已保存，原生投影待同步；请查询原请求，不要重发'), { code: 'MOBILE_RESOURCE_PROJECTION_PENDING', cause })
    if (recovered && recovered.hash === hash) {
     await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'completed', updatedAt: now() } }, receipts: { ...doc.receipts, [id]: recovered } }))
     return clone(recovered.response)
@@ -447,12 +487,15 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
     const chat = await chatForSession(owner)
     const chatSide = chat?.mobileResourceReceipts?.[requestId]
     if (chatSide) {
-     await planWrite(owner, doc => ({ ...doc, receipts: { ...doc.receipts, [requestId]: chatSide } }))
-     return clone(chatSide.response)
+     const result = await exclusive(owner, () => finishProjection(owner, requestId))
+     await planWrite(owner, doc => ({ ...doc, receipts: { ...doc.receipts, [requestId]: { ...chatSide, response: result } } }))
+     return result
     }
    }
    const plan = journal?.plans?.[requestId]
+   if (live.has(owner + ':' + requestId)) return { requestId, status: 'running' }
    if (!plan) return null
+   if (owner === 'resources') { const saved = await exclusive(owner, () => recoverLibrary(plan)); if (saved) return saved }
    if (plan.status === 'running') {
     await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [requestId]: { ...doc.plans[requestId], status: 'interrupted', errorCode: 'MOBILE_RESOURCE_INTERRUPTED', updatedAt: now() } } }))
     return { requestId, status: 'interrupted', errorCode: 'MOBILE_RESOURCE_INTERRUPTED' }

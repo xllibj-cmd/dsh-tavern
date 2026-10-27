@@ -58,7 +58,7 @@ export function createDialogueCommands({read,forSession,update,session,project,r
   const scope = new AsyncLocalStorage(), active = new Map(), recovering = new Map(), inputReservations = new Map()
   /** Wrap native prompt admission, not the entire generation. invoke must resolve
    * only once the host exposes admission/running state to isRunning(). */
-  async function admitInput(sessionId,invoke) {
+  async function admitInput(sessionId,invoke, resourceRecovery = false) {
     if(typeof sessionId!=='string' || !sessionId || typeof invoke!=='function') throw new Error('无效的会话输入入口')
     const owner=scope.getStore()
     if(inputReservations.has(sessionId)) throw new Error('前台输入正在进入队列，请等待完成')
@@ -67,6 +67,8 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     try {
       const chat=await forSession(sessionId)
       if(!chat || chat.sessionId!==sessionId) throw new Error('会话不存在或不匹配')
+      if (!resourceRecovery && Object.values(chat.mobileResourceReceipts || {}).some(r => r.response?.status === 'projecting')) throw new Error('资源更新待同步，请先查询原资源操作')
+      if (resourceRecovery && isRunning(sessionId)) throw new Error('前台正在生成，请先停止')
       const table=entries(chat),live=active.get(chat.id)
       // Only a still-running regeneration/replay may admit its own prompt.
       // It still reserves the session, so two internal admissions cannot race.
@@ -214,6 +216,7 @@ export function createDialogueCommands({read,forSession,update,session,project,r
       const live=active.get(chat.id)
       return live?.requestId===requestId ? live.promise : query(sessionId,requestId)
     }
+    if(Object.values(chat.mobileResourceReceipts || {}).some(r => r.response?.status === 'projecting')) return rejectBeforeAcceptance(chat,envelope,hash,new Error('资源更新待同步，请先查询原资源操作'))
     if(inputReservations.has(sessionId)) return rejectBeforeAcceptance(chat,envelope,hash,new Error('前台输入正在进入队列，请等待完成'))
     let resolve,reject
     const promise=new Promise((done,fail)=>{resolve=done;reject=fail})
@@ -262,6 +265,7 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     return promise
   }
   function assertInput(chat,message) {
+    if (Object.values(chat?.mobileResourceReceipts || {}).some(r => r.response?.status === 'projecting')) throw new Error('资源更新待同步，不自动恢复模型请求')
     const records=entries(chat)
     const pending=Object.values(records).find(r=>!TERMINAL.has(r.status))
     if(!pending) {
@@ -285,5 +289,5 @@ export function createDialogueCommands({read,forSession,update,session,project,r
       message.source.regenerationId===chat.regenRecovery?.id) return
     throw new Error('对话操作尚未确认，请先恢复或查询结果，再发送新消息')
   }
-  return Object.freeze({run,query,admitInput,decorateHeader,assertInput,target:dialogueTarget,context:()=>scope.getStore()})
+  return Object.freeze({run,query,admitInput,admitResource:(id,work)=>admitInput(id,work,true),decorateHeader,assertInput,target:dialogueTarget,context:()=>scope.getStore()})
 }

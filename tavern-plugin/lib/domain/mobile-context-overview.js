@@ -95,7 +95,7 @@ function frameParts(text, sections) {
 function partsOf(message) {
   const source = message?.source
   const text = textOf(message)
-  if (source?.compactionId !== undefined) return text ? [{ section: 'summary', text }] : []
+  if (source?.compactionId !== undefined || ['compact','dsh-compaction-basic'].includes(source?.plugin)) return text ? [{ section: 'summary', text }] : []
   if (source?.plugin === 'dsh-tavern') {
     if (source.form === 'snapshot' || source.form === 'session-prefix') {
       // Released stable prefixes carry their text in source sections only.
@@ -180,15 +180,11 @@ function textOfParts(parts) {
 }
 
 function byteSlice(text, offset, cap) {
-  let characters = 0, total = 0
-  for (const character of text.slice(offset)) {
-    const size = Buffer.byteLength(character, 'utf8')
-    if (total + size > cap) break
-    total += size
-    characters++
-  }
-  const piece = text.slice(offset, offset + characters)
-  return { text: piece, bytes: Buffer.byteLength(piece, 'utf8') }
+  const buffer = Buffer.from(text, 'utf8')
+  if (offset < buffer.length && (buffer[offset] & 0xc0) === 0x80) throw error('MOBILE_CONTEXT_RANGE')
+  let end = Math.min(buffer.length, offset + cap)
+  while (end < buffer.length && end > offset && (buffer[end] & 0xc0) === 0x80) end--
+  return { text: buffer.subarray(offset, end).toString('utf8'), bytes: end - offset }
 }
 
 /** Read-only phone overview of one session's model context. */

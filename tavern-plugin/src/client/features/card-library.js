@@ -332,6 +332,7 @@
 				return null;
 			}
 			function loadScript() {
+				if (phoneMode) { setScript(null); setScriptError(""); return; }
 				if (!cardPath) return;
 				call("getScriptInfo", { path: cardPath }).then(function (result) {
 					const currentScript = result.script || null;
@@ -446,8 +447,11 @@
 					const patch = draftPatch();
 					if (!Object.keys(patch).length) { setMobileNotice("没有需要保存的修改"); return; }
 					if (mode === "original" && !await askConfirm("确认修改原件？\n\n" + cardDiffLines(patch).join("\n") + "\n\n若原件已被其他端修改，本次保存会冲突；你的草稿会保留。")) return;
-					const version = mobileVersion;
+					let version = mobileVersion;
 					if (!version) { setError("正在读取人物卡版本，请稍后重试"); return; }
+                    const latest = await tavernMobileCardVersion(cardPath);
+                    if (latest.digest !== version.digest) throw new Error("人物卡已被修改，请刷新核对；草稿已保留");
+                    version = { ...version, version: latest.version };
 					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.cardSave", target: { version: version.version },
 						payload: { mode: mode, sourcePath: cardPath, expectedDigest: version.digest, patch: patch } });
 					setMobileEditing(false);

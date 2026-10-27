@@ -290,7 +290,7 @@ test('手机人物卡编辑：原件冲突保留草稿并提示刷新', async t 
   await page.locator('.dsh-card-error').waitFor()
   assert.match(await page.locator('.dsh-card-error').textContent(), /已被修改/)
   assert.equal(await cardField('角色描述').inputValue(), '我的本地草稿')
-  assert.equal(submits('resource.cardSave').length, 1)
+  assert.equal(submits('resource.cardSave').length, 0, '读取版本发现冲突时，写请求不出浏览器；服务端CAS仍由领域/RPC测试覆盖')
   assert.equal(context.server.cards.get('cards/lin.json').description, '别处先改了')
   assert.deepEqual(errors, [])
 })

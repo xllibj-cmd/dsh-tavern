@@ -201,8 +201,11 @@
 						&& update.tokenBudget === undefined && update.scanDepth === undefined && update.recursiveScanning === undefined;
 					if (unchanged) { setMobileNotice("没有需要保存的修改"); return; }
 					if (mode === "original" && !await askConfirm("确认修改原件世界书？\n\n" + bookDiffLines(update).join("\n") + "\n\n若世界书已被其他端修改，本次保存会冲突；你的草稿会保留。")) return;
-					const version = mobileVersion;
+					let version = mobileVersion;
 					if (!version) { setError("正在读取世界书版本，请稍后重试"); return; }
+                    const latest = await tavernMobileWorldbookVersion(props.record.source);
+                    if (latest.digest !== version.digest) throw new Error("世界书已被修改，请刷新核对；草稿已保留");
+                    version = { ...version, version: latest.version };
 					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.worldbookSave", target: { version: version.version },
 						payload: { mode: mode, source: props.record.source, expectedDigest: version.digest, update: update } });
 					setMobileNotice(mode === "copy" ? "已另存副本世界书" : "已修改原件世界书");

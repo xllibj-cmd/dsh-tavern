@@ -216,3 +216,47 @@ test('同名剧本按内容导入，相同内容跨卡也保持独立绑定', as
     assert.equal((await store.list('source')).some(path => path.includes('lost')), false)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('副本编辑先准备再发布，准备失败不创建文件；发布中断恢复完整副本', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'card-copy-publish-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const base = createFileResourceStore({ dataRoot: root })
+  await base.importCard({ name: 'source.json' }, { name: 'source', description: 'before' })
+  await assert.rejects(base.copyCard('cards/source.json', 'bad', { prepare() { throw new Error('invalid draft') } }), /invalid draft/)
+  assert.equal(await base.readCard('cards/bad.json'), undefined)
+  let injected = false
+  const store = createFileResourceStore({ dataRoot: root, mutationFault({ journal, index }) {
+    if (!injected && journal.label === 'copy-card:cards/copy.json' && index === 1) {
+      injected = true
+      throw Object.assign(new Error('power loss'), { code: 'DSH_TAVERN_SIMULATED_CRASH' })
+    }
+  } })
+  await assert.rejects(store.copyCard('cards/source.json', 'copy', { prepare(card) { card.description = 'after'; return card } }), /power loss/)
+  const resumed = createFileResourceStore({ dataRoot: root })
+  await resumed.ensure()
+  assert.equal((await resumed.readCard('cards/copy.json')).description, 'after')
+  assert.equal((await resumed.readCard('cards/source.json')).description, 'before')
+})
+
+test('资源内容与操作证明同一mutation提交，中断后不靠猜内容认定成功', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'resource-effect-proof-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = createFileResourceStore({ dataRoot: root })
+  await store.importCard({ name: 'source.json' }, { name: 'source', description: 'old' })
+  const operation = { requestId: 'proof-test', hash: 'a'.repeat(64), kind: 'resource.cardSave' }
+  let fired = false
+  const interrupted = createFileResourceStore({ dataRoot: root, mutationFault({ journal, index }) {
+    if (!fired && journal.label === 'copy-card:cards/copy.json' && index === 1) {
+      fired = true
+      throw Object.assign(new Error('power loss'), { code: 'DSH_TAVERN_SIMULATED_CRASH' })
+    }
+  } })
+  await assert.rejects(interrupted.withOperationReceipt(operation, () => interrupted.copyCard('cards/source.json', 'copy')), /power loss/)
+  const restarted = createFileResourceStore({ dataRoot: root })
+  const proof = await restarted.readOperationReceipt(operation.requestId)
+  assert.equal(proof.hash, operation.hash)
+  assert.equal(proof.path, 'cards/copy.json')
+  assert.equal((await restarted.readCard(proof.path)).name, 'copy')
+  assert.equal(await restarted.readOperationReceipt('unknown'), null)
+  assert.equal((await restarted.readCard('cards/source.json')).description, 'old')
+})

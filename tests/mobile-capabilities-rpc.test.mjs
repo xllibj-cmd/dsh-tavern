@@ -432,3 +432,35 @@ const guideInterviewBody = [
 
 test('real restricted Guide interview follows the guide draft schema and saves to the library', () =>
   profile(guideInterviewBody, { mobileCapabilities: 'harmonyos-basic', syntheticInterviewLlm: true }))
+
+test('real phone resource RPC prepares edited copy before publication and preserves source', () => profile(`
+  const card=(await host.rpc('importCard',{payload:payload('resource-source',{name:'原角色',description:'old',first_mes:'开场'})})).card;
+  const version=await host.rpc('getMobileCardVersion',{path:card.path});
+  const request={sessionId:'resources',requestId:'resource-copy-real',kind:'resource.cardSave',target:{version:version.version},payload:{mode:'copy',sourcePath:card.path,expectedDigest:version.digest,patch:{name:'new-copy',description:'updated'}}};
+  const result=await host.rpc('submitMobileResourceEdit',{sessionId:'resources',request});
+  assert.equal(result.status,'completed');
+  assert.equal(result.result.card.description,'updated');
+  assert.equal(result.result.card.name,'new-copy');
+  assert.equal(result.result.path,'cards/new-copy.json');
+  const source=(await host.rpc('getCard',{path:card.path})).card;
+  assert.equal(source.description,'old');
+  const again=await host.rpc('submitMobileResourceEdit',{sessionId:'resources',request});
+  assert.deepEqual(again,result);
+  await host.dispose();
+  const journalPath=join(data,'mobile-resource-commands/resources.json');
+  const journal=JSON.parse(await readFile(journalPath,'utf8'));
+  delete journal.receipts[request.requestId];
+  journal.plans[request.requestId].status='running';
+  await writeFile(journalPath,JSON.stringify(journal));
+  const restoredHost=await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}});
+  try {
+    const recovered=await restoredHost.rpc('queryMobileResourceEdit',{sessionId:'resources',requestId:request.requestId});
+    assert.equal(recovered.status,'completed');
+    await assert.rejects(restoredHost.rpc('submitMobileResourceEdit',{sessionId:'other',request:{...request,requestId:'cross-owner'}}),/不匹配/);
+    assert.equal(recovered.result.recovered,true);
+    assert.equal(recovered.result.path,result.result.path);
+    assert.equal(recovered.result.card.description,'updated');
+    await assert.rejects(restoredHost.rpc('submitMobileResourceEdit',{sessionId:'resources',request:{...request,payload:{...request.payload,patch:{description:'changed'}}}}),/CONFLICT|不同参数/);
+  } finally { await restoredHost.dispose() }
+
+`))

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -139,6 +140,27 @@ export function createFileResourceStore(options = {}) {
     fault: options.mutationFault
   })
 
+  const operationScope = new AsyncLocalStorage()
+  function operationPath(requestId) {
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(requestId)) throw new Error('资源操作身份无效')
+    return path.join(dataRoot, 'mobile-resource-effects', requestId + '.json')
+  }
+  async function stageOperationReceipt(plan, relative) {
+    const operation = operationScope.getStore()
+    if (!operation) return
+    await plan.write(operationPath(operation.requestId), JSON.stringify({ schema: 1, ...operation, path: relative }))
+  }
+  async function readOperationReceipt(requestId) {
+    await ensure()
+    const bytes = await durableFiles.read(operationPath(requestId))
+    return bytes === undefined ? null : JSON.parse(bytes.toString('utf8'))
+  }
+  async function withOperationReceipt(operation, work) {
+    operationPath(operation.requestId)
+    if (!/^[a-f0-9]{64}$/.test(operation.hash)) throw new Error('资源操作摘要无效')
+    return operationScope.run(structuredClone(operation), work)
+  }
+
   function absolute(relative, original = false) {
     const normalized = normalizeResourcePath(relative)
     return path.join(original ? originalsRoot : resourcesRoot, ...normalized.split('/'))
@@ -160,7 +182,11 @@ export function createFileResourceStore(options = {}) {
   async function writeWorking(relative, data) {
     const normalized = normalizeResourcePath(relative)
     const target = absolute(normalized)
-    await durableFiles.write(target, data)
+    if (!operationScope.getStore()) return durableFiles.write(target, data)
+    return serializeWorldBookMutation(() => mutations.run('edit-resource:' + normalized, async plan => {
+      await plan.write(target, data)
+      await stageOperationReceipt(plan, normalized)
+    }))()
   }
 
   async function originalCardName(normalized) {
@@ -512,7 +538,7 @@ export function createFileResourceStore(options = {}) {
   }
 
   let copyTail = Promise.resolve()
-  function copyCard(sourcePath, name) {
+  function copyCard(sourcePath, name, options = {}) {
     const operation = copyTail.then(async () => {
       await ensure()
       const source = normalizeResourcePath(sourcePath, 'card')
@@ -534,11 +560,14 @@ export function createFileResourceStore(options = {}) {
         if (Object.hasOwn(saved, 'name') || !saved.data) saved.name = stem
         if (saved.meta && typeof saved.meta === 'object') saved.meta.id = randomUUID()
       }
-      const text = JSON.stringify(saved, null, 2)
+      const prepared = options.prepare ? await options.prepare(saved) : saved
+      const text = JSON.stringify(prepared, null, 2)
       const original = absolute('cards/' + stem + (image ? '.png' : '.json'), true)
-      await writeFile(original, image || text, { flag: 'wx' })
-      try { await writeFile(absolute(target), text, { flag: 'wx' }) }
-      catch (error) { await rm(original, { force: true }); throw error }
+      await mutations.run('copy-card:' + target, async plan => {
+        await plan.write(original, image || text)
+        await plan.write(absolute(target), text)
+        await stageOperationReceipt(plan, target)
+      })
       return { path: target, sourcePath: source, imageCopied: !!image }
     })
     copyTail = operation.catch(() => {})
@@ -633,8 +662,19 @@ export function createFileResourceStore(options = {}) {
     const originalData = typeof (payload && payload.originalText) === 'string'
       ? payload.originalText
       : (typeof (payload && payload.text) === 'string' ? payload.text : JSON.stringify(working, null, 2))
-    await writeNew(absolute(relative, true), originalData)
-    try { await writeNew(absolute(relative), JSON.stringify(working, null, 2)) } catch (error) { await rm(absolute(relative, true), { force: true }); throw error }
+    if (operationScope.getStore()) {
+      await serializeWorldBookMutation(async () => {
+        if (await exists(absolute(relative)) || await exists(absolute(relative, true))) throw new Error('文件已存在: ' + relative)
+        await mutations.run('import-worldbook:' + relative, async plan => {
+          await plan.write(absolute(relative, true), originalData)
+          await plan.write(absolute(relative), JSON.stringify(working, null, 2))
+          await stageOperationReceipt(plan, relative)
+        })
+      })()
+    } else {
+      await writeNew(absolute(relative, true), originalData)
+      try { await writeNew(absolute(relative), JSON.stringify(working, null, 2)) } catch (error) { await rm(absolute(relative, true), { force: true }); throw error }
+    }
     return relative
   }
 
@@ -1029,5 +1069,5 @@ export function createFileResourceStore(options = {}) {
     return result
   }
 
-  return Object.freeze({ globalWorldBookSources, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard, bindMaterial: serializeWorldBookMutation(bindMaterial), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
+  return Object.freeze({ globalWorldBookSources, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
 }

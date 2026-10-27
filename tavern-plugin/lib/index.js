@@ -1,3 +1,4 @@
+import { mergeWorldBooks } from './domain/worldbook-merge.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createDialogueCommands, dialogueTarget } from './domain/dialogue-commands.js'
 import { installDialogueAdmission } from './domain/host-dialogue-admission.js'
@@ -370,7 +371,7 @@ export async function apply(ctx, config = {}) {
   const pagesInFront = new Map()
   const pageInFront = sessionId => Date.now() - (pagesInFront.get(String(sessionId || '')) || 0) < 25000
   function queueAutoCompaction(sessionId) {
-    if (!autoCompaction || compactionAbort.signal.aborted || compactionTimers.has(sessionId)) return
+    if (mobileBasic || !autoCompaction || compactionAbort.signal.aborted || compactionTimers.has(sessionId)) return
     const timer = setTimeout(async () => {
       compactionTimers.delete(sessionId)
       const agent = agentRegistry.get(sessionId)
@@ -2860,15 +2861,31 @@ export async function apply(ctx, config = {}) {
   const mobileResourceJobs = new Map()
   const mobileResourceEdits = mobileBasic ? createMobileResourceEdits({
     store: profileData,
+    libraryEffect: ({ request, hash }, work) => fileResources.withOperationReceipt({ requestId: request.requestId, hash, kind: request.kind }, work),
+    recoverLibraryEffect: async ({ request, hash }) => {
+      const proof = await fileResources.readOperationReceipt(request.requestId)
+      if (!proof) return null
+      if (proof.schema !== 1 || proof.hash !== hash || proof.kind !== request.kind) throw Object.assign(new Error('资源操作身份冲突'), { code: 'MOBILE_RESOURCE_CONFLICT' })
+      if (request.kind === 'resource.cardSave') {
+        const card = await readCard(proof.path)
+        if (!card) throw new Error('已提交资源丢失，请核对')
+        await bumpCardProjectionRevision(proof.path)
+        if (request.payload.mode === 'original') await syncCardName(proof.path, card.name)
+        return { mode: request.payload.mode, path: proof.path, name: card.name, card, created: request.payload.mode === 'copy', recovered: true }
+      }
+      const source = request.payload.mode === 'copy' ? { kind: 'standalone', path: proof.path } : request.payload.source
+      const worldBook = await worldBooks.get(source)
+      return { mode: request.payload.mode, source, worldBook, created: request.payload.mode === 'copy', recovered: true }
+    },
     readCard: async cardPath => await readCard(cardPath),
-    updateCard: async (cardPath, patch) => (await updateCard(cardPath, patch)).card,
+    updateCard: (cardPath, patch) => updateCard(cardPath, patch),
     importCard: async ({ sourcePath, name, patch }) => {
-      // fileResources.copyCard clones the stored document, copies the PNG avatar
-      // when present and refuses to overwrite an existing name; the patch then
-      // applies to the new identity only.
-      const copied = await fileResources.copyCard(sourcePath, name)
-      let card = await readCard(copied.path)
-      if (patch && Object.keys(patch).length) card = (await updateCard(copied.path, patch)).card
+      // Prepare the complete workspace before publishing either file. A crash
+      // must never expose a new identity with the unedited source contents.
+      const copied = await fileResources.copyCard(sourcePath, name, {
+        prepare: workspace => cardPreparation.update({ kind: 'card', card: workspace, patch }).card
+      })
+      const card = await readCard(copied.path)
       return { path: copied.path, name: card.name, card }
     },
     readWorldBook: source => worldBooks.get(source),
@@ -2885,16 +2902,37 @@ export async function apply(ctx, config = {}) {
       }
       const key = str(owner) || '_global'
       const previous = mobileResourceJobs.get(key) || Promise.resolve()
-      const current = previous.catch(() => {}).then(work)
+      const current = previous.catch(() => {}).then(() => chat
+        ? dialogueCommands.admitResource(owner, work) : work())
       mobileResourceJobs.set(key, current)
       return await current.finally(() => { if (mobileResourceJobs.get(key) === current) mobileResourceJobs.delete(key) })
     },
-    applyCardReplacement: async ({ chat, card, expectedDigest }) => {
-      const status = await playCardSnapshots.updateStatus(chat, card)
+    synchronize: async (sessionId, chat) => {
+      let handle
+      try {
+        let native = agentRegistry.get(sessionId)?.session || sessionStore.get(sessionId)
+        if (!native) { handle = await agentRegistry.resume({ resumeSessionId: sessionId }); native = handle.agent?.session }
+        if (!native) throw new Error('原生上下文尚未同步')
+        await ensureNativeSystemPrefix(native, chat)
+        await sessionStore.flush(native)
+      } finally { await handle?.dispose?.() }
+    },
+    applyCardReplacement: async ({ chat, card, sources, expectedDigest }) => {
+      let resolvedWorldBook
+      if (sources) {
+        const records = await Promise.all(sources.map(source => worldBooks.get(source)))
+        for (const record of records) mobileCapabilities.assertContent(record.view.raw)
+        resolvedWorldBook = records.length === 1
+          ? { source: records[0].source, document: records[0].view.raw }
+          : { source: { kind: 'merged', sources: records.map(record => record.source) }, document: mergeWorldBooks(records.map(record => ({ ...record, document: record.view.raw }))).document }
+      }
+      mobileCapabilities.assertContent(card)
+      const status = await playCardSnapshots.updateStatus(chat, card, resolvedWorldBook)
       if (expectedDigest !== undefined && expectedDigest !== status.digest) throw new Error('人物卡或世界书已再次修改，请刷新后确认')
-      return { patch: await playCardSnapshots.replacement(chat, card, expectedDigest), digest: status.digest }
+      return { patch: await playCardSnapshots.replacement(chat, card, expectedDigest, resolvedWorldBook), digest: status.digest }
     },
   }) : null
+  if (mobileResourceEdits) effect(() => () => mobileResourceEdits.close(), 'dsh-tavern: close mobile resource edits')
   async function ensureNativeSystemPrefix(session, chat) {
     // Rebuilding the snapshot persists the complete Chat; a bounded history cannot.
     if (isScopedMessages(chat?.messages) && playCardSnapshots.settled(chat) === undefined) chat = await chatForSession(session.id)
@@ -3587,6 +3625,9 @@ export async function apply(ctx, config = {}) {
     if (configuredCompactionEngines.has(engine)) return engine
     configuredCompactionEngines.add(engine)
     const dispose = installCompactionPolicy(engine, async (target, trigger, signal, fallback, forced) => {
+      // compactNow is the explicit manual path. Never change the native surface
+      // from pressure/overflow: the host retries overflow only after surface progress.
+      if (mobileBasic) return null
       if (trigger !== 'context-overflow') return compactionPolicyFor(target, trigger, signal, fallback, forced)
       overflowingCompactions.add(target.session.id)
       try { return await compactionPolicyFor(target, trigger, signal, fallback, forced) }
@@ -4767,7 +4808,7 @@ export async function apply(ctx, config = {}) {
       }
       // Only typed resource references participate. Story prose is never scanned
       // for path-looking text, rewritten, or treated as a filesystem address.
-      const resourcePaths = [args?.path, args?.cardPath, args?.source?.path, args?.source?.cardPath,
+      const resourcePaths = [args?.path, args?.cardPath, args?.targetPath, args?.source?.path, args?.source?.cardPath,
         ...(Array.isArray(args?.sources) ? args.sources.flatMap(source => [source?.path, source?.cardPath]) : [])]
         .filter(value => typeof value === 'string')
       for (const resourcePath of resourcePaths) if (!await isMobileSaveResourceVisible(resourcePath)) {
@@ -4802,7 +4843,14 @@ export async function apply(ctx, config = {}) {
       if (method === 'submitMobileResourceEdit' || method === 'queryMobileResourceEdit') {
         const owner = str(args?.sessionId) || str(args?.request?.sessionId) || 'resources'
         const payload = args?.request?.payload || {}
-        for (const resourcePath of [payload.sourcePath, payload.targetPath, ...(Array.isArray(payload.sources) ? payload.sources.map(source => source?.path).filter(Boolean) : [])]) {
+        if (method === 'submitMobileResourceEdit') {
+          const expectedOwner = args?.request?.kind === 'resource.applyToGame' ? payload.sessionId : 'resources'
+          if (owner !== expectedOwner || (expectedOwner !== 'resources' && args?.request?.target?.sessionId !== owner)) {
+            throw Object.assign(new Error('资源操作与当前会话不匹配'), { code: 'MOBILE_RESOURCE_TARGET' })
+          }
+        }
+        for (const resourcePath of [payload.sourcePath, payload.targetPath, payload.source?.path, payload.source?.cardPath,
+          ...(Array.isArray(payload.sources) ? payload.sources.flatMap(source => [source?.path, source?.cardPath]) : [])].filter(Boolean)) {
           if (!await isMobileSaveResourceVisible(resourcePath)) {
             throw Object.assign(new Error('该导入资源尚未发布'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
           }

@@ -17861,8 +17861,11 @@ function bindTavernFontZoom(node, win) {
 						&& update.tokenBudget === undefined && update.scanDepth === undefined && update.recursiveScanning === undefined;
 					if (unchanged) { setMobileNotice("没有需要保存的修改"); return; }
 					if (mode === "original" && !await askConfirm("确认修改原件世界书？\n\n" + bookDiffLines(update).join("\n") + "\n\n若世界书已被其他端修改，本次保存会冲突；你的草稿会保留。")) return;
-					const version = mobileVersion;
+					let version = mobileVersion;
 					if (!version) { setError("正在读取世界书版本，请稍后重试"); return; }
+                    const latest = await tavernMobileWorldbookVersion(props.record.source);
+                    if (latest.digest !== version.digest) throw new Error("世界书已被修改，请刷新核对；草稿已保留");
+                    version = { ...version, version: latest.version };
 					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.worldbookSave", target: { version: version.version },
 						payload: { mode: mode, source: props.record.source, expectedDigest: version.digest, update: update } });
 					setMobileNotice(mode === "copy" ? "已另存副本世界书" : "已修改原件世界书");
@@ -18583,6 +18586,7 @@ function bindTavernFontZoom(node, win) {
 				return null;
 			}
 			function loadScript() {
+				if (phoneMode) { setScript(null); setScriptError(""); return; }
 				if (!cardPath) return;
 				call("getScriptInfo", { path: cardPath }).then(function (result) {
 					const currentScript = result.script || null;
@@ -18697,8 +18701,11 @@ function bindTavernFontZoom(node, win) {
 					const patch = draftPatch();
 					if (!Object.keys(patch).length) { setMobileNotice("没有需要保存的修改"); return; }
 					if (mode === "original" && !await askConfirm("确认修改原件？\n\n" + cardDiffLines(patch).join("\n") + "\n\n若原件已被其他端修改，本次保存会冲突；你的草稿会保留。")) return;
-					const version = mobileVersion;
+					let version = mobileVersion;
 					if (!version) { setError("正在读取人物卡版本，请稍后重试"); return; }
+                    const latest = await tavernMobileCardVersion(cardPath);
+                    if (latest.digest !== version.digest) throw new Error("人物卡已被修改，请刷新核对；草稿已保留");
+                    version = { ...version, version: latest.version };
 					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.cardSave", target: { version: version.version },
 						payload: { mode: mode, sourcePath: cardPath, expectedDigest: version.digest, patch: patch } });
 					setMobileEditing(false);
@@ -20101,7 +20108,11 @@ function bindTavernFontZoom(node, win) {
 				if (cardUpdateBusy || !view?.cardUpdate || view.cardUpdate.error) return;
 				if (!await askConfirm("加载人物卡和世界书的最新变化？\n\n重新加载会破坏提示词缓存，增加下一轮的 Token 费用和等待时间。")) return;
 				setCardUpdateBusy(true); setCardUpdateError("");
-				try { await rpc("applyUpdatedCard", { digest: view.cardUpdate.digest }, props.sessionId); liveTavernView.invalidate(props.sessionId); }
+				try {
+                    if (TAVERN_HARMONY_BASIC) await tavernRunMobileApplyToGame({ sessionId: props.sessionId, mode: "card", targetPath: view.card.path });
+                    else await rpc("applyUpdatedCard", { digest: view.cardUpdate.digest }, props.sessionId);
+                    liveTavernView.invalidate(props.sessionId);
+                }
 				catch (error) { setCardUpdateError(String(error.message || error)); }
 				finally { setCardUpdateBusy(false); }
 			}

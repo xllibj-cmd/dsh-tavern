@@ -142,7 +142,7 @@ test('cardSave copy 建立新身份、不覆盖同名、保留头像与静态元
   assert.equal(h.cards.size, 2)
   await assert.rejects(h.service.commit({ ...request, payload: { ...request.payload, patch: { description: '不同' } } }), { code: 'MOBILE_RESOURCE_CONFLICT' })
   await assert.rejects(h.service.commit(cardRequest('copy-name', { mode: 'copy', sourcePath: 'cards/lin.json', expectedDigest: (await h.service.cardVersion('cards/lin.json')).digest,
-    patch: { name: '林澈 副本' } })), { code: 'MOBILE_RESOURCE_NAME_TAKEN' })
+    patch: { name: '林澈 副本' } }, (await h.service.cardVersion('cards/lin.json')).version)), { code: 'MOBILE_RESOURCE_NAME_TAKEN' })
   assert.equal(h.cards.size, 2)
 })
 
@@ -248,7 +248,7 @@ test('applyToGame 预览后应用到当前游戏：快照/版本/下一轮生效
   const retry = await h.service.commit({ requestId: 'apply-1', kind: 'resource.applyToGame', target: preview.target,
     payload: { sessionId: 'game', mode: 'card', targetPath: edited, expectedGameDigest: preview.gameDigest, expectedResourceDigest: preview.resourceDigest } })
   assert.deepEqual(retry, applied)
-  assert.equal(chat._storageRevision, 8)
+  assert.equal(chat._storageRevision, 9) // Effect then durable native-projection acknowledgement.
   assert.deepEqual(await h.service.query('game', 'apply-1'), applied)
 })
 
@@ -331,4 +331,47 @@ test('聊天侧回执可恢复丢失的 journal 写入；查询未知身份返�
     payload: { sessionId: 'game', mode: 'card', targetPath: 'cards/lin.json', expectedGameDigest: preview.gameDigest, expectedResourceDigest: preview.resourceDigest } })
   assert.equal(second.status, 'completed')
   assert.equal(h.chat.cardContextRevision, 4)
+})
+
+test('原生投影失败不报告完成；重启查询只补投影，禁止重复应用', async t => {
+  const h = await fixture(t)
+  let syncs = 0
+  h.deps.synchronize = async () => { if (++syncs === 1) throw new Error('projection interrupted') }
+  const service = h.make()
+  t.after(() => service.close())
+  const preview = await service.previewApplyToGame({ sessionId: 'game', mode: 'card', targetPath: 'cards/lin.json' })
+  const request = { requestId: 'pending-projection', kind: 'resource.applyToGame', target: preview.target,
+    payload: { sessionId: 'game', mode: 'card', targetPath: 'cards/lin.json', expectedGameDigest: preview.gameDigest, expectedResourceDigest: preview.resourceDigest } }
+  await assert.rejects(service.commit(request), { code: 'MOBILE_RESOURCE_PROJECTION_PENDING' })
+  assert.equal(h.chat.mobileResourceReceipts[request.requestId].response.status, 'projecting')
+  const revision = h.chat.cardContextRevision
+  await service.close()
+  const resumed = h.make()
+  t.after(() => resumed.close())
+  assert.equal((await resumed.query('game', request.requestId)).status, 'completed')
+  assert.equal(h.chat.cardContextRevision, revision)
+  assert.equal(syncs, 2)
+  assert.equal((await resumed.commit(request)).status, 'completed')
+  assert.equal(syncs, 2)
+})
+
+test('资源目标跨会话绑定在写入前被拒绝', async t => {
+  const h = await fixture(t)
+  const preview = await h.service.previewApplyToGame({ sessionId: 'game', mode: 'card', targetPath: 'cards/lin.json' })
+  await assert.rejects(h.service.commit({ requestId: 'cross-game', kind: 'resource.applyToGame', target: { ...preview.target, sessionId: 'other' },
+    payload: { sessionId: 'game', mode: 'card', targetPath: 'cards/lin.json', expectedGameDigest: preview.gameDigest, expectedResourceDigest: preview.resourceDigest } }), { code: 'MOBILE_RESOURCE_TARGET' })
+})
+
+test('长期资源请求身份不裁剪，旧请求不会因新保存而再次执行', async t => {
+  const h = await fixture(t)
+  let first, firstResult
+  for (let index = 0; index < 70; index++) {
+    const version = await h.service.cardVersion('cards/lin.json')
+    const request = cardRequest('retained-' + index, { mode: 'original', sourcePath: 'cards/lin.json', expectedDigest: version.digest, patch: { description: 'edit-' + index } }, version.version)
+    const result = await h.service.commit(request)
+    if (index === 0) { first = request; firstResult = result }
+  }
+  assert.deepEqual(await h.service.query('resources', first.requestId), firstResult)
+  assert.deepEqual(await h.service.commit(first), firstResult)
+  assert.equal(h.cards.get('cards/lin.json').description, 'edit-69')
 })

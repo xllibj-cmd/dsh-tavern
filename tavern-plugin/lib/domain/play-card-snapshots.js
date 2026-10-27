@@ -132,12 +132,12 @@ export function createPlayCardSnapshots({ worldBooks, planner, readCard, writeCh
     return cardContentDigest({ card: cardContentDigest(card), worldbook: worldbookContentDigest(snapshot) })
   }
 
-  async function updateStatus(chat, card) {
+  async function updateStatus(chat, card, resolvedWorldBook) {
     const cardChanged = !chat.cardContentDigest || chat.cardContentDigest !== cardContentDigest(card)
     const migrations = (card?.extensions?.dsh_tavern?.stateMigrations || []).filter(plan => !chat.cardStateMigrationIds?.includes(plan.id)).flatMap(plan => plan.operations || []).map(op => op.op === 'move' ? op.from + ' → ' + op.path : op.op === 'convert' ? op.path + ' → ' + op.type : '删除 ' + op.path)
     const base = { legacy: !chat.cardContentDigest, cardChanged, migrations }
     try {
-      const snapshot = bookSnapshot(await liveBook(chat, card))
+      const snapshot = bookSnapshot(resolvedWorldBook === undefined ? await liveBook(chat, card) : resolvedWorldBook)
       const digest = updateDigest(card, snapshot)
       const previous = chat.worldbookLibraryDigest ?? chat.openingWorldbookSnapshot?.libraryDigest
       // Legacy snapshots may already contain local script writes. Without the
@@ -153,11 +153,11 @@ export function createPlayCardSnapshots({ worldBooks, planner, readCard, writeCh
     }
   }
 
-  async function replacement(chat, card, expectedDigest) {
+  async function replacement(chat, card, expectedDigest, resolvedWorldBook) {
     // Explicit user consent replaces the live book snapshot as well as the card
     // prefix. Resolve without the old snapshot, and fail before publishing if
     // a binding is missing; never mark a partial refresh as successfully applied.
-    const worldBook = await liveBook(chat, card)
+    const worldBook = resolvedWorldBook === undefined ? await liveBook(chat, card) : resolvedWorldBook
     const openingWorldbookSnapshot = bookSnapshot(worldBook)
     if (expectedDigest !== undefined && expectedDigest !== updateDigest(card, openingWorldbookSnapshot)) {
       throw new Error('人物卡或世界书已再次修改，请刷新后确认')

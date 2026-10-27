@@ -388,7 +388,11 @@
 				if (cardUpdateBusy || !view?.cardUpdate || view.cardUpdate.error) return;
 				if (!await askConfirm("加载人物卡和世界书的最新变化？\n\n重新加载会破坏提示词缓存，增加下一轮的 Token 费用和等待时间。")) return;
 				setCardUpdateBusy(true); setCardUpdateError("");
-				try { await rpc("applyUpdatedCard", { digest: view.cardUpdate.digest }, props.sessionId); liveTavernView.invalidate(props.sessionId); }
+				try {
+                    if (TAVERN_HARMONY_BASIC) await tavernRunMobileApplyToGame({ sessionId: props.sessionId, mode: "card", targetPath: view.card.path });
+                    else await rpc("applyUpdatedCard", { digest: view.cardUpdate.digest }, props.sessionId);
+                    liveTavernView.invalidate(props.sessionId);
+                }
 				catch (error) { setCardUpdateError(String(error.message || error)); }
 				finally { setCardUpdateBusy(false); }
 			}

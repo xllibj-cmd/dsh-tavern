@@ -28,12 +28,15 @@ export function createMobileCompactionCheckpointStore({ dataRoot, now = Date.now
       if (bytes > limit) throw new Error(`恢复点 ${bytes} 字节超过 ${limit} 字节上限`)
       await ensureDirectory()
       const target = fileOf(sessionId), temporary = target + '.tmp-' + randomUUID()
-      await writeFile(temporary, JSON.stringify({ ...record, bytes, savedAt: now() }))
-      await rename(temporary, target)
+      try {
+        await writeFile(temporary, JSON.stringify({ ...record, bytes, savedAt: now() }))
+        await rename(temporary, target)
+      } finally { await rm(temporary, { force: true }).catch(() => {}) }
       return { bytes }
     },
     async load(sessionId) {
-      try { return JSON.parse(await readFile(fileOf(sessionId), 'utf8')) } catch { return null }
+      try { return JSON.parse(await readFile(fileOf(sessionId), 'utf8')) }
+      catch (cause) { if (cause.code === 'ENOENT') return null; throw new Error('压缩恢复点读取失败，已保留原文件', { cause }) }
     },
     async remove(sessionId) { await rm(fileOf(sessionId), { force: true }) },
     async usage() {

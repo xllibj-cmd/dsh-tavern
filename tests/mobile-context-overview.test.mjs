@@ -262,3 +262,48 @@ test('meter 返回 provider usage 锚点时作为实际用量透传', async () =
   assert.equal(overview.projection.measurementKind, 'usage')
   assert.deepEqual(overview.projection.usage, { inputTokens: 900, outputTokens: null, totalTokens: 950 })
 })
+
+for (const rounds of [100, 300, 1000]) test('长历史上下文分段保持完整且单次不超过32KiB：' + rounds + '轮', async t => {
+  const history = [stablePrefixEvent(0)]
+  for (let turn = 1; turn <= rounds; turn++) {
+    history.push(conversationEvent(history.length, 'user', '玩家输入' + turn, turn))
+    history.push(conversationEvent(history.length, 'assistant', '正文' + turn + '。'.repeat(200), turn))
+  }
+  const chat = CHAT()
+  chat.messages = Array.from({ length: rounds * 2 }, (_, index) => ({ turn: Math.floor(index / 2) + 1, role: index % 2 ? 'assistant' : 'user', text: '正文' + index }))
+  const { created } = service({ chat, session: fakeSession(history, { config: { provider: 'deepseek', model: 'chat' } }) })
+  const start = performance.now()
+  const listed = await created.sections({ sessionId: 'game' })
+  let bytes = 0
+  for (const section of listed.sections) {
+    let offset = 0
+    for (;;) {
+      const chunk = await created.readSection({ sessionId: 'game', sectionId: section.id, offset })
+      assert.ok(Buffer.byteLength(chunk.text) <= 32768)
+      bytes += Buffer.byteLength(chunk.text)
+      if (!chunk.truncated) break
+      assert.ok(chunk.nextOffset > offset)
+      offset = chunk.nextOffset
+    }
+  }
+  assert.ok(bytes > rounds * 200)
+  t.diagnostic(JSON.stringify({ scope: 'local-domain-only', rounds, bytes, durationMs: Math.round(performance.now() - start) }))
+})
+
+test('UTF8分页续读按字节偏移，不丢中文或拆开emoji', async () => {
+  const text = '城门🌸'.repeat(7000)
+  const history = [conversationEvent(0, 'user', text, 1)]
+  const { created } = service({ session: fakeSession(history, { config: { provider: 'deepseek', model: 'chat' } }) })
+  let offset = 0, restored = ''
+  for (;;) {
+    const chunk = await created.readSection({ sessionId: 'game', sectionId: 'retained', offset })
+    restored += chunk.text
+    assert.ok(chunk.bytes <= 32768)
+    assert.equal(chunk.text.includes('\ufffd'), false)
+    if (!chunk.truncated) break
+    assert.ok(chunk.nextOffset > offset)
+    offset = chunk.nextOffset
+  }
+  assert.ok(restored.includes(text))
+  await assert.rejects(created.readSection({ sessionId: 'game', sectionId: 'retained', offset: 1 }), { code: 'MOBILE_CONTEXT_RANGE' })
+})

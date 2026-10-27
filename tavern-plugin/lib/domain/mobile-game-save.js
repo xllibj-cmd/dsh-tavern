@@ -137,12 +137,22 @@ const checkpoint = record({ id: string, turn: number, beforeRevision: number, us
 const promptSnapshot = record({ schemaVersion: oneOf(1), text: string, version: string, rendered: string }, ['schemaVersion', 'text', 'version', 'rendered'])
 const trace = record({ ...fields('frameId chatId branchId operationId', string), basedOnRevision: integer, turn: integer, cardSystemPromptSnapshot: promptSnapshot })
 const sectionSource = record({ stage: oneOf('context-plan', 'player-input', 'preset'), sectionKind: string, index: integer, path: string, entryKey: string })
-const source = record({ kind: oneOf('user', 'model', 'plugin'), plugin: oneOf('dsh-tavern', '@deepseek-ai/dsh-system-prompt', 'dsh-tavern-failed-turn-cleanup', 'dsh-tavern-regeneration-abort', 'dsh-tavern-surface-restore', 'dsh-tavern-regen'),
+const sourceShape = record({ kind: oneOf('user', 'model', 'plugin'), plugin: oneOf('dsh-tavern', '@deepseek-ai/dsh-system-prompt', 'dsh-tavern-failed-turn-cleanup', 'dsh-tavern-regeneration-abort', 'dsh-tavern-surface-restore', 'dsh-tavern-regen'),
   provider: string, model: string,
   form: oneOf('foreground-frame', 'worldbook-snapshot', 'card-system-prompt-update', 'synthetic-trajectory', 'snapshot', 'session-prefix', 'instructions', 'catalog', 'notice', 'recall', 'relay'), summary: string, version: oneOf(1), trace,
   sections: list(record({ name: string, text: string, source: sectionSource }, ['name', 'text'])),
   worldbookSnapshot: record({ schemaVersion: integer, text: string, version: string, rendered: string })
 }, ['kind'])
+function source(value, path) {
+  if (own(value, 'kind') === 'plugin' && ['compact', 'dsh-compaction-basic'].includes(own(value, 'plugin'))) {
+    // Keep the model-visible summary marker, never the old device's operation IDs.
+    const projected = record({ kind: oneOf('plugin'), plugin: oneOf('compact', 'dsh-compaction-basic') },
+      ['kind', 'plugin'], ['compactionId', 'sourceCommandId'])(value, path)
+    projected.plugin = 'compact'
+    return projected
+  }
+  return sourceShape(value, path)
+}
 const block = record({ type: oneOf('text', 'reasoning'), text: string }, ['type', 'text'])
 const messageShape = record({ id: string, role: oneOf('user', 'assistant', 'system'), content: list(block), source,
   turn: integer, step: integer, tavernRestoredSurfaceSeqs: list(integer) }, ['id', 'role', 'content'])
@@ -254,6 +264,7 @@ function titleSource(value, path) {
     : record({ kind: oneOf('user', 'fallback') }, ['kind'])(value, path)
 }
 const redactedTitleRequestType = 'dsh-tavern/mobile-save-redacted-title-request-v1'
+const redactedCompactionType = 'dsh-tavern/mobile-save-redacted-compaction-v1'
 const eventSchemas = {
   'user/message': message,
   'assistant/message': record({ turn: integer, step: integer, message, stream: list(streamRecord), usage, interrupted: oneOf(true), tavernRestoredSurfaceSeqs:list(integer) }, ['turn', 'step', 'message']),
@@ -270,12 +281,23 @@ const eventSchemas = {
   // their first turn. Never import an arbitrary preset/plugin composition.
   'agent-preset/selected': record({ agentPreset: oneOf('tavern') }, ['agentPreset']),
   'session/title': record({ title: string, messageSeqs: list(integer), source: titleSource }, ['title', 'messageSeqs', 'source']),
+  [redactedCompactionType]: record({ version: oneOf(1) }, ['version']),
   [redactedTitleRequestType]: record({ version: oneOf(1) }, ['version']),
   'session/end-seed': record({ inherited: oneOf(true) }),
   'dsh-tavern/required-session-patch-v1': record({version:oneOf(1),hostVersion:oneOf('0.1.5-rc.2')},['version','hostVersion'])
 }
 function event(value, path) {
   const base = record({ seq: integer, ts: number, time: integer, ignorable: oneOf(true), type: string, intent, surfaceOp, sourceEventSeqs: list(integer) }, ['seq', 'type'], ['data'])(value, path)
+  if (['compaction/start', 'compaction/summary', 'compaction/end'].includes(base.type)) {
+    if (base.intent !== undefined || base.surfaceOp !== undefined || base.sourceEventSeqs !== undefined) fail(path, 'compaction log must be log-only')
+    // Preserve seq references; do not inspect summary call provenance/raw outputs.
+    // The effective summary is already in the replacement user/message.
+    base.type = redactedCompactionType
+    base.ignorable = true
+    base.data = { version: 1 }
+    return base
+  }
+  if (base.type === redactedCompactionType && (base.ignorable !== true || base.intent !== undefined || base.surfaceOp !== undefined || base.sourceEventSeqs !== undefined)) fail(path, 'compaction marker must be ignorable and log-only')
   if (base.type === 'session/title-llm-request') {
     // Request logs are explicitly outside the backup boundary. Do NOT inspect
     // value.data, even its descriptor: it can contain prompts, routes or secrets.

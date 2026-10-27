@@ -1412,3 +1412,25 @@ test('local Guide/preference snapshots round-trip all revisions but never includ
  const legacy=readMobileGameSave(rezip(legacyFiles),options)
  assert.equal(legacy.manifest.mobileProjection.version,1,'v1 mobileProjection archives remain readable')
 })
+
+test('手机备份保留有效压缩摘要，排除压缩请求日志与旧执行身份', () => {
+  const input = fixture()
+  for (const [index, type] of ['compaction/start','compaction/summary','compaction/end'].entries()) {
+    const data = {}
+    Object.defineProperty(data, 'rawOutput', { enumerable: true, get() { throw new Error('must not read request log') } })
+    input.session.events.push({ seq: index + 1, type, data })
+  }
+  input.session.events.push({ seq: 4, type: 'user/message', data: { id: 'summary-message', role: 'user', content: [{ type: 'text', text: '有效摘要' }],
+    source: { kind: 'plugin', plugin: 'compact', compactionId: 'old-execution', sourceCommandId: 'old-command' } },
+    intent: { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 }, sourceEventSeqs: [0,1,2] } })
+  input.chat.mobileCompaction = { checkpointSecret: 'never-include-checkpoint' }
+  const saved = projectMobileGameSave(input, options)
+  const serialized = JSON.stringify(saved)
+  assert.ok(serialized.includes('有效摘要'))
+  assert.ok(!serialized.includes('old-execution'))
+  assert.ok(!serialized.includes('old-command'))
+  assert.ok(!serialized.includes('never-include-checkpoint'))
+  assert.equal(saved.session.events[2].ignorable, true)
+  assert.equal(saved.session.events[4].data.source.plugin, 'compact')
+  validateMobileGameSave(saved, options)
+})
