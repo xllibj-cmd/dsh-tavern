@@ -114,7 +114,11 @@ export function createBackgroundTaskCoordinator(options = {}) {
     const begun = await serialize(chatId, async function () {
       if (role === 'candidate' && store.readRecoveryState) {
         const state = await store.readRecoveryState(chatId)
-        if (state) chat = {...chat,...state}
+        // Recovery metadata is a normalized *partial* Chat: its placeholder
+        // messages/default fields must never overwrite the prepared story.
+        // Equal storage revision proves the caller snapshot is still current;
+        // otherwise reload authoritative state before CAS/semantic guards.
+        if (state && state._storageRevision !== chat._storageRevision) chat = await store.readChat(chatId) ?? chat
       }
       let fast = (input.reuseSnapshot === true && requestId === '' || role === 'candidate' && store.readRecoveryState) && store.patchChat && Number.isSafeInteger(chat?._storageRevision)
         && chat.timeline?.schemaVersion === 1 && !Object.values(chat.timeline.operations || {}).some(op => op?.kind === 'body' && op.status === 'foreground-completed')

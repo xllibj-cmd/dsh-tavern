@@ -12,9 +12,10 @@ import {createChatJournalStore} from '../tavern-plugin/lib/domain/chat-journal-s
 import {createStoryTimeline} from '../tavern-plugin/lib/domain/story-timeline.js'
 import {createBackgroundTaskCoordinator} from '../tavern-plugin/lib/domain/background-task-coordinator.js'
 import {createContextPlanner} from '../tavern-plugin/lib/domain/context-planner.js'
+import {createTaskStateReader} from '../tavern-plugin/lib/domain/task-state-reader.js'
 import {prompt} from '../tavern-plugin/lib/prompt-catalog.js'
 
-async function harness(t,{mobileBasic=true}={}) {
+async function harness(t,{mobileBasic=true,productionFast=false}={}) {
   assert.ok(process.env.DSH_BOOT_MODULE,'pinned DSH_BOOT_MODULE is required')
   const bootUrl=pathToFileURL(process.env.DSH_BOOT_MODULE),requireHost=createRequire(bootUrl)
   const hooks=registerHooks({resolve(name,context,next){if(name.startsWith('@deepseek-ai/'))try{return {url:pathToFileURL(requireHost.resolve(name)).href,shortCircuit:true}}catch{}return next(name,context)}})
@@ -50,6 +51,10 @@ async function harness(t,{mobileBasic=true}={}) {
     await ctx.sessions.flush(parent.agent.session)
     runner=createBackgroundAgentRunner({agents:ctx.agents,flushSession:session=>ctx.sessions.flush(session)})
     const store={readChat:id=>db.read(id),writeChat:(chat,meta)=>db.write(chat,meta),updateChat:(id,fn,meta)=>db.update(id,fn,meta),chatForSession:()=>db.read('game'),readCard:async()=>({name:'Synthetic',description:'STATIC_CARD_CONTEXT'})}
+    if(productionFast) {
+      const reader=createTaskStateReader({readSlice:db.readSlice,readState:db.readSessionState})
+      store.readRecoveryState=reader.read; store.patchChat=db.patch
+    }
     coordinator=createBackgroundTaskCoordinator({store,timeline:createStoryTimeline()})
     generator=createCandidateGenerator({mobileBasic,store,tasks:coordinator,planner:createContextPlanner({prompt}),prompt,backgroundTasks:async()=>({characterDesign:false}),model:{selection:()=>({provider:'candidate-fixture',model:'text'}),async runCandidate(input){runInputs.push(input);const result=await runner.run(input);const session=ctx.sessions.get(result.traceSessionId);if(session)await ctx.sessions.flush(session);return result}},logger:{warn(){},error(){}}})
     service=createCandidateTasks({chats:{read:id=>db.read(id),write:(chat,meta)=>db.write(chat,meta),forSession:()=>db.read('game')},generator,backgroundTasks:coordinator,sessions:{runtimeGeneration:'synthetic',isLive:()=>true,projectionRevision:()=>1}})
@@ -176,4 +181,17 @@ test('mobile upgrade ignores an already-persisted shared background participant 
   assert.doesNotMatch(JSON.stringify(h.requests.at(-1).messages),/OLD_BATCH_SENTINEL_1/)
   assert.match(JSON.stringify(h.requests.at(-1).messages),/NEW_MOBILE_REQUIREMENT/)
   assert.equal((await h.read()).timeline.participants.background.sessionId,previous.traceSessionId,'ephemeral candidate must not replace the shared participant identity')
+})
+
+
+test('mobile production task-state fast path preserves authoritative history during candidate admission',async t=>{
+  const h=await harness(t,{productionFast:true})
+  // First operation initializes the timeline, then real production takes the narrow fast path.
+  await h.generator.generate({...input,requestId:'initialize-fast'})
+  const before=await h.read()
+  const next=await h.generator.generate({...input,requestId:'refresh-fast',guidance:'CURRENT_FAST_REQUIREMENT'})
+  assert.equal(next.choices.length,5)
+  assert.equal(h.requests.length,2)
+  assert.match(JSON.stringify(h.requests.at(-1).messages),/AUTHORITATIVE_STORY_ONLY/)
+  assert.deepEqual((await h.read()).messages,before.messages)
 })
