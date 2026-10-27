@@ -1,3 +1,21 @@
+		// ===== v27 手机资源编辑（feature C）=====
+		// dsh-tavern-mobile-resource-client-support: 手机端保存/应用复用 card-library.js
+		// 顶部定义的 tavernSubmitMobileResource / tavernMobileWorldbookVersion /
+		// tavernRunMobileApplyToGame（同一打包作用域，函数声明提升）。
+		// 与 mobile-capabilities.js 的 staticEntryExtensions 对齐：这些条目扩展在手机端
+		// 视为静态只读数据；其余执行/未知扩展仅展示，不可编辑。
+		const TAVERN_PHONE_STATIC_ENTRY_EXTENSIONS = new Set([
+			"position", "depth", "role", "display_index", "displayIndex", "probability", "use_probability", "useProbability",
+			"selective_logic", "selectiveLogic", "case_sensitive", "caseSensitive", "match_whole_words", "matchWholeWords",
+			"scan_depth", "scanDepth", "exclude_recursion", "excludeRecursion", "prevent_recursion", "preventRecursion",
+			"delay_until_recursion", "delayUntilRecursion", "sticky", "cooldown", "delay", "group", "group_override",
+			"groupOverride", "group_weight", "groupWeight", "use_group_scoring", "useGroupScoring", "automation_id",
+			"automationId", "vectorized", "match_persona_description", "matchPersonaDescription",
+			"match_character_description", "matchCharacterDescription", "match_character_personality",
+			"matchCharacterPersonality", "match_character_depth_prompt", "matchCharacterDepthPrompt", "match_scenario",
+			"matchScenario", "match_creator_notes", "matchCreatorNotes"
+		]);
+
 		function groupWorldBookEditorEntries(entries, query) {
 			const groups = { constant: [], dynamic: [] };
 			const needle = String(query || "").trim().toLocaleLowerCase();
@@ -67,6 +85,13 @@
 			const [draft, setDraft] = React.useState(function () { return JSON.parse(JSON.stringify(initial)); });
 			const [busy, setBusy] = React.useState(false);
 			const [error, setError] = usePersistentError("世界书编辑");
+			// v27 手机资源编辑：另存副本为默认，修改原件需差异确认；动态/未知字段只读。
+			const phoneMode = typeof TAVERN_HARMONY_BASIC !== "undefined" && TAVERN_HARMONY_BASIC;
+			const [mobileBusy, setMobileBusy] = React.useState(false);
+			const [mobileNotice, setMobileNotice] = React.useState("");
+			const [applyBusy, setApplyBusy] = React.useState(false);
+			// expectedDigest 绑定用户看到的那份世界书，而不是点击保存时的最新版本。
+			const [mobileVersion, setMobileVersion] = React.useState(null);
 			const [query, setQuery] = React.useState("");
 			// Large books (600+ entries) mount ~75 controls per entry; only open entries mount their form.
 			const [openRefs, setOpenRefs] = React.useState(function () { return new Set(); });
@@ -82,6 +107,13 @@
 			// The library reloads a clean draft when the book changes elsewhere (e.g. the
 			// card Agent edited it); unsaved edits are never overwritten.
 			React.useEffect(function () { setDraft(JSON.parse(JSON.stringify(initial))); if (props.onDirty) props.onDirty(false); }, [props.record.view]);
+			const mobileSourceKey = JSON.stringify(props.record.source);
+			React.useEffect(function () {
+				if (!phoneMode) return;
+				let active = true;
+				tavernMobileWorldbookVersion(props.record.source).then(function (version) { if (active) setMobileVersion(version); }, function () { if (active) setMobileVersion(null); });
+				return function () { active = false; };
+			}, [mobileSourceKey, phoneMode]);
 			function editDraft(next) { setDraft(next); if (props.onDirty) props.onDirty(true); }
 			const h = React.createElement;
 			function updateEntry(index, patch) {
@@ -118,28 +150,81 @@
 					groupOverride: entry.groupOverride, groupWeight: entry.groupWeight, useGroupScoring: entry.useGroupScoring, delayUntilRecursion: entry.delayUntilRecursion,
 				};
 			}
+			function buildUpdate() {
+				const before = new Map((initial.entries || []).map(function (entry) { return [entry.ref, entry]; }));
+				const after = new Map((draft.entries || []).filter(function (entry) { return !String(entry.ref).startsWith("new:"); }).map(function (entry) { return [entry.ref, entry]; }));
+				const operations = [];
+				before.forEach(function (_entry, ref) { if (!after.has(ref)) operations.push({ op: "delete", ref: ref }); });
+				(draft.entries || []).forEach(function (entry) {
+					const patch = entryPatch(entry);
+					if (String(entry.ref).startsWith("new:")) operations.push({ op: "add", entry: patch });
+					else if (JSON.stringify(patch) !== JSON.stringify(entryPatch(before.get(entry.ref)))) operations.push({ op: "update", ref: entry.ref, patch: patch });
+				});
+				const update = { operations: operations };
+				if (draft.displayName !== initial.displayName) update.name = draft.displayName;
+				if (draft.description !== initial.description) update.description = draft.description;
+				if (draft.tokenBudget !== initial.tokenBudget) update.tokenBudget = draft.tokenBudget;
+				if (draft.scanDepth !== initial.scanDepth) update.scanDepth = draft.scanDepth;
+				if (draft.recursiveScanning !== initial.recursiveScanning) update.recursiveScanning = draft.recursiveScanning;
+				return update;
+			}
+			function bookDiffLines(update) {
+				const before = new Map((initial.entries || []).map(function (entry) { return [entry.ref, entry]; }));
+				const lines = (update.operations || []).map(function (operation) {
+					if (operation.op === "delete") return "· 删除条目：" + ((before.get(operation.ref) || {}).comment || operation.ref);
+					if (operation.op === "add") return "· 新增条目：" + ((operation.entry || {}).comment || "新条目");
+					return "· 修改条目：" + ((before.get(operation.ref) || {}).comment || operation.ref);
+				});
+				if (update.name !== undefined) lines.push("· 世界书名称：" + (initial.displayName || "") + " → " + update.name);
+				if (update.description !== undefined) lines.push("· 说明已修改");
+				if (update.tokenBudget !== undefined) lines.push("· Token 预算 → " + update.tokenBudget);
+				if (update.scanDepth !== undefined) lines.push("· 扫描深度 → " + update.scanDepth);
+				if (update.recursiveScanning !== undefined) lines.push("· 递归扫描 → " + update.recursiveScanning);
+				return lines;
+			}
 			async function save() {
 				setBusy(true); setError("");
 				try {
-					const before = new Map((initial.entries || []).map(function (entry) { return [entry.ref, entry]; }));
-					const after = new Map((draft.entries || []).filter(function (entry) { return !String(entry.ref).startsWith("new:"); }).map(function (entry) { return [entry.ref, entry]; }));
-					const operations = [];
-					before.forEach(function (_entry, ref) { if (!after.has(ref)) operations.push({ op: "delete", ref: ref }); });
-					(draft.entries || []).forEach(function (entry) {
-						const patch = entryPatch(entry);
-						if (String(entry.ref).startsWith("new:")) operations.push({ op: "add", entry: patch });
-						else if (JSON.stringify(patch) !== JSON.stringify(entryPatch(before.get(entry.ref)))) operations.push({ op: "update", ref: entry.ref, patch: patch });
-					});
-					const update = { operations: operations };
-					if (draft.displayName !== initial.displayName) update.name = draft.displayName;
-					if (draft.description !== initial.description) update.description = draft.description;
-					if (draft.tokenBudget !== initial.tokenBudget) update.tokenBudget = draft.tokenBudget;
-					if (draft.scanDepth !== initial.scanDepth) update.scanDepth = draft.scanDepth;
-					if (draft.recursiveScanning !== initial.recursiveScanning) update.recursiveScanning = draft.recursiveScanning;
+					const update = buildUpdate();
 					const result = await rpc("updateWorldBook", { source: props.record.source, update: update }, props.sessionId);
 					props.onSaved(result); notifyTavernDataChanged(["worldbooks", "cards"], "worldbooks");
 				} catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
+			}
+			// 手机端保存：副本默认不改原件；原件修改前必须核对差异。冲突时草稿保留。
+			async function mobileSave(mode) {
+				if (mobileBusy) return;
+				setMobileBusy(true); setError(""); setMobileNotice("");
+				try {
+					const update = buildUpdate();
+					const unchanged = !update.operations.length && update.name === undefined && update.description === undefined
+						&& update.tokenBudget === undefined && update.scanDepth === undefined && update.recursiveScanning === undefined;
+					if (unchanged) { setMobileNotice("没有需要保存的修改"); return; }
+					if (mode === "original" && !await askConfirm("确认修改原件世界书？\n\n" + bookDiffLines(update).join("\n") + "\n\n若世界书已被其他端修改，本次保存会冲突；你的草稿会保留。")) return;
+					const version = mobileVersion;
+					if (!version) { setError("正在读取世界书版本，请稍后重试"); return; }
+					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.worldbookSave", target: { version: version.version },
+						payload: { mode: mode, source: props.record.source, expectedDigest: version.digest, update: update } });
+					setMobileNotice(mode === "copy" ? "已另存副本世界书" : "已修改原件世界书");
+					if (mode === "copy" && record.result.source && props.onCopied) await props.onCopied(record.result.source);
+					else props.onSaved(record.result.worldBook || { source: props.record.source, view: initial });
+					notifyTavernDataChanged(["worldbooks", "cards"], "mobile-resource");
+				} catch (err) {
+					// 传输中断会被全局错误中心过滤；用可见状态告诉用户操作待确认。
+					const message = String(err && err.message || err);
+					if (/failed to fetch|networkerror|load failed/i.test(message)) setMobileNotice("网络中断，操作已提交但结果待确认；再次点击同一操作会先查询原请求。");
+					else setError(message);
+				}
+				finally { setMobileBusy(false); }
+			}
+			async function applyToGame() {
+				if (applyBusy || !props.sessionId) return;
+				setApplyBusy(true); setError(""); setMobileNotice("");
+				try {
+					const record = await tavernRunMobileApplyToGame({ sessionId: props.sessionId, mode: "worldbook", sources: [props.record.source] });
+					if (record) setMobileNotice("已应用到当前游戏，下一轮生成生效");
+				} catch (err) { setError(String(err && err.message || err)); }
+				finally { setApplyBusy(false); }
 			}
 			function textList(value) { return (value || []).join(", "); }
 			function parseList(value) { return String(value || "").split(/[,，\n]/).map(function (item) { return item.trim(); }).filter(Boolean); }
@@ -196,6 +281,7 @@
 						)
 						),
 						),
+						phoneMode ? phoneReadonlyExtensionRow(entry) : null,
 						h("div", { className: "dsh-tavern-worldbook-danger-zone" },
 							h("button", { className: "dsh-tavern-worldbook-del", onClick: function () { removeEntry(index); } }, "删除条目")
 						)
@@ -207,6 +293,17 @@
 					h("div", { className: "dsh-tavern-worldbook-group-head" }, h("b", null, label + " · " + items.length), h("span", null, description)),
 					items.length ? items.map(function (item) { return entryRow(item.entry, item.index); }) : h("div", { className: "dsh-tavern-worldbook-empty" }, "暂无" + label)
 				);
+			}
+			function phoneReadonlyExtensionRow(entry) {
+				const extensions = entry.rawEntry && typeof entry.rawEntry.extensions === "object" && !Array.isArray(entry.rawEntry.extensions) ? entry.rawEntry.extensions : {};
+				const dynamicKeys = Object.keys(extensions).filter(function (key) { return !TAVERN_PHONE_STATIC_ENTRY_EXTENSIONS.has(key); });
+				if (!dynamicKeys.length) return null;
+				return h("details", { className: "dsh-tavern-worldbook-entry-settings" },
+					h("summary", null, "动态/未知字段 · " + dynamicKeys.length + " · 只读"),
+					h("p", { className: "dsh-tavern-card-field-hint" }, "手机端仅支持静态世界书内容；以下执行或未知扩展保持原样、原样保存，只能在桌面端编辑。"),
+					dynamicKeys.map(function (key) {
+						return h("pre", { key: key, className: "dsh-tavern-regex-code" }, key + ": " + JSON.stringify(extensions[key]).slice(0, 400));
+					}));
 			}
 			const entryGroups = groupWorldBookEditorEntries(draft.entries, deferredQuery);
 			return h("div", { className: "dsh-tavern-library" },
@@ -224,7 +321,13 @@
 					entryGroup("常驻条目", "始终进入上下文", entryGroups.constant),
 					entryGroup("非常驻条目", "按触发词匹配", entryGroups.dynamic),
 					error ? h("div", { className: "dsh-card-error" }, error) : null,
-					h("div", { className: "dsh-tavern-worldbook-editor-actions" }, h("button", { className: "dsh-card-primary", disabled: busy, onClick: save }, busy ? "保存中…" : "保存世界书"))
+					mobileNotice ? h("div", { className: "dsh-tavern-question-sub", role: "status" }, mobileNotice) : null,
+					h("div", { className: "dsh-tavern-worldbook-editor-actions" },
+						phoneMode ? h(React.Fragment, null,
+							h("button", { className: "dsh-card-primary", disabled: busy || mobileBusy, onClick: function () { mobileSave("copy"); } }, mobileBusy ? "保存中…" : "另存副本"),
+							h("button", { className: "dsh-tavern-btn", disabled: busy || mobileBusy, onClick: function () { mobileSave("original"); } }, "修改原件"),
+							props.sessionId ? h("button", { className: "dsh-tavern-btn", disabled: applyBusy, onClick: applyToGame }, applyBusy ? "正在应用…" : "应用到当前游戏") : null)
+						: h("button", { className: "dsh-card-primary", disabled: busy, onClick: save }, busy ? "保存中…" : "保存世界书"))
 				)
 			);
 		}
@@ -384,7 +487,7 @@
                         h("span", { className: "dsh-tavern-settings-switch" },
                             h("input", { type: "checkbox", role: "switch", checked: record.globalEnabled === true, disabled: busy, onChange: function (event) { toggleGlobal(event.target.checked); } }),
                             h("span", { className: "dsh-tavern-settings-track", "aria-hidden": "true" }))) : null,
-                    bindingPanel()), onSaved: function (result) { setRecord(result); refresh(); } });
+                    bindingPanel()), onSaved: function (result) { setRecord(result); refresh(); }, onCopied: async function (source) { draftDirty.current = false; await refresh(); await load(source); } });
 			}
 			function row(item) { const source = item.kind === "card" ? { kind: "card", cardPath: item.cardPath } : { kind: "standalone", path: item.path }; const resourcePath = item.kind === "card" ? item.cardPath : item.path; return h("div", { key: resourcePath, className: "dsh-tavern-card-pick-wrap" }, h("button", { className: "dsh-tavern-library-card", disabled: busy, onClick: function () { load(source); } }, h("b", null, item.name), h("span", null, (item.globalEnabled ? "全局生效 · " : "") + item.entryCount + " 条 · " + item.enabledCount + " 条启用" + (item.diagnostics ? " · " + item.diagnostics + " 个诊断" : "")), item.cardName ? h("span", null, "来自人物卡：" + item.cardName) : null), sessionMode === "card" ? h("button", { className: "dsh-tavern-resource-at", title: "在对话中引用", onClick: function () { props.appendMention("worldbook", resourcePath, item.name); } }, "在对话中引用") : null); }
 			function group(title, items) { return h("section", { className: "dsh-tavern-resource-group" }, h("div", { className: "dsh-tavern-resource-group-title" }, h("span", null, title + " · " + items.length)), items.length ? items.map(row) : h("div", { className: "dsh-tavern-status-empty" }, searchQuery.trim() ? "没有匹配的世界书" : "暂无")); }

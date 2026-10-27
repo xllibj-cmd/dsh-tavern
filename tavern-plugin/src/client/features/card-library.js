@@ -1,3 +1,128 @@
+		// ===== v27 手机资源编辑：共享提交层（本文件与 worldbook-library.js 共用） =====
+		// dsh-tavern-mobile-resource-client-support: 每个 owner 一个持久 outbox，走
+		// submitMobileResourceEdit / queryMobileResourceEdit，语义对齐 mobileGuidanceRpc：
+		// 丢响应时查询原请求身份；同类型不同内容先被“已查询上次”拦截，绝不冒用结果。
+		// worldbook-library.js 在同一打包作用域内复用这里的函数（声明提升，运行期调用）。
+		const tavernMobileResourceOutboxes = new Map();
+		function tavernMobileResourceClean(value) {
+			if (Array.isArray(value)) return value.map(tavernMobileResourceClean);
+			if (value && typeof value === "object") {
+				const result = {};
+				for (const key of Object.keys(value).sort()) if (value[key] !== undefined) result[key] = tavernMobileResourceClean(value[key]);
+				return result;
+			}
+			return value;
+		}
+		function tavernMobileResourceStable(value) {
+			if (Array.isArray(value)) return "[" + value.map(tavernMobileResourceStable).join(",") + "]";
+			if (value && typeof value === "object") return "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + tavernMobileResourceStable(value[key])).join(",") + "}";
+			return JSON.stringify(value);
+		}
+		// 版本字段在恢复写入后会合法前移；意图比较忽略 target.version，其余载荷必须逐字一致。
+		function tavernMobileResourceIntent(command) {
+			const target = Object.assign({}, command.target || {});
+			delete target.version;
+			return tavernMobileResourceStable({ kind: command.kind, target: target, payload: tavernMobileResourceClean(command.payload || {}) });
+		}
+		function tavernMobileResourceOutbox(owner) {
+			if (tavernMobileResourceOutboxes.has(owner)) return tavernMobileResourceOutboxes.get(owner);
+			const prefix = "dsh-tavern.mobile-resource.v1:" + encodeURIComponent(owner) + ":";
+			let owned = null;
+			const box = createDialogueOutbox({
+				read: async () => {
+					if (owned && localStorage.getItem(owned)) return JSON.parse(localStorage.getItem(owned));
+					const keys = [];
+					for (let index = 0; index < localStorage.length; index++) {
+						const key = localStorage.key(index);
+						if (key && key.startsWith(prefix)) keys.push(key);
+					}
+					owned = keys.sort()[0] || null;
+					return owned ? JSON.parse(localStorage.getItem(owned)) : null;
+				},
+				write: async (value, expectedRequestId) => {
+					if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(value)); }
+					else if (owned) {
+						const current = JSON.parse(localStorage.getItem(owned) || "null");
+						if (current && current.requestId === expectedRequestId) localStorage.removeItem(owned);
+						owned = null;
+					}
+				},
+				id: () => "mobile-resource-" + tavernRequestId(),
+				send: async envelope => {
+					const result = await rpc("submitMobileResourceEdit", { request: envelope }, owner);
+					return { command: { requestId: result.requestId, status: result.status }, mobileResource: result };
+				},
+				query: async identity => {
+					const result = await rpc("queryMobileResourceEdit", identity, owner);
+					return result && result.status ? { command: { requestId: result.requestId, status: result.status }, mobileResource: result } : null;
+				}
+			});
+			tavernMobileResourceOutboxes.set(owner, box);
+			return box;
+		}
+		async function tavernSubmitMobileResource(plan) {
+			const box = tavernMobileResourceOutbox(plan.owner);
+			const command = tavernMobileResourceClean({ sessionId: plan.owner, kind: plan.kind, target: plan.target, payload: plan.payload });
+			const pending = await box.restore();
+			if (pending) {
+				let recovered = await box.recover();
+				if (recovered && recovered.command && recovered.command.status === "pending" && pending.kind === command.kind) recovered = await box.resubmitOriginal();
+				const record = recovered && recovered.mobileResource;
+				if (!record || record.status !== "completed") throw new Error(record && record.errorCode || "上次资源操作待确认；已查询原请求。");
+				if (tavernMobileResourceIntent(pending) !== tavernMobileResourceIntent(command)) throw new Error("已查询上次资源操作；请核对其结果后，再重试当前操作。草稿未发送。");
+				return record;
+			}
+			let result = await box.submit(command);
+			if (result && result.command && result.command.status === "pending") result = await box.resubmitOriginal();
+			const record = result && result.mobileResource;
+			if (!record || record.status !== "completed") throw new Error(record && record.errorCode || "资源操作结果待确认；再次点击同一操作会查询原请求。");
+			return record;
+		}
+		async function tavernMobileCardVersion(path) { return await rpc("getMobileCardVersion", { path: path }); }
+		async function tavernMobileWorldbookVersion(source) { return await rpc("getMobileWorldbookVersion", { source: source }); }
+
+		// dsh-tavern-mobile-resource-apply-hook: 主线程会话菜单通过
+		// window.dispatchEvent(new CustomEvent("dsh-tavern-open-apply-resource-to-game",
+		//   { detail: { sessionId, mode: "card" | "worldbook", targetPath?, sources? } }))
+		// 打开“应用到当前游戏”流程。本特性负责预览、显式确认与持久提交（owner = sessionId）。
+		async function tavernRunMobileApplyToGame(detail) {
+			const sessionId = String(detail && detail.sessionId || "");
+			const mode = detail && detail.mode === "worldbook" ? "worldbook" : "card";
+			if (!sessionId) throw new Error("当前没有可应用的游玩会话");
+			const sources = mode === "worldbook" ? (Array.isArray(detail.sources) ? detail.sources : [detail.sources]).filter(Boolean) : undefined;
+			const targetPath = mode === "card" ? String(detail && detail.targetPath || "") : undefined;
+			if (mode === "card" && !targetPath) throw new Error("请选择要应用的人物卡");
+			if (mode === "worldbook" && (!sources || !sources.length)) throw new Error("请选择要应用的世界书");
+			const preview = await rpc("previewMobileResourceApply", { sessionId: sessionId, mode: mode, ...(mode === "card" ? { targetPath: targetPath } : { sources: sources }) }, sessionId);
+			const summary = preview.summary || {};
+			const lines = [];
+			const cardLabels = { name: "角色名称", description: "角色描述", personality: "性格", scenario: "场景设定", first_mes: "开场白", alternate_greetings: "备选开场白", mes_example: "对话示例", system_prompt: "系统提示", post_history_instructions: "历史后指令", creator_notes: "创作者备注", tags: "标签" };
+			((summary.card && summary.card.fields) || []).forEach(change => lines.push("· 人物卡 " + (cardLabels[change.field] || change.field) + "：" + (change.from || "（空）") + " → " + (change.to || "（空）")));
+			if (summary.card && summary.card.identityChange) lines.push("· 本局改用人物卡：" + summary.card.identityChange.from + " → " + summary.card.identityChange.to);
+			const entries = (summary.worldbook && summary.worldbook.entries) || {};
+			if (entries.added && entries.added.length) lines.push("· 世界书新增 " + entries.added.length + " 条：" + entries.added.map(item => item.title || item.ref).slice(0, 5).join("、"));
+			if (entries.removed && entries.removed.length) lines.push("· 世界书移除 " + entries.removed.length + " 条：" + entries.removed.map(item => item.title || item.ref).slice(0, 5).join("、"));
+			if (entries.changed && entries.changed.length) lines.push("· 世界书修改 " + entries.changed.length + " 条：" + entries.changed.map(item => item.title || item.ref).slice(0, 5).join("、"));
+			if (summary.worldbook && summary.worldbook.sourceChange) lines.push("· 世界书引用变化：" + JSON.stringify(summary.worldbook.sourceChange.from) + " → " + JSON.stringify(summary.worldbook.sourceChange.to));
+			lines.push("· 保留：Guide、长期偏好快照、消息历史、开场白与输入草稿");
+			lines.push("· 只影响下一轮及之后的生成，不改已有正文");
+			if (!await askTavernConfirm("应用到当前游戏？\n\n" + lines.join("\n") + "\n\n该操作不会写回资源库。")) return null;
+			const record = await tavernSubmitMobileResource({ owner: sessionId, kind: "resource.applyToGame", target: preview.target,
+				payload: { sessionId: sessionId, mode: mode, ...(mode === "card" ? { targetPath: targetPath } : { sources: sources }), expectedGameDigest: preview.gameDigest, expectedResourceDigest: preview.resourceDigest } });
+			notifyTavernDataChanged(["sessions"], "mobile-resource-apply");
+			return record;
+		}
+		function tavernInstallMobileResourceApplyHook() {
+			if (typeof window === "undefined" || window.__dshTavernMobileResourceApplyHook) return;
+			window.__dshTavernMobileResourceApplyHook = true;
+			window.addEventListener("dsh-tavern-open-apply-resource-to-game", event => {
+				void tavernRunMobileApplyToGame(event.detail).catch(error => {
+					window.dispatchEvent(new CustomEvent("dsh-tavern-resource-error", { detail: { message: String(error && error.message || error) } }));
+				});
+			});
+		}
+		tavernInstallMobileResourceApplyHook();
+
 		function createCardLibraryFeatureModule() {
 		function CardLibraryTab(props) {
             const askConfirm = useTavernConfirm(props.sessionId || props.scope?.sessionId);
@@ -145,7 +270,7 @@
 			const h = React.createElement;
 			if (selectedPath) {
 				if (!card) return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" }, h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: clearCard }, "← 返回人物卡库")), loading ? h("div", { className: "dsh-tavern-empty" }, "正在读取人物卡…") : error ? h("div", { className: "dsh-tavern-dock-error" }, error, h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")) : h("div", { className: "dsh-tavern-empty" }, "人物卡读取失败", h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")));
-				return h(React.Fragment, null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); } }));
+				return h(React.Fragment, null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
 			}
 			const visible = organization.visible;
 			// "@" quotes a card into the card workspace conversation; only there does it mean anything.
@@ -188,6 +313,14 @@
 			const worldBookDetailsRef = React.useRef(null);
 			const worldBookCatalogRequestRef = React.useRef(null);
 			const cardPath = props.view.card.path;
+			// v27 手机资源编辑：harmonyos-basic 下字段默认只读，编辑走持久资源命令。
+			const phoneMode = typeof TAVERN_HARMONY_BASIC !== "undefined" && TAVERN_HARMONY_BASIC;
+			const [mobileEditing, setMobileEditing] = React.useState(false);
+			const [mobileBusy, setMobileBusy] = React.useState(false);
+			const [mobileNotice, setMobileNotice] = React.useState("");
+			const [applyBusy, setApplyBusy] = React.useState(false);
+			// expectedDigest 绑定用户看到的那份卡：页面读取时的版本，而不是点击保存时的。
+			const [mobileVersion, setMobileVersion] = React.useState(null);
 			function call(method, args) { return rpc(method, args); }
 			function worldBookChoiceValue(item) {
 				if (!item) return "";
@@ -261,6 +394,12 @@
 				loadWorldBookBinding();
 			}, [cardPath]);
 			React.useEffect(function () {
+				if (!phoneMode || !cardPath) return;
+				let active = true;
+				tavernMobileCardVersion(cardPath).then(function (version) { if (active) setMobileVersion(version); }, function () { if (active) setMobileVersion(null); });
+				return function () { active = false; };
+			}, [cardPath, phoneMode]);
+			React.useEffect(function () {
 				function onWorldBookDataChanged(event) {
 					if (!tavernDataChangeAffects(event, ["worldbooks", "cards"])) return;
 					loadWorldBookBinding();
@@ -272,22 +411,66 @@
 				return function () { window.removeEventListener("dsh-tavern-data-changed", onWorldBookDataChanged); };
 			}, [cardPath]);
 			function field(name, value) { setDraft(Object.assign({}, draft, { [name]: value })); }
+			const CARD_FIELD_LABELS = { name: "角色名称", description: "角色描述", personality: "性格", scenario: "场景设定", first_mes: "开场白", alternate_greetings: "备选开场白", mes_example: "对话示例", system_prompt: "系统提示", post_history_instructions: "历史后指令", creator_notes: "创作者备注", tags: "标签" };
+			function draftPatch() {
+				const next = Object.assign({}, draft, { tags: draft.tags.split(/[,，]/).map(function (x) { return x.trim(); }).filter(Boolean), alternate_greetings: draft.alternate_greetings.split(/\n---+\n/).map(function (x) { return x.trim(); }).filter(Boolean) });
+				const source = props.view.card || {};
+				const baseline = {
+					name: source.name || "", tags: source.tags || [], description: source.description || "", personality: source.personality || "", scenario: source.scenario || "",
+					first_mes: source.first_mes || "", alternate_greetings: source.alternate_greetings || [], mes_example: source.mes_example || "", system_prompt: source.system_prompt || "",
+					post_history_instructions: source.post_history_instructions || "", creator_notes: source.creator_notes || ""
+				};
+				const patch = {};
+				Object.keys(next).forEach(function (key) { if (JSON.stringify(next[key]) !== JSON.stringify(baseline[key])) patch[key] = next[key]; });
+				return patch;
+			}
+			function cardDiffLines(patch) {
+				const source = props.view.card || {};
+				const brief = value => { const flat = JSON.stringify(value === undefined ? "" : value) || '""'; return flat.length > 60 ? flat.slice(0, 60) + "…" : flat; };
+				return Object.keys(patch).map(function (key) { return "· " + (CARD_FIELD_LABELS[key] || key) + "：" + brief(source[key]) + " → " + brief(patch[key]); });
+			}
 			async function save() {
 				setBusy(true); setError("");
 				try {
-					const next = Object.assign({}, draft, { tags: draft.tags.split(/[,，]/).map(function (x) { return x.trim(); }).filter(Boolean), alternate_greetings: draft.alternate_greetings.split(/\n---+\n/).map(function (x) { return x.trim(); }).filter(Boolean) });
-					const source = props.view.card || {};
-					const baseline = {
-						name: source.name || "", tags: source.tags || [], description: source.description || "", personality: source.personality || "", scenario: source.scenario || "",
-						first_mes: source.first_mes || "", alternate_greetings: source.alternate_greetings || [], mes_example: source.mes_example || "", system_prompt: source.system_prompt || "",
-						post_history_instructions: source.post_history_instructions || "", creator_notes: source.creator_notes || ""
-					};
-					const patch = {};
-					Object.keys(next).forEach(function (key) { if (JSON.stringify(next[key]) !== JSON.stringify(baseline[key])) patch[key] = next[key]; });
+					const patch = draftPatch();
 					const res = await call("updateCard", { path: cardPath, patch: patch });
 					props.onSaved(res.card);
 					notifyTavernDataChanged(["cards", "sessions"], "cards");
 				} catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
+			}
+			// 手机端保存：另存副本为默认；修改原件必须先核对差异摘要。冲突时草稿原样保留。
+			async function mobileSave(mode) {
+				if (mobileBusy) return;
+				setMobileBusy(true); setError(""); setMobileNotice("");
+				try {
+					const patch = draftPatch();
+					if (!Object.keys(patch).length) { setMobileNotice("没有需要保存的修改"); return; }
+					if (mode === "original" && !await askConfirm("确认修改原件？\n\n" + cardDiffLines(patch).join("\n") + "\n\n若原件已被其他端修改，本次保存会冲突；你的草稿会保留。")) return;
+					const version = mobileVersion;
+					if (!version) { setError("正在读取人物卡版本，请稍后重试"); return; }
+					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.cardSave", target: { version: version.version },
+						payload: { mode: mode, sourcePath: cardPath, expectedDigest: version.digest, patch: patch } });
+					setMobileEditing(false);
+					setMobileNotice(mode === "copy" ? "已另存副本：" + (String(record.result.path || "").split("/").pop() || record.result.name || "") : "已修改原件");
+					if (mode === "copy" && record.result.path && props.onCopied) await props.onCopied(record.result);
+					else if (record.result.card) props.onSaved(record.result.card);
+					notifyTavernDataChanged(["cards", "sessions"], "mobile-resource");
+				} catch (err) {
+					// 传输中断会被全局错误中心过滤；用可见状态告诉用户操作待确认。
+					const message = String(err && err.message || err);
+					if (/failed to fetch|networkerror|load failed/i.test(message)) setMobileNotice("网络中断，操作已提交但结果待确认；再次点击同一操作会先查询原请求。");
+					else setError(message);
+				}
+				finally { setMobileBusy(false); }
+			}
+			async function applyToGame() {
+				if (applyBusy || !props.sessionId) return;
+				setApplyBusy(true); setError(""); setMobileNotice("");
+				try {
+					const record = await tavernRunMobileApplyToGame({ sessionId: props.sessionId, mode: "card", targetPath: cardPath });
+					if (record) setMobileNotice("已应用到当前游戏，下一轮生成生效");
+				} catch (err) { setError(String(err && err.message || err)); }
+				finally { setApplyBusy(false); }
 			}
 			async function importScriptFile(file) {
 				if (!cardPath || !file) return;
@@ -360,11 +543,12 @@
 			function F(name, label, large) {
 				const value = draft[name] || "";
 				const empty = !String(value).trim();
+				const locked = phoneMode && !mobileEditing;
 				return React.createElement("div", { className: "dsh-tavern-card-field" + (empty ? " is-empty" : "") },
 					React.createElement("label", null, label),
 					name === "name" || name === "tags"
-						? React.createElement("input", { value: value, onChange: function (e) { field(name, e.target.value); } })
-						: React.createElement("textarea", { className: (large ? "large" : "") + (empty ? " is-empty" : ""), value: value, rows: empty ? (large ? 3 : 2) : undefined, onChange: function (e) { field(name, e.target.value); } })
+						? React.createElement("input", { value: value, disabled: locked, onChange: function (e) { field(name, e.target.value); } })
+						: React.createElement("textarea", { className: (large ? "large" : "") + (empty ? " is-empty" : ""), value: value, rows: empty ? (large ? 3 : 2) : undefined, disabled: locked, onChange: function (e) { field(name, e.target.value); } })
 				);
 			}
 			const h = React.createElement;
@@ -504,7 +688,17 @@
 					h("details", { className: "dsh-tavern-card-advanced", open: true }, h("summary", null, "基本信息"), F("name", "角色名称"), F("tags", "标签"), F("description", "角色描述", true), F("personality", "性格"), F("scenario", "场景设定"), F("first_mes", "开场白", true), F("alternate_greetings", "备选开场白（--- 分隔）"), F("system_prompt", "系统提示"), F("post_history_instructions", "历史后指令"), F("mes_example", "对话示例", true), F("creator_notes", "创作者备注")),
 					h(TavernLazyDetails, { className: "dsh-tavern-card-advanced", summary: h("summary", null, "扩展内容 · " + extensionCount + " 项"), render: extensionPanel }),
 					error ? h("div", { className: "dsh-card-error" }, error) : null,
-					h("div", { className: "dsh-tavern-card-save" }, h("button", { className: "dsh-card-primary", disabled: busy, onClick: save }, busy ? "保存中…" : "保存字段"))
+					mobileNotice ? h("div", { className: "dsh-tavern-question-sub", role: "status" }, mobileNotice) : null,
+					h("div", { className: "dsh-tavern-card-save" },
+						phoneMode ? h(React.Fragment, null,
+							!mobileEditing
+								? h("button", { className: "dsh-card-primary", onClick: function () { setMobileEditing(true); } }, "编辑")
+								: h(React.Fragment, null,
+									h("button", { className: "dsh-card-primary", disabled: busy || mobileBusy, onClick: function () { mobileSave("copy"); } }, mobileBusy ? "保存中…" : "另存副本"),
+									h("button", { className: "dsh-tavern-btn", disabled: busy || mobileBusy, onClick: function () { mobileSave("original"); } }, "修改原件"),
+									h("button", { className: "dsh-tavern-btn", disabled: busy || mobileBusy, onClick: function () { setMobileEditing(false); } }, "取消")))
+						: h("button", { className: "dsh-card-primary", disabled: busy, onClick: save }, busy ? "保存中…" : "保存字段"),
+						phoneMode && props.sessionId ? h("button", { className: "dsh-tavern-btn", disabled: applyBusy, onClick: applyToGame }, applyBusy ? "正在应用…" : "应用到当前游戏") : null)
 				)
 			);
 		}

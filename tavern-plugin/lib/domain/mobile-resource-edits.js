@@ -1,0 +1,480 @@
+import { createHash } from 'node:crypto'
+import { createMobileCapabilities } from './mobile-capabilities.js'
+import { updateWorldBookDocument, WORLD_BOOK_PATCH_FIELDS } from './worldbook-resource.js'
+
+const clone = value => structuredClone(value)
+const error = code => Object.assign(new Error(code), { code })
+const invalid = () => { throw error('MOBILE_RESOURCE_INVALID') }
+const capabilities = createMobileCapabilities('harmonyos-basic')
+function text(value, limit = 16000) { if (typeof value !== 'string' || value.length > limit) invalid(); return value }
+function identity(value) { if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)) invalid(); return value }
+function integer(value) { if (!Number.isSafeInteger(value) || value < 0) invalid(); return value }
+function digest(value) { if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) invalid(); return value }
+function json(value, depth = 0) {
+ if (depth > 16) invalid()
+ if (value === null || typeof value === 'boolean' || typeof value === 'string' && value.length <= 200000 || typeof value === 'number' && Number.isFinite(value)) return value
+ if (Array.isArray(value)) { if (value.length > 2000) invalid(); return value.map(item => json(item, depth + 1)) }
+ if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) invalid()
+ const result = {}
+ for (const key of Object.keys(value).sort()) {
+  if (['__proto__','constructor','prototype'].includes(key)) invalid()
+  const descriptor = Object.getOwnPropertyDescriptor(value,key)
+  if (!Object.hasOwn(descriptor,'value')) invalid()
+  result[key] = json(descriptor.value, depth + 1)
+ }
+ return result
+}
+function keys(value, names) { if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !names.includes(key))) invalid() }
+function stable(value) {
+ if (Array.isArray(value)) return '[' + value.map(stable).join(',') + ']'
+ if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stable(value[key])).join(',') + '}'
+ return JSON.stringify(value) ?? 'null'
+}
+const digestOf = value => createHash('sha256').update(stable(value ?? null)).digest('hex')
+function resourcePath(value) {
+ if (typeof value !== 'string' || !value.length || value.length > 300 || value.startsWith('/') || value.includes('..') || value.includes('\\') || /[\u0000-\u001f]/.test(value)) invalid()
+ return value
+}
+const CARD_FIELDS = Object.freeze(['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes','tags'])
+const WORLD_BOOK_UPDATE_FIELDS = Object.freeze(['name','description','scanDepth','tokenBudget','recursiveScanning','operations'])
+const WORLD_BOOK_ENTRY_FIELDS = Object.freeze(WORLD_BOOK_PATCH_FIELDS)
+const KINDS = new Set(['resource.cardSave','resource.worldbookSave','resource.applyToGame'])
+const RECEIPT_LIMIT = 64
+
+function cardPatchOf(raw) {
+ keys(raw, CARD_FIELDS)
+ const patch = {}
+ for (const field of Object.keys(raw)) {
+  const value = raw[field]
+  if (field === 'name') { const name = text(value, 120).trim(); if (!name) invalid(); patch.name = name }
+  else if (field === 'tags') {
+   if (!Array.isArray(value) || value.length > 64) invalid()
+   patch.tags = value.map(item => text(item, 64).trim()).filter(Boolean)
+  } else if (field === 'alternate_greetings') {
+   if (!Array.isArray(value) || value.length > 32) invalid()
+   patch.alternate_greetings = value.map(item => text(item, 200000))
+  } else patch[field] = text(value, 200000)
+ }
+ return patch
+}
+function locatorOf(raw) {
+ keys(raw, ['kind','path','cardPath'])
+ if (raw.kind === 'card') { if (typeof raw.cardPath !== 'string') invalid(); return { kind: 'card', cardPath: resourcePath(raw.cardPath) } }
+ if (raw.kind === 'standalone') { if (typeof raw.path !== 'string') invalid(); return { kind: 'standalone', path: resourcePath(raw.path) } }
+ invalid()
+}
+function worldBookUpdateOf(raw) {
+ keys(raw, WORLD_BOOK_UPDATE_FIELDS)
+ const update = {}
+ for (const field of Object.keys(raw)) {
+  const value = raw[field]
+  if (field === 'name') { const name = text(value, 200).trim(); if (!name) invalid(); update.name = name }
+  else if (field === 'description') update.description = text(value, 8000)
+  else if (field === 'scanDepth' || field === 'tokenBudget') update[field] = integer(value)
+  else if (field === 'recursiveScanning') { if (typeof value !== 'boolean') invalid(); update.recursiveScanning = value }
+  else {
+   if (!Array.isArray(value) || value.length > 2000) invalid()
+   update.operations = value.map(operation => {
+    if (!operation || typeof operation !== 'object' || Array.isArray(operation)) invalid()
+    if (operation.op === 'delete') { keys(operation, ['op','ref']); return { op: 'delete', ref: text(operation.ref, 128) } }
+    if (operation.op === 'update') { keys(operation, ['op','ref','patch']); keys(operation.patch, WORLD_BOOK_ENTRY_FIELDS); return { op: 'update', ref: text(operation.ref, 128), patch: json(operation.patch) } }
+    if (operation.op === 'add') {
+     keys(operation, ['op','uid','entry'])
+     if (Object.hasOwn(operation, 'uid')) operation.uid = integer(operation.uid)
+     keys(operation.entry, WORLD_BOOK_ENTRY_FIELDS)
+     return { op: 'add', ...(Object.hasOwn(operation, 'uid') ? { uid: operation.uid } : {}), entry: json(operation.entry) }
+    }
+    invalid()
+   })
+  }
+ }
+ return update
+}
+function applyTargetOf(raw) {
+ keys(raw, ['sessionId','chatId','version','branchId','revision','turn','messageCount','body'])
+ identity(raw.sessionId); identity(raw.chatId); integer(raw.version); text(raw.branchId, 128); integer(raw.revision); integer(raw.turn); integer(raw.messageCount); digest(raw.body)
+ return { sessionId: raw.sessionId, chatId: raw.chatId, version: raw.version, branchId: raw.branchId, revision: raw.revision, turn: raw.turn, messageCount: raw.messageCount, body: raw.body }
+}
+function requestOf(raw) {
+ const request = json(raw); keys(request, ['requestId','kind','target','payload'])
+ identity(request.requestId); if (!KINDS.has(request.kind)) invalid()
+ const kind = request.kind, target = request.target ?? {}, payload = request.payload ?? {}
+ if (kind === 'resource.applyToGame') applyTargetOf(target)
+ else { keys(target, ['version']); integer(target.version) }
+ if (kind === 'resource.cardSave') {
+  keys(payload, ['mode','sourcePath','expectedDigest','patch'])
+  if (!['copy','original'].includes(payload.mode)) invalid()
+  payload.sourcePath = resourcePath(payload.sourcePath); payload.expectedDigest = digest(payload.expectedDigest)
+  payload.patch = cardPatchOf(payload.patch ?? {})
+ } else if (kind === 'resource.worldbookSave') {
+  keys(payload, ['mode','source','expectedDigest','update'])
+  if (!['copy','original'].includes(payload.mode)) invalid()
+  payload.source = locatorOf(payload.source); payload.expectedDigest = digest(payload.expectedDigest)
+  payload.update = worldBookUpdateOf(payload.update ?? {})
+ } else {
+  // mode 决定 targetPath 或 sources，另一个键可以整体缺省。
+  keys(payload, ['sessionId','mode','targetPath','sources','expectedGameDigest','expectedResourceDigest'])
+  identity(payload.sessionId)
+  if (payload.mode === 'card') {
+   if (payload.sources !== undefined) invalid()
+   payload.targetPath = resourcePath(payload.targetPath)
+  } else if (payload.mode === 'worldbook') {
+   if (payload.targetPath !== undefined) invalid()
+   if (!Array.isArray(payload.sources) || !payload.sources.length || payload.sources.length > 8) invalid()
+   payload.sources = payload.sources.map(locatorOf)
+  } else invalid()
+  payload.expectedGameDigest = digest(payload.expectedGameDigest); payload.expectedResourceDigest = digest(payload.expectedResourceDigest)
+ }
+ if (JSON.stringify(request).length > 262144) invalid()
+ return json(request)
+}
+function hashOf(request) { return createHash('sha256').update(JSON.stringify(request)).digest('hex') }
+const ownerOf = request => request.kind === 'resource.applyToGame' ? request.payload.sessionId : 'resources'
+const journalPath = owner => 'mobile-resource-commands/' + identity(owner) + '.json'
+const copyName = name => String(name || '').trim().replace(/\.json$/,'') + ' 副本'
+const digestOfCard = card => digestOf({ path: card?.path || '', name: card?.name || '', description: card?.description || '', personality: card?.personality || '', scenario: card?.scenario || '', first_mes: card?.first_mes || '', mes_example: card?.mes_example || '', system_prompt: card?.system_prompt || '', post_history_instructions: card?.post_history_instructions || '', creator_notes: card?.creator_notes || '', alternate_greetings: card?.alternate_greetings || [], tags: card?.tags || [], character_book: card?.character_book ?? null, extensions: card?.extensions ?? null })
+const digestOfBook = record => digestOf({ source: record?.source ?? null, document: record?.document ?? record?.view?.raw ?? null })
+const digestOfSources = records => digestOf(records.map(digestOfBook))
+function versionOf(doc) { return Number(doc?.version) || 0 }
+function trimRecords(records, at) {
+ const entries = Object.entries(records || {}).sort((left, right) => (left[1].at || 0) - (right[1].at || 0))
+ return Object.fromEntries(entries.slice(-RECEIPT_LIMIT).map(([id, record]) => [id, { ...record, at: record.at || at }]))
+}
+function bodyOf(chat) {
+ const last = (chat?.messages || []).at(-1)
+ return digestOf(last ? [last.id || '', last.role, last.sourceText ?? last.text ?? '', last.swipeId || 0] : [])
+}
+function gameTargetOf(chat, sessionId) {
+ const last = (chat?.messages || []).at(-1)
+ return { chatId: chat.id, sessionId, version: Number(chat._storageRevision) || 0, branchId: chat.timeline?.branchId || '', revision: Number(chat.timeline?.revision) || 0,
+  turn: Number(last?.turn) || 0, messageCount: (chat.messages || []).length || 0, body: bodyOf(chat) }
+}
+function assertGameTarget(chat, sessionId, target) {
+ if (!chat || chat.id !== target.chatId || chat.sessionId !== sessionId || target.sessionId !== sessionId || !['story','script'].includes(chat.mode)) throw error('MOBILE_RESOURCE_TARGET')
+ const current = gameTargetOf(chat, sessionId)
+ for (const field of ['version','branchId','revision','turn','messageCount','body']) {
+  if (String(current[field]) !== String(target[field])) throw error(field === 'version' ? 'MOBILE_RESOURCE_STALE' : 'MOBILE_RESOURCE_TARGET')
+ }
+ return current
+}
+function summaryText(value) { const flat = String(value ?? '').replace(/\s+/g, ' ').trim(); return flat.length > 80 ? flat.slice(0, 80) + '…' : flat }
+function cardFieldChanges(before, after) {
+ const base = before && typeof before === 'object' ? before : {}
+ return CARD_FIELDS.filter(field => stable(base[field] ?? null) !== stable(after?.[field] ?? null))
+  .map(field => ({ field, from: summaryText(base[field] ?? ''), to: summaryText(after?.[field] ?? '') }))
+}
+function bookEntries(document) {
+ const entries = document?.entries
+ if (Array.isArray(entries)) return entries
+ if (entries && typeof entries === 'object') return Object.entries(entries).map(([, entry]) => entry)
+ return []
+}
+function bookEntryTitle(entry) { return summaryText(entry?.comment || entry?.name || '') }
+function bookEntryChanges(before, after) {
+ const left = new Map(bookEntries(before).map((entry, index) => [String(entry?.uid ?? entry?.id ?? index), entry]))
+ const right = new Map(bookEntries(after).map((entry, index) => [String(entry?.uid ?? entry?.id ?? index), entry]))
+ const added = [], removed = [], changed = []
+ for (const [id, entry] of right) if (!left.has(id)) added.push({ ref: id, title: bookEntryTitle(entry) })
+ for (const [id, entry] of left) {
+  if (!right.has(id)) removed.push({ ref: id, title: bookEntryTitle(entry) })
+  else if (stable(left.get(id)) !== stable(right.get(id))) changed.push({ ref: id, title: bookEntryTitle(entry) })
+ }
+ return { added, removed, changed }
+}
+
+/** One durable phone surface for library resource edits and apply-to-current-game.
+ * Every request is a canonical JSON document with a stable identity hash; effects
+ * and their receipts are committed together (chat writes embed the receipt in the
+ * same atomic update, library journals record effect+receipt in one store write).
+ * Digests bind the reviewed resource and the reviewed game target; a stale target
+ * never silently merges. No body text is ever globally searched or replaced. */
+export function createMobileResourceEdits({ store, readCard, updateCard, importCard, readWorldBook, updateWorldBook, importWorldBook,
+ chatForSession, updateChat, exclusive = async (_owner, work) => work(), applyCardReplacement, now = Date.now }) {
+ for (const name of ['readJson','writeJson','updateJson']) {
+  if (typeof store?.[name] !== 'function') throw Object.assign(new Error('缺少手机资源编辑依赖: store.' + name), { code: 'MOBILE_RESOURCE_DEPS' })
+ }
+ for (const [name, value] of Object.entries({ readCard, updateCard, importCard, readWorldBook, updateWorldBook, importWorldBook, chatForSession, updateChat, applyCardReplacement })) {
+  if (typeof value !== 'function') throw Object.assign(new Error('缺少手机资源编辑依赖: ' + name), { code: 'MOBILE_RESOURCE_DEPS' })
+ }
+ const live = new Map()
+ let closed = false, closing
+ const assertOpen = () => { if (closed) throw error('MOBILE_RESOURCE_CLOSED') }
+ async function load(owner) {
+  const doc = await store.readJson(journalPath(owner))
+  if (doc && (doc.schema !== 1 || doc.owner !== owner || typeof doc.version !== 'number' || !doc.receipts || typeof doc.receipts !== 'object' || !doc.plans || typeof doc.plans !== 'object')) throw error('MOBILE_RESOURCE_RECORD')
+  return doc
+ }
+ const response = (plan, result, version) => ({ requestId: plan.request.requestId, status: 'completed', targetVersion: version, result: clone(result) })
+ async function planWrite(owner, mutate) {
+  await store.updateJson(journalPath(owner), raw => {
+   const doc = raw && raw.schema === 1 && raw.owner === owner ? raw : { schema: 1, owner, version: 0, plans: {}, receipts: {} }
+   const next = mutate(doc)
+   return next === undefined ? undefined : { ...next, plans: trimRecords(next.plans, now()), receipts: trimRecords(next.receipts, now()) }
+  })
+ }
+ function receiptOf(doc, plan) {
+  const found = doc?.receipts?.[plan.request.requestId]
+  if (found && found.hash !== plan.hash) throw error('MOBILE_RESOURCE_CONFLICT')
+  return found
+ }
+ async function cardSave(plan) {
+  const { mode, sourcePath, expectedDigest, patch } = plan.request.payload
+  const source = await readCard(sourcePath)
+  if (source === undefined || source === null) throw error('MOBILE_RESOURCE_TARGET')
+  if (digestOfCard(source) !== expectedDigest) throw Object.assign(new Error('人物卡已被修改，未保存草稿；请刷新后重试'), { code: 'MOBILE_RESOURCE_STALE' })
+  if (mode === 'original') {
+   const change = await updateCard(sourcePath, patch)
+   return { mode, path: sourcePath, created: false, name: change?.card?.name || source.name, card: change?.card ?? null, changed: change?.changed !== false }
+  }
+  const name = Object.hasOwn(patch, 'name') ? patch.name : copyName(source.name)
+  try {
+   const created = await importCard({ kind: 'copy', sourcePath, name, patch })
+   return { mode, path: created?.path || '', name: created?.name || name, card: created?.card ?? null, created: true }
+  } catch (cause) {
+   if (/存在|exists|EEXIST/i.test(String(cause?.message || cause))) {
+    // 恢复/重试路径可能已经创建过同一副本：内容一致时复用既有资源身份。
+    const candidate = 'cards/' + String(name).replace(/\.json$/, '') + '.json'
+    const existing = await readCard(candidate)
+    if (existing && digestOfCard(existing) === digestOfCard({ ...source, ...patch, path: candidate })) {
+     return { mode, path: candidate, name: existing.name || name, card: existing, created: true, idempotent: true }
+    }
+    throw Object.assign(new Error('同名人物卡已存在，副本未创建；请换个名称'), { code: 'MOBILE_RESOURCE_NAME_TAKEN', cause })
+   }
+   throw cause
+  }
+ }
+ async function worldbookSave(plan) {
+  const { mode, source, expectedDigest, update } = plan.request.payload
+  const record = await readWorldBook(source)
+  if (!record || !record.view) throw error('MOBILE_RESOURCE_TARGET')
+  if (digestOfBook(record) !== expectedDigest) throw Object.assign(new Error('世界书已被修改，未保存草稿；请刷新后重试'), { code: 'MOBILE_RESOURCE_STALE' })
+  let changed
+  try { changed = updateWorldBookDocument(clone(record.view.raw), update) }
+  catch (cause) { throw Object.assign(new Error('世界书修改未通过校验：' + String(cause?.message || cause)), { code: 'MOBILE_RESOURCE_INVALID', cause }) }
+  try { capabilities.assertContent(changed.document) }
+  catch (cause) {
+   throw Object.assign(new Error('该世界书包含动态或未知扩展，手机端仅支持静态内容；原件未修改：' + String(cause?.message || cause)), { code: 'MOBILE_RESOURCE_CAPABILITY', cause })
+  }
+  if (mode === 'original') {
+   const saved = await updateWorldBook(source, update)
+   return { mode, source: saved?.source || record.source, created: false, worldBook: saved ?? null }
+  }
+  const name = Object.hasOwn(update, 'name') ? update.name : copyName(record.view.displayName)
+  try {
+   const imported = await importWorldBook({ name, text: JSON.stringify(changed.document) })
+   const path = imported?.worldBook?.path || imported?.path || ''
+   if (!path) throw error('MOBILE_RESOURCE_FAILED')
+   return { mode, source: { kind: 'standalone', path }, created: true, worldBook: imported ?? null }
+  } catch (cause) {
+   if (/存在|exists|EEXIST/i.test(String(cause?.message || cause))) {
+    const candidate = 'worldbooks/' + String(name).replace(/\.json$/, '') + '.json'
+    const existing = await readWorldBook({ kind: 'standalone', path: candidate })
+    if (existing && digestOfBook(existing) === digestOfBook({ source: { kind: 'standalone', path: candidate }, document: changed.document })) {
+     return { mode, source: { kind: 'standalone', path: candidate }, created: true, idempotent: true, worldBook: existing }
+    }
+    throw Object.assign(new Error('同名世界书已存在，副本未创建；请换个名称'), { code: 'MOBILE_RESOURCE_NAME_TAKEN', cause })
+   }
+   throw cause
+  }
+ }
+ async function gameResourceOf(chat, payload) {
+  if (payload.mode === 'card') {
+   const card = await readCard(payload.targetPath)
+   if (card === undefined || card === null) throw error('MOBILE_RESOURCE_TARGET')
+   return { card, resourceDigest: digestOfCard(card) }
+  }
+  const card = await readCard(chat.cardPath)
+  if (card === undefined || card === null) throw error('MOBILE_RESOURCE_TARGET')
+  const records = []
+  for (const source of payload.sources) {
+   const record = await readWorldBook(source)
+   if (!record || !record.view) throw error('MOBILE_RESOURCE_TARGET')
+   records.push(record)
+  }
+  return { card, resourceDigest: digestOfSources(records) }
+ }
+ async function resolveReplacement(chat, payload, expectedDigest) {
+  const { card, resourceDigest } = await gameResourceOf(chat, payload)
+  const resolutionChat = payload.mode === 'card' ? { ...chat, cardPath: payload.targetPath } : chat
+  let replacement
+  try {
+   replacement = await applyCardReplacement({
+   chat: clone(resolutionChat), card: clone(card), sources: payload.mode === 'worldbook' ? clone(payload.sources) : undefined, expectedDigest
+  })
+  } catch (cause) {
+   if (typeof cause?.code === 'string' && cause.code.startsWith('MOBILE_RESOURCE_')) throw cause
+   // The replacement dep rejects exactly when the reviewed card+worldbook pair changed.
+   throw Object.assign(new Error('当前游戏的人物卡或世界书已变化，未应用；请刷新后重试'), { code: 'MOBILE_RESOURCE_STALE', cause })
+  }
+  const patch = replacement?.patch
+  if (!patch || typeof patch !== 'object' || Number(patch.cardContextRevision) !== (Number(chat.cardContextRevision) || 0) + 1) {
+   throw Object.assign(new Error('人物卡/世界书快照替换结果无效'), { code: 'MOBILE_RESOURCE_INVALID' })
+  }
+  return { patch, digest: replacement.digest, card, resourceDigest }
+}
+ async function applyToGame(plan) {
+  const { payload, target } = plan.request
+  const chat = await chatForSession(payload.sessionId)
+  assertGameTarget(chat, payload.sessionId, target)
+  const resolution = await resolveReplacement(chat, payload, payload.expectedGameDigest)
+  if (resolution.resourceDigest !== payload.expectedResourceDigest) {
+   throw Object.assign(new Error('资源在预览后已变化，未应用；请刷新后重试'), { code: 'MOBILE_RESOURCE_STALE' })
+  }
+  let result
+  await updateChat(chat.id, current => {
+   const found = current?.mobileResourceReceipts?.[plan.request.requestId]
+   if (found) {
+    if (found.hash !== plan.hash) throw error('MOBILE_RESOURCE_CONFLICT')
+    result = found.response
+    return undefined
+   }
+   assertGameTarget(current, payload.sessionId, target)
+   const next = Object.assign({}, current, resolution.patch)
+   if (payload.mode === 'card') next.cardPath = payload.targetPath
+   next.tavernHelperLifecycleRevision = (Number(current.tavernHelperLifecycleRevision) || 0) + 1
+   result = response(plan, { mode: payload.mode, ...(payload.mode === 'card' ? { cardPath: payload.targetPath } : { sources: payload.sources }),
+    cardContextRevision: resolution.patch.cardContextRevision, nextTurnOnly: true, appliedTo: payload.sessionId }, target.version + 1)
+   next.mobileResourceReceipts = { ...current.mobileResourceReceipts, [plan.request.requestId]: { hash: plan.hash, response: result, at: now() } }
+   return next
+  }, { source: 'mobile-resource.apply-to-game' })
+  if (!result) throw error('MOBILE_RESOURCE_FAILED')
+  return result
+ }
+ async function chatReceipt(owner, plan) {
+  if (owner === 'resources') return null
+  const chat = await chatForSession(owner)
+  return chat?.mobileResourceReceipts?.[plan.request.requestId] || null
+ }
+ async function execute(owner, request, hash) {
+  const id = request.requestId
+  const plan = { schema: 1, request, hash, status: 'planned', createdAt: now() }
+  const journal = await load(owner)
+  const existingPlan = journal?.plans?.[id]
+  if (existingPlan && existingPlan.hash !== hash) throw error('MOBILE_RESOURCE_CONFLICT')
+  const receipt = receiptOf(journal, { request, hash })
+  if (receipt) return clone(receipt.response)
+  const chatSide = await chatReceipt(owner, { request, hash })
+  if (chatSide) {
+   if (chatSide.hash !== hash) throw error('MOBILE_RESOURCE_CONFLICT')
+   await planWrite(owner, doc => ({ ...doc, receipts: { ...doc.receipts, [id]: chatSide } }))
+   return clone(chatSide.response)
+  }
+  if (!existingPlan) await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: plan } }))
+  else if (existingPlan.status === 'running') {
+   await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'interrupted', errorCode: 'MOBILE_RESOURCE_INTERRUPTED', updatedAt: now() } } }))
+   throw error('MOBILE_RESOURCE_INTERRUPTED')
+  } else if (existingPlan.status === 'failed' || existingPlan.status === 'interrupted') throw Object.assign(new Error('上次资源操作未完成，已保留失败记录；请核对新草稿后重试'), { code: existingPlan.errorCode || 'MOBILE_RESOURCE_FAILED' })
+  const run = async () => {
+   await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'running', updatedAt: now() } } }))
+   let result
+   if (request.kind === 'resource.applyToGame') result = await applyToGame({ request, hash })
+   else {
+    const effect = request.kind === 'resource.cardSave' ? await cardSave({ request, hash }) : await worldbookSave({ request, hash })
+    const journalNow = await load(owner)
+    if ((journalNow?.plans?.[id]?.hash || hash) !== hash) throw error('MOBILE_RESOURCE_CONFLICT')
+    result = response({ request, hash }, effect, versionOf(journalNow) + 1)
+    await planWrite(owner, doc => ({ ...doc, version: versionOf(doc) + 1,
+     plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'completed', updatedAt: now() } },
+     receipts: { ...doc.receipts, [id]: { hash, response: result, at: now() } } }))
+   }
+   if (request.kind === 'resource.applyToGame') {
+    await planWrite(owner, doc => ({ ...doc, version: versionOf(doc) + 1,
+     plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'completed', updatedAt: now() } },
+     receipts: { ...doc.receipts, [id]: { hash, response: result, at: now() } } }))
+   }
+   return result
+  }
+  try {
+   return await exclusive(owner, run, request.kind)
+  } catch (cause) {
+   const recovered = await chatReceipt(owner, { request, hash })
+   if (recovered && recovered.hash === hash) {
+    await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'completed', updatedAt: now() } }, receipts: { ...doc.receipts, [id]: recovered } }))
+    return clone(recovered.response)
+   }
+   const code = typeof cause?.code === 'string' && cause.code.startsWith('MOBILE_RESOURCE_') ? cause.code : 'MOBILE_RESOURCE_FAILED'
+   await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'failed', errorCode: code, updatedAt: now() } } })).catch(() => {})
+   const failure = error(code)
+   if (cause instanceof Error && cause.message && cause.code === code) { failure.message = cause.message }
+   if (cause instanceof Error) failure.cause = cause
+   throw failure
+  }
+ }
+ async function cardVersion(path) {
+  assertOpen()
+  const card = await readCard(resourcePath(path))
+  if (card === undefined || card === null) throw Object.assign(new Error('人物卡不存在: ' + path), { code: 'MOBILE_RESOURCE_TARGET' })
+  return { kind: 'card', path: card.path || String(path), name: card.name || '', digest: digestOfCard(card), version: versionOf(await load('resources')) }
+ }
+ async function worldbookVersion(source) {
+  assertOpen()
+  const record = await readWorldBook(locatorOf(source))
+  if (!record || !record.view) throw Object.assign(new Error('世界书不存在'), { code: 'MOBILE_RESOURCE_TARGET' })
+  return { kind: 'worldbook', source: record.source || clone(source), digest: digestOfBook(record), version: versionOf(await load('resources')) }
+ }
+ async function previewApplyToGame({ sessionId, mode, targetPath, sources }) {
+  assertOpen()
+  identity(sessionId)
+  const payload = { sessionId, mode, ...(mode === 'card' ? { targetPath: resourcePath(targetPath) } : { sources: (Array.isArray(sources) ? sources : [sources]).map(locatorOf) }) }
+  const chat = await chatForSession(sessionId)
+  if (!chat || !['story','script'].includes(chat.mode)) throw Object.assign(new Error('请先打开游玩会话'), { code: 'MOBILE_RESOURCE_TARGET' })
+  const target = gameTargetOf(chat, sessionId)
+  const resolution = await resolveReplacement(chat, payload, undefined)
+  const patch = resolution.patch
+  const beforeBook = chat.openingWorldbookSnapshot?.document ?? null
+  const afterBook = patch.openingWorldbookSnapshot?.document ?? null
+  const summary = {
+   card: { fields: cardFieldChanges(chat.cardDefinitionSnapshot, resolution.card), identityChange: mode === 'card' && chat.cardPath !== payload.targetPath ? { from: chat.cardPath, to: payload.targetPath } : null },
+   worldbook: { entries: bookEntryChanges(beforeBook, afterBook), sourceChange: stable(chat.openingWorldbookSnapshot?.source ?? null) !== stable(patch.openingWorldbookSnapshot?.source ?? null) ? { from: chat.openingWorldbookSnapshot?.source ?? null, to: patch.openingWorldbookSnapshot?.source ?? null } : null },
+   preserves: ['guides','用户偏好快照','消息历史','开场白','输入草稿'],
+   effect: 'next-turn-only'
+  }
+  return { sessionId, mode, ...(mode === 'card' ? { targetPath: payload.targetPath } : { sources: payload.sources }), target,
+   gameDigest: resolution.digest, resourceDigest: resolution.resourceDigest, summary }
+ }
+ return Object.freeze({
+  cardVersion, worldbookVersion, previewApplyToGame,
+  query: async (owner, requestId) => {
+   assertOpen(); identity(owner); identity(requestId)
+   const journal = await load(owner)
+   const receipt = journal?.receipts?.[requestId]
+   if (receipt) {
+    const plan = journal?.plans?.[requestId]
+    if (plan && plan.hash !== receipt.hash) throw error('MOBILE_RESOURCE_CONFLICT')
+    return clone(receipt.response)
+   }
+   if (owner !== 'resources') {
+    const chat = await chatForSession(owner)
+    const chatSide = chat?.mobileResourceReceipts?.[requestId]
+    if (chatSide) {
+     await planWrite(owner, doc => ({ ...doc, receipts: { ...doc.receipts, [requestId]: chatSide } }))
+     return clone(chatSide.response)
+    }
+   }
+   const plan = journal?.plans?.[requestId]
+   if (!plan) return null
+   if (plan.status === 'running') {
+    await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [requestId]: { ...doc.plans[requestId], status: 'interrupted', errorCode: 'MOBILE_RESOURCE_INTERRUPTED', updatedAt: now() } } }))
+    return { requestId, status: 'interrupted', errorCode: 'MOBILE_RESOURCE_INTERRUPTED' }
+   }
+   if (plan.status === 'completed') return clone(journal.receipts[requestId]?.response || { requestId, status: 'completed' })
+   return { requestId, status: plan.status, errorCode: plan.errorCode }
+  },
+  commit(raw) {
+   assertOpen()
+   let request, hash, owner
+   try { request = requestOf(raw); hash = hashOf(request); owner = ownerOf(request) }
+   catch (cause) { return Promise.reject(cause) }
+   const key = owner + ':' + request.requestId
+   const existing = live.get(key)
+   if (existing) { if (existing.hash !== hash) return Promise.reject(error('MOBILE_RESOURCE_CONFLICT')); return existing.promise }
+   const promise = Promise.resolve().then(() => execute(owner, request, hash)).finally(() => { if (live.get(key)?.promise === promise) live.delete(key) })
+   live.set(key, { hash, promise })
+   return promise
+  },
+  close() {
+   if (!closing) { closed = true; closing = Promise.allSettled([...live.values()].map(item => item.promise)).then(() => {}) }
+   return closing
+  }
+ })
+}
