@@ -74,6 +74,17 @@ function inspectTree(root) {
   walk(root);
   return { files, bytes, treeSha256: hash.digest('hex') };
 }
+// Explicit lock transitions only. Code refresh is not permission to accept an
+// arbitrary dependency tree, and never rewrites a baseline manifest in /tmp.
+export const BASELINE_TAVERN_LOCK_SHA256 = 'a5666e17a6b3b3170d55ed66daafd7c504484efa53a9003611d927a9f4c99836';
+const V26_TAVERN_LOCK_SHA256 = 'c3790b07ddc0e3714adb51aeb6d1bce71021470519d62187aee87c4fdc798764';
+const V27_TAVERN_LOCK_SHA256 = '09e669b1cd560eba6dec96825b182fe6058885b3b21c0a028087494d9449f37b';
+export function assertReviewedLockTransition(from, to) {
+  if (from === to) return
+  if (![BASELINE_TAVERN_LOCK_SHA256, V26_TAVERN_LOCK_SHA256].includes(from) || to !== V27_TAVERN_LOCK_SHA256) {
+    throw new Error('Tavern lock differs from the reviewed runtime inputs')
+  }
+}
 function assertPinnedRepositoryInputs(original) {
   const cliLock = readFileSync(path.join(repository, 'config/cli-runtime/package-lock.json'));
   const tavernLock = readFileSync(path.join(repository, 'pnpm-lock.yaml'));
@@ -81,7 +92,7 @@ function assertPinnedRepositoryInputs(original) {
   if (original.dshVersion !== policy.adaptedDshVersion) throw new Error('DSH baseline differs from compatibility policy');
   if (original.tavernVersion !== json(path.join(repository, 'package.json')).version) throw new Error('Tavern version differs from repository');
   if (original.cliRuntimeLockSha256 !== digestBytes(cliLock)) throw new Error('CLI runtime lock differs from the verified baseline');
-  if (original.tavernLockSha256 !== digestBytes(tavernLock)) throw new Error('Tavern lock differs from the verified baseline');
+  assertReviewedLockTransition(original.tavernLockSha256, digestBytes(tavernLock));
   const mobile = readFileSync(path.join(repository, 'node_modules/dsh-web-mobile/lib/client.js'), 'utf8');
   const sidebar = readFileSync(path.join(repository, 'tavern-plugin/packages/dsh-better-sidebar/lib/index.js'), 'utf8');
   if (!mobile.includes('--dsh-content-font-delta') || !mobile.includes('// (0, session_menu_ts_1.installSessionMenuDelete)(ctx)')) {
@@ -126,10 +137,13 @@ export function refreshRuntimeTree({ root, repository: checkout = repository }) 
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8', timeout: 10000 }).trim();
   writeJson(path.join(root, 'runtime-manifest.json'), {
     ...original, ...tree,
+    tavernLockSha256: digestBytes(readFileSync(path.join(checkout, 'pnpm-lock.yaml'))),
     refresh: {
       schema: 1,
       baselineArchiveSha256: BASELINE_ARCHIVE_SHA256,
       baselineTreeSha256: BASELINE_TREE_SHA256,
+      baselineTavernLockSha256: BASELINE_TAVERN_LOCK_SHA256,
+      inputTavernLockSha256: original.tavernLockSha256,
       refreshedRevision: revision,
       strategy: 'repository-owned-code-refresh-v1'
     }
