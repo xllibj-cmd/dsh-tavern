@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "sourceRevision": "338643a7cb181574b2551e0c5682fbfe9a96795a",
+  "runtimeSequence": 27,
+  "artifact": "/Users/xlibj/Documents/DSH Tavern/output/harmonyos-toolchain/longcontext-v27/dsh-tavern-338643a7-v27-signed.hap",
+  "hapSha256": "2427dac1f33f337bf0eed9eb44e6d7933f8b0efc4cf25cc6cf4ef5a9e1343178",
+  "hapBytes": 188791432,
+  "signature": {
+    "verifyApp": "success",
+    "certificateChainMatchesV26": true,
+    "certificateChainSha256": "3a2ce5ecda42075b6caa19d52341c72e3b76ec3972752b7ade6fec97eb92b4b8"
+  },
+  "runtimeDirectory": "dsh-tavern-runtime-v27-e40a3280",
+  "runtimeRefresh": {
+    "schema": 1,
+    "baselineArchiveSha256": "e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff",
+    "baselineTreeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9",
+    "baselineTavernLockSha256": "a5666e17a6b3b3170d55ed66daafd7c504484efa53a9003611d927a9f4c99836",
+    "inputTavernLockSha256": "09e669b1cd560eba6dec96825b182fe6058885b3b21c0a028087494d9449f37b",
+    "refreshedRevision": "338643a7cb181574b2551e0c5682fbfe9a96795a",
+    "strategy": "repository-owned-code-refresh-v1"
+  },
+  "installedBy": "hdc install -r",
+  "installSuccess": true,
+  "deviceKind": "same-existing-device-not-new-device",
+  "stageComplete": false,
+  "acceptance": "pending; no historical boot results reused",
+  "upgradeReady": "failed: 180435.473209ms timeout; no matching ready receipt",
+  "currentDeviceAction": "v27-r2 installed; runtime v27 confirmed, v26 retained as previous successful",
+  "nativePageBytecode": "failed: empty Index module, missing aboutToAppear/initialRender/startHost",
+  "v26SameConditionReadyMs": 32415.835333,
+  "repairedArtifact": {
+    "path": "/Users/xlibj/Documents/DSH Tavern/output/harmonyos-toolchain/longcontext-v27/dsh-tavern-338643a7-v27-r2-signed.hap",
+    "sha256": "fae42f138fb4cd7a240f51024dd125ae69c8cdfef3f2a93783d148b3bef97476",
+    "runtimeSourceRevision": "338643a7cb181574b2551e0c5682fbfe9a96795a",
+    "nativeBuildGateRevision": "0626d2ab",
+    "nativeCachePolicy": "failed generated entry/build preserved under ignored .hvigor; empty generated cache rebuild",
+    "pageBytecodeGate": "passed",
+    "bootstrapGate": "13 files passed",
+    "signature": "verify-app success; certificate chain equals v26",
+    "upgradeReadyMs": 51779.212541,
+    "upgradeWithin180s": true,
+    "fiveColdStartsPassed": true,
+    "fiveColdStartMs": [
+      17902.778041999998,
+      17656.623916999997,
+      23143.538708,
+      24410.993083,
+      23035.129583
+    ]
+  },
+  "manualNormalLibraryRegression": "user explicitly confirmed old card, worldbook, history, draft, fullscreen, rotation, keyboard and diagnostic return all normal"
+}

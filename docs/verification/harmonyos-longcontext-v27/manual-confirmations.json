@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "artifact": "v27-r2",
+  "sourceRevision": "338643a7cb181574b2551e0c5682fbfe9a96795a",
+  "evidenceType": "explicit user confirmations on the same existing phone; not unattended synthetic fault tests",
+  "normalLibraryRegression": "passed: old cards/worldbooks/history/draft/fullscreen/rotation/keyboard/diagnostic return",
+  "contextOverview": "passed: overview, sources and expanded reading",
+  "cardCopy": "passed: appended marker in copy, original unchanged",
+  "worldbookCopy": "passed: edited static entry in copy, original unchanged",
+  "applyResourceToTestGame": "passed: updated prefix visible, greeting/history/draft unchanged",
+  "manualCompactionAndImmediateRestore": "passed: user initiated summary request; immediate restore succeeded, story history unchanged",
+  "phoneSaveRoundTrip": "passed: system picker export/import as new game, card/avatar/static worldbook/history readable, original game preserved, no automatic send",
+  "stageComplete": false,
+  "notProven": [
+    "native fault-injection matrix end-to-end",
+    "same-device fixed-isolation synthetic 300-round warm opening <=5s",
+    "v26 outstanding acceptance items not explicitly covered by these confirmations"
+  ]
+}

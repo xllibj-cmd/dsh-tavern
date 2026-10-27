@@ -1,0 +1,134 @@
+✔ 候选按钮：网络失败后复用请求标识并恢复提交 (7827.263792ms)
+✔ 候选按钮：响应超时会取消请求并使用同一标识重试 (3313.954708ms)
+✔ 候选按钮：持续网络失败只提交三次并解除忙碌状态 (1319.808541ms)
+✔ 候选按钮：业务拒绝不会重试 (779.905625ms)
+▶ 手机完整上下文页渲染用量概览、来源列表与分段读取
+  ✔ 概览区分预估与实际，并显示绑定修订 (86.312875ms)
+  ✔ 来源列表展示七个来源与版本信息 (20.017458ms)
+  ✔ 展开来源按 32KiB 分段读取并可续读 (155.183666ms)
+✔ 手机完整上下文页渲染用量概览、来源列表与分段读取 (7563.096083ms)
+✔ 未知窗口如实显示未知，不编造百分比 (983.85675ms)
+✔ 未声明手机能力时不渲染手机概览，桌面视图保持原样 (1133.022208ms)
+✔ 已知窗口：预估输入、预留输出与剩余空间按注入 meter/llm 计算 (2.425875ms)
+✔ 未知窗口：false/null 字段，不编造百分比 (0.296208ms)
+✔ 来源归属：稳定前缀、Guide、偏好、静态世界书、摘要与保留轮数 (0.838542ms)
+✔ 未分类：写作规则与本轮世界书快照不冒充已知来源 (0.598458ms)
+✔ 分段读取：单次上限 32KiB、可续读、越界与非法输入被拒绝 (1.877709ms)
+✔ 会话缺失与参数非法返回显式错误 (0.159041ms)
+✔ 两种视图都携带 sessionId/branch/revision/身份与时间戳绑定 (0.295458ms)
+✔ 无用量记录时实际视图为空值而非估算 (0.120709ms)
+✔ meter 返回 provider usage 锚点时作为实际用量透传 (0.14025ms)
+✖ 长历史上下文分段保持完整且单次不超过32KiB：100轮 (7.320125ms)
+✖ 长历史上下文分段保持完整且单次不超过32KiB：300轮 (6.313666ms)
+✖ 长历史上下文分段保持完整且单次不超过32KiB：1000轮 (27.635792ms)
+▶ 手机长期偏好页：新建、直接编辑、默认选择与本局快照走持久请求协议
+  ✔ 初始读取展示库与本局区域，默认为不启用 (11.480083ms)
+  ✔ 新建后直接编辑保存，仅经用户确认提交 (269.926417ms)
+  ✔ 默认选择只影响新局，本局启停走会话快照 (76.522833ms)
+  ✔ 全局修改后本局保留旧快照，需显式更新 (237.261291ms)
+✔ 手机长期偏好页：新建、直接编辑、默认选择与本局快照走持久请求协议 (8062.687583ms)
+✔ 手机长期偏好访谈：提问、回答、草案与显式确认全部经过服务端事务 (1358.618333ms)
+▶ 响应丢失后重试查询原请求，不同操作先被拦截再放行
+  ✔ 首次默认选择已提交但响应丢失 (209.181458ms)
+  ✔ 同一操作重试只查询原身份并完成恢复 (15.154ms)
+  ✔ 挂起期间的不同操作先被拦截，不创建第二个身份 (118.289875ms)
+  ✔ 核对后重试新建可以继续 (72.1915ms)
+✔ 响应丢失后重试查询原请求，不同操作先被拦截再放行 (1062.253042ms)
+✔ 同一类型但不同内容的操作不会拿到上一次的结果 (1005.146666ms)
+✔ Guide 库手机页提供受限 AI 访谈并把结果保存为新方案 (1058.976709ms)
+▶ 手机人物卡编辑：另存副本默认创建新身份，修改原件需差异确认
+  ✔ 字段默认只读，编辑后可修改 (123.266833ms)
+  ✔ 另存副本走持久请求并创建新卡 (103.666333ms)
+  ✖ 修改原件先展示差异摘要并要求确认 (12096.243334ms)
+✖ 手机人物卡编辑：另存副本默认创建新身份，修改原件需差异确认 (19637.242167ms)
+✔ 手机人物卡编辑：原件冲突保留草稿并提示刷新 (771.605292ms)
+✔ 手机世界书编辑：条目修改走持久请求，动态字段只读 (925.737208ms)
+✔ 手机应用资源到当前游戏：预览摘要确认后下一轮生效 (810.157ms)
+▶ 响应丢失后同一操作查询原身份恢复；不同内容先被拦截
+  ✔ 首次副本保存已提交但响应丢失 (123.825584ms)
+  ✔ 挂起期间的不同内容先被拦截，不创建第二个身份 (61.890834ms)
+  ✖ 同一操作重试只查询原身份并完成恢复 (12028.252875ms)
+✖ 响应丢失后同一操作查询原身份恢复；不同内容先被拦截 (12877.969084ms)
+ℹ tests 46
+ℹ suites 0
+ℹ pass 39
+ℹ fail 7
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 35810.459625
+
+✖ failing tests:
+
+test at tests/mobile-context-overview.test.mjs:266:40
+✖ 长历史上下文分段保持完整且单次不超过32KiB：100轮 (7.320125ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(chunk.nextOffset > offset)
+  
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-context-overview.test.mjs:285:14)
+      at async Test.run (node:internal/test_runner/test:1125:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:787:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests/mobile-context-overview.test.mjs:266:40
+✖ 长历史上下文分段保持完整且单次不超过32KiB：300轮 (6.313666ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(chunk.nextOffset > offset)
+  
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-context-overview.test.mjs:285:14)
+      at async Test.run (node:internal/test_runner/test:1125:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:787:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests/mobile-context-overview.test.mjs:266:40
+✖ 长历史上下文分段保持完整且单次不超过32KiB：1000轮 (27.635792ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(chunk.nextOffset > offset)
+  
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-context-overview.test.mjs:285:14)
+      at async Test.run (node:internal/test_runner/test:1125:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:787:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests/mobile-resource-browser.test.mjs:262:11
+✖ 修改原件先展示差异摘要并要求确认 (12096.243334ms)
+  locator.waitFor: Timeout 12000ms exceeded.
+  Call log:
+  [2m  - waiting for getByText('已修改原件') to be visible[22m
+  
+      at TestContext.<anonymous> (/Users/xlibj/Documents/DSH Tavern/tests/mobile-resource-browser.test.mjs:269:53)
+      at async TestContext.<anonymous> (/Users/xlibj/Documents/DSH Tavern/tests/mobile-resource-browser.test.mjs:262:3) {
+    name: 'TimeoutError'
+  }
+
+test at tests/mobile-resource-browser.test.mjs:378:11
+✖ 同一操作重试只查询原身份并完成恢复 (12028.252875ms)
+  locator.waitFor: Timeout 12000ms exceeded.
+  Call log:
+  [2m  - waiting for getByText('已另存副本：林澈 副本') to be visible[22m
+  
+      at TestContext.<anonymous> (/Users/xlibj/Documents/DSH Tavern/tests/mobile-resource-browser.test.mjs:381:41)
+      at async TestContext.<anonymous> (/Users/xlibj/Documents/DSH Tavern/tests/mobile-resource-browser.test.mjs:378:3) {
+    name: 'TimeoutError'
+  }

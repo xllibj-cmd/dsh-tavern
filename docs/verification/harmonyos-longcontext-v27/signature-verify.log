@@ -1,0 +1,43 @@
+10-27 23:05:17.535  INFO - Start verify-app
+10-27 23:05:17.552  WARN - Missing parameter: outproof
+10-27 23:05:17.556  INFO - Find Hap Signing Block success, version: 3, block count: 3
+10-27 23:05:17.560  INFO - trying verify codesign block
+10-27 23:05:17.629  INFO - profile type is: debug
+10-27 23:05:17.768  INFO - verify lib: libs/arm64-v8a/libc++_shared.so
+10-27 23:05:17.773  INFO - verify lib: libs/arm64-v8a/libdsh_probe 2.so
+10-27 23:05:17.775  INFO - verify lib: libs/arm64-v8a/libdsh_probe.so
+10-27 23:05:17.777  INFO - verify lib: libs/arm64-v8a/libnode.so.137
+10-27 23:05:17.832  INFO - verify codesign success
+10-27 23:05:17.839  INFO - +++++++++++++++++++++++++++certificate #0 +++++++++++++++++++++++++++++++
+10-27 23:05:17.840  INFO - Subject: CN=Huawei CBG Root CA G2, OU=Huawei CBG, O=Huawei, C=CN
+10-27 23:05:17.840  INFO - Issuer: CN=Huawei CBG Root CA G2, OU=Huawei CBG, O=Huawei, C=CN
+10-27 23:05:17.841  INFO - SerialNumber: 4a18699f9d7d8cd0
+10-27 23:05:17.841  INFO - Validity: 2020-03-16 11:04:39 ~ 2049-03-16 11:04:39
+10-27 23:05:17.841  INFO - SHA256: DF:21:A3:C0:9F:79:54:57:93:05:F8:5C:64:F8:0C:AD:86:F7:98:53:EE:3A:88:7C:1D:EC:95:D2:18:DF:3A:37
+10-27 23:05:17.841  INFO - Signature Algorithm: SHA384withECDSA
+10-27 23:05:17.841  INFO - Key: EC, key length: 384 bits
+10-27 23:05:17.841  INFO - Cert Version: V3
+10-27 23:05:17.841  INFO - +++++++++++++++++++++++++++certificate #1 +++++++++++++++++++++++++++++++
+10-27 23:05:17.841  INFO - Subject: CN="李秉洁(2036375346533652097)\\,Development", OU=2036375346533652097, O=李秉洁, C=CN
+10-27 23:05:17.842  INFO - Issuer: CN=Huawei CBG Developer Relations CA G2, OU=Huawei CBG, O=Huawei, C=CN
+10-27 23:05:17.842  INFO - SerialNumber: 9fd4ceef83788f13c9b38566c84
+10-27 23:05:17.842  INFO - Validity: 2026-10-22 21:06:23 ~ 2027-10-22 21:06:23
+10-27 23:05:17.842  INFO - SHA256: 15:FF:5A:2B:A1:9E:4B:67:47:CE:08:AB:3F:8D:DF:9C:2C:4D:36:7B:F7:D2:69:CE:4E:C0:60:C1:AB:74:F0:03
+10-27 23:05:17.842  INFO - Signature Algorithm: SHA384withECDSA
+10-27 23:05:17.842  INFO - Key: EC, key length: 256 bits
+10-27 23:05:17.842  INFO - Cert Version: V3
+10-27 23:05:17.842  INFO - +++++++++++++++++++++++++++certificate #2 +++++++++++++++++++++++++++++++
+10-27 23:05:17.842  INFO - Subject: CN=Huawei CBG Developer Relations CA G2, OU=Huawei CBG, O=Huawei, C=CN
+10-27 23:05:17.842  INFO - Issuer: CN=Huawei CBG Root CA G2, OU=Huawei CBG, O=Huawei, C=CN
+10-27 23:05:17.842  INFO - SerialNumber: 5e6b835db5a9381f
+10-27 23:05:17.842  INFO - Validity: 2020-07-09 10:04:24 ~ 2030-07-07 10:04:24
+10-27 23:05:17.842  INFO - SHA256: 0D:AA:8A:96:5B:51:53:12:4F:79:D4:B4:23:78:D0:AC:2F:55:36:AC:B5:FC:E1:92:4F:43:72:3E:97:58:71:80
+10-27 23:05:17.842  INFO - Signature Algorithm: SHA384withECDSA
+10-27 23:05:17.842  INFO - Key: EC, key length: 384 bits
+10-27 23:05:17.842  INFO - Cert Version: V3
+10-27 23:05:17.842  INFO - version is: 2, number of block is: 1
+10-27 23:05:17.950  INFO - Digest verify result: true, DigestAlgorithm: SHA-256
+10-27 23:05:17.987  INFO - verify permission sign success.
+10-27 23:05:17.989  INFO - Write certificate chain success!
+10-27 23:05:17.990  INFO - verify: Verify success
+10-27 23:05:17.990  INFO - verify-app success

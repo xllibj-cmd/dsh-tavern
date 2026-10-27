@@ -1,0 +1,21 @@
+{
+  "stage": "v27-longcontext-resources",
+  "sourceRevision": "338643a7cb181574b2551e0c5682fbfe9a96795a",
+  "scope": "local-isolated-synthetic-only",
+  "testCommandLog": "docs/verification/harmonyos-longcontext-v27/local-focused-tests.log",
+  "logSha256": "a47a090288b2168dc689a6594ed4856c5e48eebc6df15500f23d9d1322a6659b",
+  "result": {
+    "pass": 200,
+    "fail": 0,
+    "skipped": 0
+  },
+  "deviceAcceptance": "partial: upgrade and five cold starts passed; normal library manual regression passed",
+  "installedThisTurn": true,
+  "stageComplete": false,
+  "pending": [
+    "native compaction/projection fault-injection matrix end-to-end",
+    "same-device isolated synthetic 300-round warm opening <=5s",
+    "v26 outstanding gates not explicitly covered by current user confirmations"
+  ],
+  "manualPhoneFeatureAcceptance": "context, card/worldbook copy, apply resource, compact/restore, backup round-trip explicitly confirmed"
+}

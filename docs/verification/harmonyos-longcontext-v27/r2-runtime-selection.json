@@ -1,0 +1,15 @@
+{
+  "status": "passed",
+  "stage": "ready",
+  "coldStartId": "11954cec-463c-4406-8e1a-6e50f86a8104",
+  "runtimeSource": "confirmed",
+  "runtimeInstall": {
+    "phase": "confirmed",
+    "currentRuntimeDirectory": "dsh-tavern-runtime-v27-e40a3280",
+    "previousRuntimeDirectory": "dsh-tavern-runtime-v26-e6357f0c",
+    "candidateRuntimeDirectory": "",
+    "errorCode": "",
+    "attempts": 12,
+    "verifyMs": 8630
+  }
+}
