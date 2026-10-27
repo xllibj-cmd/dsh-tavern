@@ -17,3 +17,10 @@
 - 收尾回归：相关 155 项 153 过 0 失败（2 项浏览器门控），门控补跑统计 3/3（320/360/393/480 横竖屏、放大字体、长 token）；`mobile-layout-browser` 因当前环境缺少 `@deepseek-ai/dsh-client-ui-dockkit`（node_modules 事故后未恢复）无法加载，记录为环境受阻，不用扩大超时或跳过掩盖。
 - 日志：/private/tmp/v26-focused-final2.log、/private/tmp/v26-browser-gated-final2.log、/private/tmp/v26-guidance-browser-final.log。
 - 尚未完成：分功能本地提交、v26 构建、真机安装与验收（升级≤180秒、5 次冷启动≤60秒、正常库人工回归）。
+
+## 2026-10-27 同机覆盖安装
+
+- 用户明确允许提交和安装；本地文档/构建清单提交 db36151d。
+- v26 verify-app 成功，公开证书链与 v25 相同；同签名覆盖安装成功，首次安装时间不变。
+- 升级就绪 61.694 秒；五次冷启动 22.332 / 21.692 / 20.918 / 22.415 / 22.956 秒，PASS。
+- HAP 已保存在 output/harmonyos-toolchain/guidance-v26/；手机功能人工确认与既有断网隔离/选择器门槛仍待完成。
