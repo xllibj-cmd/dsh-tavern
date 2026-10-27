@@ -34,6 +34,7 @@ import { createGuideLibrary } from './domain/guide-library.js'
 import { createMobileGuidance } from './domain/mobile-guidance.js'
 import { createMobileCompaction, createMobileCompactionCheckpointStore } from './domain/mobile-compaction.js'
 import { createMobileContextOverview } from './domain/mobile-context-overview.js'
+import { createMobileResourceEdits } from './domain/mobile-resource-edits.js'
 import { createRegexLibrary } from './domain/regex-library.js'
 import { copyJsonTree } from './domain/copy-json-tree.js'
 import { createCandidateContextReader } from './domain/candidate-context-reader.js'
@@ -2856,6 +2857,44 @@ export async function apply(ctx, config = {}) {
   const contextPlanner = createContextPlanner({ prompt: runtimePrompt, callModel: callModel, now: Date.now, logger: console })
   const playCardSnapshots = createPlayCardSnapshots({ worldBooks, planner: contextPlanner, readCard: readChatCard, writeChat, captureSceneWorldbook, userPreferenceProfile })
   const ensurePlayCardSnapshot = playCardSnapshots.ensure
+  const mobileResourceJobs = new Map()
+  const mobileResourceEdits = mobileBasic ? createMobileResourceEdits({
+    store: profileData,
+    readCard: async cardPath => await readCard(cardPath),
+    updateCard: async (cardPath, patch) => (await updateCard(cardPath, patch)).card,
+    importCard: async ({ sourcePath, name, patch }) => {
+      // fileResources.copyCard clones the stored document, copies the PNG avatar
+      // when present and refuses to overwrite an existing name; the patch then
+      // applies to the new identity only.
+      const copied = await fileResources.copyCard(sourcePath, name)
+      let card = await readCard(copied.path)
+      if (patch && Object.keys(patch).length) card = (await updateCard(copied.path, patch)).card
+      return { path: copied.path, name: card.name, card }
+    },
+    readWorldBook: source => worldBooks.get(source),
+    updateWorldBook: (source, update) => worldBooks.update(source, update),
+    importWorldBook: payload => worldBooks.import(payload),
+    chatForSession, updateChat,
+    exclusive: async (owner, work) => {
+      const chat = owner && owner !== 'resources' ? await chatForSession(owner) : null
+      if (chat) {
+        await assertMobileChat(chat)
+        if (agentRegistry.get(chat.sessionId)?.phase?.kind === 'running' || chat.regenInProgress) throw new Error('请等待当前正文操作完成后再修改资源')
+        if (backgroundTasks.activity(chat).busy) throw new Error('请等待当前后台任务完成后再修改资源')
+        if (Object.values(chat.dialogueCommands?.entries || {}).some(record => !['completed','failed','interrupted'].includes(record.status))) throw new Error('当前对话操作待确认，先查询原请求后再修改资源')
+      }
+      const key = str(owner) || '_global'
+      const previous = mobileResourceJobs.get(key) || Promise.resolve()
+      const current = previous.catch(() => {}).then(work)
+      mobileResourceJobs.set(key, current)
+      return await current.finally(() => { if (mobileResourceJobs.get(key) === current) mobileResourceJobs.delete(key) })
+    },
+    applyCardReplacement: async ({ chat, card, expectedDigest }) => {
+      const status = await playCardSnapshots.updateStatus(chat, card)
+      if (expectedDigest !== undefined && expectedDigest !== status.digest) throw new Error('人物卡或世界书已再次修改，请刷新后确认')
+      return { patch: await playCardSnapshots.replacement(chat, card, expectedDigest), digest: status.digest }
+    },
+  }) : null
   async function ensureNativeSystemPrefix(session, chat) {
     // Rebuilding the snapshot persists the complete Chat; a bounded history cannot.
     if (isScopedMessages(chat?.messages) && playCardSnapshots.settled(chat) === undefined) chat = await chatForSession(session.id)
@@ -4745,6 +4784,8 @@ export async function apply(ctx, config = {}) {
         'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview',
         'getMobileContextOverview', 'listMobileContextSections', 'readMobileContextSection',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
+        'getMobileCardVersion', 'getMobileWorldbookVersion', 'previewMobileResourceApply',
+        'submitMobileResourceEdit', 'queryMobileResourceEdit',
         'getConversationBackgroundModel', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
         'startChat', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
@@ -4757,6 +4798,18 @@ export async function apply(ctx, config = {}) {
       if (method === 'submitMobileGuidance' && args?.request?.target?.scope === 'conversation' &&
         !await isMobileSaveSessionVisible(args.request.target.sessionId)) {
         throw Object.assign(new Error('该导入尚未发布，请查询原导入结果'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
+      }
+      if (method === 'submitMobileResourceEdit' || method === 'queryMobileResourceEdit') {
+        const owner = str(args?.sessionId) || str(args?.request?.sessionId) || 'resources'
+        const payload = args?.request?.payload || {}
+        for (const resourcePath of [payload.sourcePath, payload.targetPath, ...(Array.isArray(payload.sources) ? payload.sources.map(source => source?.path).filter(Boolean) : [])]) {
+          if (!await isMobileSaveResourceVisible(resourcePath)) {
+            throw Object.assign(new Error('该导入资源尚未发布'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
+          }
+        }
+        if (owner !== 'resources' && !await isMobileSaveSessionVisible(owner)) {
+          throw Object.assign(new Error('该导入尚未发布，请查询原导入结果'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
+        }
       }
       if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn','compactContext','restoreContext'].includes(method)) {
         throw new Error('手机写操作必须使用持久请求协议 submitDialogueCommand')
@@ -5394,6 +5447,27 @@ export async function apply(ctx, config = {}) {
       case 'getMobileContextOverview': return { overview: await mobileContextOverview.overview({ sessionId: str(args?.sessionId), pendingMessages: [] }) }
       case 'listMobileContextSections': return await mobileContextOverview.sections({ sessionId: str(args?.sessionId) })
       case 'readMobileContextSection': return { read: await mobileContextOverview.readSection({ sessionId: str(args?.sessionId), sectionId: str(args?.sectionId), offset: args?.offset }) }
+      case 'getMobileCardVersion': {
+        if (!mobileResourceEdits) throw new Error('手机资源版本读取不可用')
+        return await mobileResourceEdits.cardVersion(str(args?.path))
+      }
+      case 'getMobileWorldbookVersion': {
+        if (!mobileResourceEdits) throw new Error('手机资源版本读取不可用')
+        return await mobileResourceEdits.worldbookVersion(args?.source)
+      }
+      case 'previewMobileResourceApply': {
+        if (!mobileResourceEdits) throw new Error('手机资源预览不可用')
+        return await mobileResourceEdits.previewApplyToGame({
+          sessionId: str(args?.sessionId), mode: str(args?.mode), targetPath: args?.targetPath, sources: args?.sources })
+      }
+      case 'submitMobileResourceEdit': {
+        if (!mobileResourceEdits) throw new Error('手机资源保存仅经持久协议可用')
+        return await mobileResourceEdits.commit(args?.request)
+      }
+      case 'queryMobileResourceEdit': {
+        if (!mobileResourceEdits) throw new Error('手机资源查询不可用')
+        return await mobileResourceEdits.query(str(args?.sessionId) || str(args?.request?.sessionId) || 'resources', str(args?.requestId))
+      }
       case 'syncSession': {
         const sync = await requestPerformance.stage('candidateSync', () => candidateTasks.sync(args && args.sessionId, { requestId: args && args.requestId, kind: args && args.kind }))
         requestPerformance.state({ foregroundRunning: agentRegistry.get(str(args?.sessionId))?.phase?.kind === 'running', backgroundBusy: sync.activity?.busy, backgroundRole: sync.activity?.role })

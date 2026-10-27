@@ -17658,6 +17658,24 @@ function bindTavernFontZoom(node, win) {
 			const presetLibraryFeature = createExternalPresetAndBypassPlanFeatureModule();
 
 
+		// ===== v27 手机资源编辑（feature C）=====
+		// dsh-tavern-mobile-resource-client-support: 手机端保存/应用复用 card-library.js
+		// 顶部定义的 tavernSubmitMobileResource / tavernMobileWorldbookVersion /
+		// tavernRunMobileApplyToGame（同一打包作用域，函数声明提升）。
+		// 与 mobile-capabilities.js 的 staticEntryExtensions 对齐：这些条目扩展在手机端
+		// 视为静态只读数据；其余执行/未知扩展仅展示，不可编辑。
+		const TAVERN_PHONE_STATIC_ENTRY_EXTENSIONS = new Set([
+			"position", "depth", "role", "display_index", "displayIndex", "probability", "use_probability", "useProbability",
+			"selective_logic", "selectiveLogic", "case_sensitive", "caseSensitive", "match_whole_words", "matchWholeWords",
+			"scan_depth", "scanDepth", "exclude_recursion", "excludeRecursion", "prevent_recursion", "preventRecursion",
+			"delay_until_recursion", "delayUntilRecursion", "sticky", "cooldown", "delay", "group", "group_override",
+			"groupOverride", "group_weight", "groupWeight", "use_group_scoring", "useGroupScoring", "automation_id",
+			"automationId", "vectorized", "match_persona_description", "matchPersonaDescription",
+			"match_character_description", "matchCharacterDescription", "match_character_personality",
+			"matchCharacterPersonality", "match_character_depth_prompt", "matchCharacterDepthPrompt", "match_scenario",
+			"matchScenario", "match_creator_notes", "matchCreatorNotes"
+		]);
+
 		function groupWorldBookEditorEntries(entries, query) {
 			const groups = { constant: [], dynamic: [] };
 			const needle = String(query || "").trim().toLocaleLowerCase();
@@ -17727,6 +17745,13 @@ function bindTavernFontZoom(node, win) {
 			const [draft, setDraft] = React.useState(function () { return JSON.parse(JSON.stringify(initial)); });
 			const [busy, setBusy] = React.useState(false);
 			const [error, setError] = usePersistentError("世界书编辑");
+			// v27 手机资源编辑：另存副本为默认，修改原件需差异确认；动态/未知字段只读。
+			const phoneMode = typeof TAVERN_HARMONY_BASIC !== "undefined" && TAVERN_HARMONY_BASIC;
+			const [mobileBusy, setMobileBusy] = React.useState(false);
+			const [mobileNotice, setMobileNotice] = React.useState("");
+			const [applyBusy, setApplyBusy] = React.useState(false);
+			// expectedDigest 绑定用户看到的那份世界书，而不是点击保存时的最新版本。
+			const [mobileVersion, setMobileVersion] = React.useState(null);
 			const [query, setQuery] = React.useState("");
 			// Large books (600+ entries) mount ~75 controls per entry; only open entries mount their form.
 			const [openRefs, setOpenRefs] = React.useState(function () { return new Set(); });
@@ -17742,6 +17767,13 @@ function bindTavernFontZoom(node, win) {
 			// The library reloads a clean draft when the book changes elsewhere (e.g. the
 			// card Agent edited it); unsaved edits are never overwritten.
 			React.useEffect(function () { setDraft(JSON.parse(JSON.stringify(initial))); if (props.onDirty) props.onDirty(false); }, [props.record.view]);
+			const mobileSourceKey = JSON.stringify(props.record.source);
+			React.useEffect(function () {
+				if (!phoneMode) return;
+				let active = true;
+				tavernMobileWorldbookVersion(props.record.source).then(function (version) { if (active) setMobileVersion(version); }, function () { if (active) setMobileVersion(null); });
+				return function () { active = false; };
+			}, [mobileSourceKey, phoneMode]);
 			function editDraft(next) { setDraft(next); if (props.onDirty) props.onDirty(true); }
 			const h = React.createElement;
 			function updateEntry(index, patch) {
@@ -17778,28 +17810,81 @@ function bindTavernFontZoom(node, win) {
 					groupOverride: entry.groupOverride, groupWeight: entry.groupWeight, useGroupScoring: entry.useGroupScoring, delayUntilRecursion: entry.delayUntilRecursion,
 				};
 			}
+			function buildUpdate() {
+				const before = new Map((initial.entries || []).map(function (entry) { return [entry.ref, entry]; }));
+				const after = new Map((draft.entries || []).filter(function (entry) { return !String(entry.ref).startsWith("new:"); }).map(function (entry) { return [entry.ref, entry]; }));
+				const operations = [];
+				before.forEach(function (_entry, ref) { if (!after.has(ref)) operations.push({ op: "delete", ref: ref }); });
+				(draft.entries || []).forEach(function (entry) {
+					const patch = entryPatch(entry);
+					if (String(entry.ref).startsWith("new:")) operations.push({ op: "add", entry: patch });
+					else if (JSON.stringify(patch) !== JSON.stringify(entryPatch(before.get(entry.ref)))) operations.push({ op: "update", ref: entry.ref, patch: patch });
+				});
+				const update = { operations: operations };
+				if (draft.displayName !== initial.displayName) update.name = draft.displayName;
+				if (draft.description !== initial.description) update.description = draft.description;
+				if (draft.tokenBudget !== initial.tokenBudget) update.tokenBudget = draft.tokenBudget;
+				if (draft.scanDepth !== initial.scanDepth) update.scanDepth = draft.scanDepth;
+				if (draft.recursiveScanning !== initial.recursiveScanning) update.recursiveScanning = draft.recursiveScanning;
+				return update;
+			}
+			function bookDiffLines(update) {
+				const before = new Map((initial.entries || []).map(function (entry) { return [entry.ref, entry]; }));
+				const lines = (update.operations || []).map(function (operation) {
+					if (operation.op === "delete") return "· 删除条目：" + ((before.get(operation.ref) || {}).comment || operation.ref);
+					if (operation.op === "add") return "· 新增条目：" + ((operation.entry || {}).comment || "新条目");
+					return "· 修改条目：" + ((before.get(operation.ref) || {}).comment || operation.ref);
+				});
+				if (update.name !== undefined) lines.push("· 世界书名称：" + (initial.displayName || "") + " → " + update.name);
+				if (update.description !== undefined) lines.push("· 说明已修改");
+				if (update.tokenBudget !== undefined) lines.push("· Token 预算 → " + update.tokenBudget);
+				if (update.scanDepth !== undefined) lines.push("· 扫描深度 → " + update.scanDepth);
+				if (update.recursiveScanning !== undefined) lines.push("· 递归扫描 → " + update.recursiveScanning);
+				return lines;
+			}
 			async function save() {
 				setBusy(true); setError("");
 				try {
-					const before = new Map((initial.entries || []).map(function (entry) { return [entry.ref, entry]; }));
-					const after = new Map((draft.entries || []).filter(function (entry) { return !String(entry.ref).startsWith("new:"); }).map(function (entry) { return [entry.ref, entry]; }));
-					const operations = [];
-					before.forEach(function (_entry, ref) { if (!after.has(ref)) operations.push({ op: "delete", ref: ref }); });
-					(draft.entries || []).forEach(function (entry) {
-						const patch = entryPatch(entry);
-						if (String(entry.ref).startsWith("new:")) operations.push({ op: "add", entry: patch });
-						else if (JSON.stringify(patch) !== JSON.stringify(entryPatch(before.get(entry.ref)))) operations.push({ op: "update", ref: entry.ref, patch: patch });
-					});
-					const update = { operations: operations };
-					if (draft.displayName !== initial.displayName) update.name = draft.displayName;
-					if (draft.description !== initial.description) update.description = draft.description;
-					if (draft.tokenBudget !== initial.tokenBudget) update.tokenBudget = draft.tokenBudget;
-					if (draft.scanDepth !== initial.scanDepth) update.scanDepth = draft.scanDepth;
-					if (draft.recursiveScanning !== initial.recursiveScanning) update.recursiveScanning = draft.recursiveScanning;
+					const update = buildUpdate();
 					const result = await rpc("updateWorldBook", { source: props.record.source, update: update }, props.sessionId);
 					props.onSaved(result); notifyTavernDataChanged(["worldbooks", "cards"], "worldbooks");
 				} catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
+			}
+			// 手机端保存：副本默认不改原件；原件修改前必须核对差异。冲突时草稿保留。
+			async function mobileSave(mode) {
+				if (mobileBusy) return;
+				setMobileBusy(true); setError(""); setMobileNotice("");
+				try {
+					const update = buildUpdate();
+					const unchanged = !update.operations.length && update.name === undefined && update.description === undefined
+						&& update.tokenBudget === undefined && update.scanDepth === undefined && update.recursiveScanning === undefined;
+					if (unchanged) { setMobileNotice("没有需要保存的修改"); return; }
+					if (mode === "original" && !await askConfirm("确认修改原件世界书？\n\n" + bookDiffLines(update).join("\n") + "\n\n若世界书已被其他端修改，本次保存会冲突；你的草稿会保留。")) return;
+					const version = mobileVersion;
+					if (!version) { setError("正在读取世界书版本，请稍后重试"); return; }
+					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.worldbookSave", target: { version: version.version },
+						payload: { mode: mode, source: props.record.source, expectedDigest: version.digest, update: update } });
+					setMobileNotice(mode === "copy" ? "已另存副本世界书" : "已修改原件世界书");
+					if (mode === "copy" && record.result.source && props.onCopied) await props.onCopied(record.result.source);
+					else props.onSaved(record.result.worldBook || { source: props.record.source, view: initial });
+					notifyTavernDataChanged(["worldbooks", "cards"], "mobile-resource");
+				} catch (err) {
+					// 传输中断会被全局错误中心过滤；用可见状态告诉用户操作待确认。
+					const message = String(err && err.message || err);
+					if (/failed to fetch|networkerror|load failed/i.test(message)) setMobileNotice("网络中断，操作已提交但结果待确认；再次点击同一操作会先查询原请求。");
+					else setError(message);
+				}
+				finally { setMobileBusy(false); }
+			}
+			async function applyToGame() {
+				if (applyBusy || !props.sessionId) return;
+				setApplyBusy(true); setError(""); setMobileNotice("");
+				try {
+					const record = await tavernRunMobileApplyToGame({ sessionId: props.sessionId, mode: "worldbook", sources: [props.record.source] });
+					if (record) setMobileNotice("已应用到当前游戏，下一轮生成生效");
+				} catch (err) { setError(String(err && err.message || err)); }
+				finally { setApplyBusy(false); }
 			}
 			function textList(value) { return (value || []).join(", "); }
 			function parseList(value) { return String(value || "").split(/[,，\n]/).map(function (item) { return item.trim(); }).filter(Boolean); }
@@ -17856,6 +17941,7 @@ function bindTavernFontZoom(node, win) {
 						)
 						),
 						),
+						phoneMode ? phoneReadonlyExtensionRow(entry) : null,
 						h("div", { className: "dsh-tavern-worldbook-danger-zone" },
 							h("button", { className: "dsh-tavern-worldbook-del", onClick: function () { removeEntry(index); } }, "删除条目")
 						)
@@ -17867,6 +17953,17 @@ function bindTavernFontZoom(node, win) {
 					h("div", { className: "dsh-tavern-worldbook-group-head" }, h("b", null, label + " · " + items.length), h("span", null, description)),
 					items.length ? items.map(function (item) { return entryRow(item.entry, item.index); }) : h("div", { className: "dsh-tavern-worldbook-empty" }, "暂无" + label)
 				);
+			}
+			function phoneReadonlyExtensionRow(entry) {
+				const extensions = entry.rawEntry && typeof entry.rawEntry.extensions === "object" && !Array.isArray(entry.rawEntry.extensions) ? entry.rawEntry.extensions : {};
+				const dynamicKeys = Object.keys(extensions).filter(function (key) { return !TAVERN_PHONE_STATIC_ENTRY_EXTENSIONS.has(key); });
+				if (!dynamicKeys.length) return null;
+				return h("details", { className: "dsh-tavern-worldbook-entry-settings" },
+					h("summary", null, "动态/未知字段 · " + dynamicKeys.length + " · 只读"),
+					h("p", { className: "dsh-tavern-card-field-hint" }, "手机端仅支持静态世界书内容；以下执行或未知扩展保持原样、原样保存，只能在桌面端编辑。"),
+					dynamicKeys.map(function (key) {
+						return h("pre", { key: key, className: "dsh-tavern-regex-code" }, key + ": " + JSON.stringify(extensions[key]).slice(0, 400));
+					}));
 			}
 			const entryGroups = groupWorldBookEditorEntries(draft.entries, deferredQuery);
 			return h("div", { className: "dsh-tavern-library" },
@@ -17884,7 +17981,13 @@ function bindTavernFontZoom(node, win) {
 					entryGroup("常驻条目", "始终进入上下文", entryGroups.constant),
 					entryGroup("非常驻条目", "按触发词匹配", entryGroups.dynamic),
 					error ? h("div", { className: "dsh-card-error" }, error) : null,
-					h("div", { className: "dsh-tavern-worldbook-editor-actions" }, h("button", { className: "dsh-card-primary", disabled: busy, onClick: save }, busy ? "保存中…" : "保存世界书"))
+					mobileNotice ? h("div", { className: "dsh-tavern-question-sub", role: "status" }, mobileNotice) : null,
+					h("div", { className: "dsh-tavern-worldbook-editor-actions" },
+						phoneMode ? h(React.Fragment, null,
+							h("button", { className: "dsh-card-primary", disabled: busy || mobileBusy, onClick: function () { mobileSave("copy"); } }, mobileBusy ? "保存中…" : "另存副本"),
+							h("button", { className: "dsh-tavern-btn", disabled: busy || mobileBusy, onClick: function () { mobileSave("original"); } }, "修改原件"),
+							props.sessionId ? h("button", { className: "dsh-tavern-btn", disabled: applyBusy, onClick: applyToGame }, applyBusy ? "正在应用…" : "应用到当前游戏") : null)
+						: h("button", { className: "dsh-card-primary", disabled: busy, onClick: save }, busy ? "保存中…" : "保存世界书"))
 				)
 			);
 		}
@@ -18044,7 +18147,7 @@ function bindTavernFontZoom(node, win) {
                         h("span", { className: "dsh-tavern-settings-switch" },
                             h("input", { type: "checkbox", role: "switch", checked: record.globalEnabled === true, disabled: busy, onChange: function (event) { toggleGlobal(event.target.checked); } }),
                             h("span", { className: "dsh-tavern-settings-track", "aria-hidden": "true" }))) : null,
-                    bindingPanel()), onSaved: function (result) { setRecord(result); refresh(); } });
+                    bindingPanel()), onSaved: function (result) { setRecord(result); refresh(); }, onCopied: async function (source) { draftDirty.current = false; await refresh(); await load(source); } });
 			}
 			function row(item) { const source = item.kind === "card" ? { kind: "card", cardPath: item.cardPath } : { kind: "standalone", path: item.path }; const resourcePath = item.kind === "card" ? item.cardPath : item.path; return h("div", { key: resourcePath, className: "dsh-tavern-card-pick-wrap" }, h("button", { className: "dsh-tavern-library-card", disabled: busy, onClick: function () { load(source); } }, h("b", null, item.name), h("span", null, (item.globalEnabled ? "全局生效 · " : "") + item.entryCount + " 条 · " + item.enabledCount + " 条启用" + (item.diagnostics ? " · " + item.diagnostics + " 个诊断" : "")), item.cardName ? h("span", null, "来自人物卡：" + item.cardName) : null), sessionMode === "card" ? h("button", { className: "dsh-tavern-resource-at", title: "在对话中引用", onClick: function () { props.appendMention("worldbook", resourcePath, item.name); } }, "在对话中引用") : null); }
 			function group(title, items) { return h("section", { className: "dsh-tavern-resource-group" }, h("div", { className: "dsh-tavern-resource-group-title" }, h("span", null, title + " · " + items.length)), items.length ? items.map(row) : h("div", { className: "dsh-tavern-status-empty" }, searchQuery.trim() ? "没有匹配的世界书" : "暂无")); }
@@ -18145,6 +18248,131 @@ function bindTavernFontZoom(node, win) {
 				h("p", { className: "dsh-tavern-settings-desc" }, "只在这张卡的游戏里生效。"),
 				message ? h("p", { role: "status", className: "dsh-tavern-settings-desc" }, message) : null);
 		}
+
+		// ===== v27 手机资源编辑：共享提交层（本文件与 worldbook-library.js 共用） =====
+		// dsh-tavern-mobile-resource-client-support: 每个 owner 一个持久 outbox，走
+		// submitMobileResourceEdit / queryMobileResourceEdit，语义对齐 mobileGuidanceRpc：
+		// 丢响应时查询原请求身份；同类型不同内容先被“已查询上次”拦截，绝不冒用结果。
+		// worldbook-library.js 在同一打包作用域内复用这里的函数（声明提升，运行期调用）。
+		const tavernMobileResourceOutboxes = new Map();
+		function tavernMobileResourceClean(value) {
+			if (Array.isArray(value)) return value.map(tavernMobileResourceClean);
+			if (value && typeof value === "object") {
+				const result = {};
+				for (const key of Object.keys(value).sort()) if (value[key] !== undefined) result[key] = tavernMobileResourceClean(value[key]);
+				return result;
+			}
+			return value;
+		}
+		function tavernMobileResourceStable(value) {
+			if (Array.isArray(value)) return "[" + value.map(tavernMobileResourceStable).join(",") + "]";
+			if (value && typeof value === "object") return "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + tavernMobileResourceStable(value[key])).join(",") + "}";
+			return JSON.stringify(value);
+		}
+		// 版本字段在恢复写入后会合法前移；意图比较忽略 target.version，其余载荷必须逐字一致。
+		function tavernMobileResourceIntent(command) {
+			const target = Object.assign({}, command.target || {});
+			delete target.version;
+			return tavernMobileResourceStable({ kind: command.kind, target: target, payload: tavernMobileResourceClean(command.payload || {}) });
+		}
+		function tavernMobileResourceOutbox(owner) {
+			if (tavernMobileResourceOutboxes.has(owner)) return tavernMobileResourceOutboxes.get(owner);
+			const prefix = "dsh-tavern.mobile-resource.v1:" + encodeURIComponent(owner) + ":";
+			let owned = null;
+			const box = createDialogueOutbox({
+				read: async () => {
+					if (owned && localStorage.getItem(owned)) return JSON.parse(localStorage.getItem(owned));
+					const keys = [];
+					for (let index = 0; index < localStorage.length; index++) {
+						const key = localStorage.key(index);
+						if (key && key.startsWith(prefix)) keys.push(key);
+					}
+					owned = keys.sort()[0] || null;
+					return owned ? JSON.parse(localStorage.getItem(owned)) : null;
+				},
+				write: async (value, expectedRequestId) => {
+					if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(value)); }
+					else if (owned) {
+						const current = JSON.parse(localStorage.getItem(owned) || "null");
+						if (current && current.requestId === expectedRequestId) localStorage.removeItem(owned);
+						owned = null;
+					}
+				},
+				id: () => "mobile-resource-" + tavernRequestId(),
+				send: async envelope => {
+					const result = await rpc("submitMobileResourceEdit", { request: envelope }, owner);
+					return { command: { requestId: result.requestId, status: result.status }, mobileResource: result };
+				},
+				query: async identity => {
+					const result = await rpc("queryMobileResourceEdit", identity, owner);
+					return result && result.status ? { command: { requestId: result.requestId, status: result.status }, mobileResource: result } : null;
+				}
+			});
+			tavernMobileResourceOutboxes.set(owner, box);
+			return box;
+		}
+		async function tavernSubmitMobileResource(plan) {
+			const box = tavernMobileResourceOutbox(plan.owner);
+			const command = tavernMobileResourceClean({ sessionId: plan.owner, kind: plan.kind, target: plan.target, payload: plan.payload });
+			const pending = await box.restore();
+			if (pending) {
+				let recovered = await box.recover();
+				if (recovered && recovered.command && recovered.command.status === "pending" && pending.kind === command.kind) recovered = await box.resubmitOriginal();
+				const record = recovered && recovered.mobileResource;
+				if (!record || record.status !== "completed") throw new Error(record && record.errorCode || "上次资源操作待确认；已查询原请求。");
+				if (tavernMobileResourceIntent(pending) !== tavernMobileResourceIntent(command)) throw new Error("已查询上次资源操作；请核对其结果后，再重试当前操作。草稿未发送。");
+				return record;
+			}
+			let result = await box.submit(command);
+			if (result && result.command && result.command.status === "pending") result = await box.resubmitOriginal();
+			const record = result && result.mobileResource;
+			if (!record || record.status !== "completed") throw new Error(record && record.errorCode || "资源操作结果待确认；再次点击同一操作会查询原请求。");
+			return record;
+		}
+		async function tavernMobileCardVersion(path) { return await rpc("getMobileCardVersion", { path: path }); }
+		async function tavernMobileWorldbookVersion(source) { return await rpc("getMobileWorldbookVersion", { source: source }); }
+
+		// dsh-tavern-mobile-resource-apply-hook: 主线程会话菜单通过
+		// window.dispatchEvent(new CustomEvent("dsh-tavern-open-apply-resource-to-game",
+		//   { detail: { sessionId, mode: "card" | "worldbook", targetPath?, sources? } }))
+		// 打开“应用到当前游戏”流程。本特性负责预览、显式确认与持久提交（owner = sessionId）。
+		async function tavernRunMobileApplyToGame(detail) {
+			const sessionId = String(detail && detail.sessionId || "");
+			const mode = detail && detail.mode === "worldbook" ? "worldbook" : "card";
+			if (!sessionId) throw new Error("当前没有可应用的游玩会话");
+			const sources = mode === "worldbook" ? (Array.isArray(detail.sources) ? detail.sources : [detail.sources]).filter(Boolean) : undefined;
+			const targetPath = mode === "card" ? String(detail && detail.targetPath || "") : undefined;
+			if (mode === "card" && !targetPath) throw new Error("请选择要应用的人物卡");
+			if (mode === "worldbook" && (!sources || !sources.length)) throw new Error("请选择要应用的世界书");
+			const preview = await rpc("previewMobileResourceApply", { sessionId: sessionId, mode: mode, ...(mode === "card" ? { targetPath: targetPath } : { sources: sources }) }, sessionId);
+			const summary = preview.summary || {};
+			const lines = [];
+			const cardLabels = { name: "角色名称", description: "角色描述", personality: "性格", scenario: "场景设定", first_mes: "开场白", alternate_greetings: "备选开场白", mes_example: "对话示例", system_prompt: "系统提示", post_history_instructions: "历史后指令", creator_notes: "创作者备注", tags: "标签" };
+			((summary.card && summary.card.fields) || []).forEach(change => lines.push("· 人物卡 " + (cardLabels[change.field] || change.field) + "：" + (change.from || "（空）") + " → " + (change.to || "（空）")));
+			if (summary.card && summary.card.identityChange) lines.push("· 本局改用人物卡：" + summary.card.identityChange.from + " → " + summary.card.identityChange.to);
+			const entries = (summary.worldbook && summary.worldbook.entries) || {};
+			if (entries.added && entries.added.length) lines.push("· 世界书新增 " + entries.added.length + " 条：" + entries.added.map(item => item.title || item.ref).slice(0, 5).join("、"));
+			if (entries.removed && entries.removed.length) lines.push("· 世界书移除 " + entries.removed.length + " 条：" + entries.removed.map(item => item.title || item.ref).slice(0, 5).join("、"));
+			if (entries.changed && entries.changed.length) lines.push("· 世界书修改 " + entries.changed.length + " 条：" + entries.changed.map(item => item.title || item.ref).slice(0, 5).join("、"));
+			if (summary.worldbook && summary.worldbook.sourceChange) lines.push("· 世界书引用变化：" + JSON.stringify(summary.worldbook.sourceChange.from) + " → " + JSON.stringify(summary.worldbook.sourceChange.to));
+			lines.push("· 保留：Guide、长期偏好快照、消息历史、开场白与输入草稿");
+			lines.push("· 只影响下一轮及之后的生成，不改已有正文");
+			if (!await askTavernConfirm("应用到当前游戏？\n\n" + lines.join("\n") + "\n\n该操作不会写回资源库。")) return null;
+			const record = await tavernSubmitMobileResource({ owner: sessionId, kind: "resource.applyToGame", target: preview.target,
+				payload: { sessionId: sessionId, mode: mode, ...(mode === "card" ? { targetPath: targetPath } : { sources: sources }), expectedGameDigest: preview.gameDigest, expectedResourceDigest: preview.resourceDigest } });
+			notifyTavernDataChanged(["sessions"], "mobile-resource-apply");
+			return record;
+		}
+		function tavernInstallMobileResourceApplyHook() {
+			if (typeof window === "undefined" || window.__dshTavernMobileResourceApplyHook) return;
+			window.__dshTavernMobileResourceApplyHook = true;
+			window.addEventListener("dsh-tavern-open-apply-resource-to-game", event => {
+				void tavernRunMobileApplyToGame(event.detail).catch(error => {
+					window.dispatchEvent(new CustomEvent("dsh-tavern-resource-error", { detail: { message: String(error && error.message || error) } }));
+				});
+			});
+		}
+		tavernInstallMobileResourceApplyHook();
 
 		function createCardLibraryFeatureModule() {
 		function CardLibraryTab(props) {
@@ -18293,7 +18521,7 @@ function bindTavernFontZoom(node, win) {
 			const h = React.createElement;
 			if (selectedPath) {
 				if (!card) return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" }, h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: clearCard }, "← 返回人物卡库")), loading ? h("div", { className: "dsh-tavern-empty" }, "正在读取人物卡…") : error ? h("div", { className: "dsh-tavern-dock-error" }, error, h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")) : h("div", { className: "dsh-tavern-empty" }, "人物卡读取失败", h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")));
-				return h(React.Fragment, null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); } }));
+				return h(React.Fragment, null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
 			}
 			const visible = organization.visible;
 			// "@" quotes a card into the card workspace conversation; only there does it mean anything.
@@ -18336,6 +18564,14 @@ function bindTavernFontZoom(node, win) {
 			const worldBookDetailsRef = React.useRef(null);
 			const worldBookCatalogRequestRef = React.useRef(null);
 			const cardPath = props.view.card.path;
+			// v27 手机资源编辑：harmonyos-basic 下字段默认只读，编辑走持久资源命令。
+			const phoneMode = typeof TAVERN_HARMONY_BASIC !== "undefined" && TAVERN_HARMONY_BASIC;
+			const [mobileEditing, setMobileEditing] = React.useState(false);
+			const [mobileBusy, setMobileBusy] = React.useState(false);
+			const [mobileNotice, setMobileNotice] = React.useState("");
+			const [applyBusy, setApplyBusy] = React.useState(false);
+			// expectedDigest 绑定用户看到的那份卡：页面读取时的版本，而不是点击保存时的。
+			const [mobileVersion, setMobileVersion] = React.useState(null);
 			function call(method, args) { return rpc(method, args); }
 			function worldBookChoiceValue(item) {
 				if (!item) return "";
@@ -18409,6 +18645,12 @@ function bindTavernFontZoom(node, win) {
 				loadWorldBookBinding();
 			}, [cardPath]);
 			React.useEffect(function () {
+				if (!phoneMode || !cardPath) return;
+				let active = true;
+				tavernMobileCardVersion(cardPath).then(function (version) { if (active) setMobileVersion(version); }, function () { if (active) setMobileVersion(null); });
+				return function () { active = false; };
+			}, [cardPath, phoneMode]);
+			React.useEffect(function () {
 				function onWorldBookDataChanged(event) {
 					if (!tavernDataChangeAffects(event, ["worldbooks", "cards"])) return;
 					loadWorldBookBinding();
@@ -18420,22 +18662,66 @@ function bindTavernFontZoom(node, win) {
 				return function () { window.removeEventListener("dsh-tavern-data-changed", onWorldBookDataChanged); };
 			}, [cardPath]);
 			function field(name, value) { setDraft(Object.assign({}, draft, { [name]: value })); }
+			const CARD_FIELD_LABELS = { name: "角色名称", description: "角色描述", personality: "性格", scenario: "场景设定", first_mes: "开场白", alternate_greetings: "备选开场白", mes_example: "对话示例", system_prompt: "系统提示", post_history_instructions: "历史后指令", creator_notes: "创作者备注", tags: "标签" };
+			function draftPatch() {
+				const next = Object.assign({}, draft, { tags: draft.tags.split(/[,，]/).map(function (x) { return x.trim(); }).filter(Boolean), alternate_greetings: draft.alternate_greetings.split(/\n---+\n/).map(function (x) { return x.trim(); }).filter(Boolean) });
+				const source = props.view.card || {};
+				const baseline = {
+					name: source.name || "", tags: source.tags || [], description: source.description || "", personality: source.personality || "", scenario: source.scenario || "",
+					first_mes: source.first_mes || "", alternate_greetings: source.alternate_greetings || [], mes_example: source.mes_example || "", system_prompt: source.system_prompt || "",
+					post_history_instructions: source.post_history_instructions || "", creator_notes: source.creator_notes || ""
+				};
+				const patch = {};
+				Object.keys(next).forEach(function (key) { if (JSON.stringify(next[key]) !== JSON.stringify(baseline[key])) patch[key] = next[key]; });
+				return patch;
+			}
+			function cardDiffLines(patch) {
+				const source = props.view.card || {};
+				const brief = value => { const flat = JSON.stringify(value === undefined ? "" : value) || '""'; return flat.length > 60 ? flat.slice(0, 60) + "…" : flat; };
+				return Object.keys(patch).map(function (key) { return "· " + (CARD_FIELD_LABELS[key] || key) + "：" + brief(source[key]) + " → " + brief(patch[key]); });
+			}
 			async function save() {
 				setBusy(true); setError("");
 				try {
-					const next = Object.assign({}, draft, { tags: draft.tags.split(/[,，]/).map(function (x) { return x.trim(); }).filter(Boolean), alternate_greetings: draft.alternate_greetings.split(/\n---+\n/).map(function (x) { return x.trim(); }).filter(Boolean) });
-					const source = props.view.card || {};
-					const baseline = {
-						name: source.name || "", tags: source.tags || [], description: source.description || "", personality: source.personality || "", scenario: source.scenario || "",
-						first_mes: source.first_mes || "", alternate_greetings: source.alternate_greetings || [], mes_example: source.mes_example || "", system_prompt: source.system_prompt || "",
-						post_history_instructions: source.post_history_instructions || "", creator_notes: source.creator_notes || ""
-					};
-					const patch = {};
-					Object.keys(next).forEach(function (key) { if (JSON.stringify(next[key]) !== JSON.stringify(baseline[key])) patch[key] = next[key]; });
+					const patch = draftPatch();
 					const res = await call("updateCard", { path: cardPath, patch: patch });
 					props.onSaved(res.card);
 					notifyTavernDataChanged(["cards", "sessions"], "cards");
 				} catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
+			}
+			// 手机端保存：另存副本为默认；修改原件必须先核对差异摘要。冲突时草稿原样保留。
+			async function mobileSave(mode) {
+				if (mobileBusy) return;
+				setMobileBusy(true); setError(""); setMobileNotice("");
+				try {
+					const patch = draftPatch();
+					if (!Object.keys(patch).length) { setMobileNotice("没有需要保存的修改"); return; }
+					if (mode === "original" && !await askConfirm("确认修改原件？\n\n" + cardDiffLines(patch).join("\n") + "\n\n若原件已被其他端修改，本次保存会冲突；你的草稿会保留。")) return;
+					const version = mobileVersion;
+					if (!version) { setError("正在读取人物卡版本，请稍后重试"); return; }
+					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.cardSave", target: { version: version.version },
+						payload: { mode: mode, sourcePath: cardPath, expectedDigest: version.digest, patch: patch } });
+					setMobileEditing(false);
+					setMobileNotice(mode === "copy" ? "已另存副本：" + (String(record.result.path || "").split("/").pop() || record.result.name || "") : "已修改原件");
+					if (mode === "copy" && record.result.path && props.onCopied) await props.onCopied(record.result);
+					else if (record.result.card) props.onSaved(record.result.card);
+					notifyTavernDataChanged(["cards", "sessions"], "mobile-resource");
+				} catch (err) {
+					// 传输中断会被全局错误中心过滤；用可见状态告诉用户操作待确认。
+					const message = String(err && err.message || err);
+					if (/failed to fetch|networkerror|load failed/i.test(message)) setMobileNotice("网络中断，操作已提交但结果待确认；再次点击同一操作会先查询原请求。");
+					else setError(message);
+				}
+				finally { setMobileBusy(false); }
+			}
+			async function applyToGame() {
+				if (applyBusy || !props.sessionId) return;
+				setApplyBusy(true); setError(""); setMobileNotice("");
+				try {
+					const record = await tavernRunMobileApplyToGame({ sessionId: props.sessionId, mode: "card", targetPath: cardPath });
+					if (record) setMobileNotice("已应用到当前游戏，下一轮生成生效");
+				} catch (err) { setError(String(err && err.message || err)); }
+				finally { setApplyBusy(false); }
 			}
 			async function importScriptFile(file) {
 				if (!cardPath || !file) return;
@@ -18508,11 +18794,12 @@ function bindTavernFontZoom(node, win) {
 			function F(name, label, large) {
 				const value = draft[name] || "";
 				const empty = !String(value).trim();
+				const locked = phoneMode && !mobileEditing;
 				return React.createElement("div", { className: "dsh-tavern-card-field" + (empty ? " is-empty" : "") },
 					React.createElement("label", null, label),
 					name === "name" || name === "tags"
-						? React.createElement("input", { value: value, onChange: function (e) { field(name, e.target.value); } })
-						: React.createElement("textarea", { className: (large ? "large" : "") + (empty ? " is-empty" : ""), value: value, rows: empty ? (large ? 3 : 2) : undefined, onChange: function (e) { field(name, e.target.value); } })
+						? React.createElement("input", { value: value, disabled: locked, onChange: function (e) { field(name, e.target.value); } })
+						: React.createElement("textarea", { className: (large ? "large" : "") + (empty ? " is-empty" : ""), value: value, rows: empty ? (large ? 3 : 2) : undefined, disabled: locked, onChange: function (e) { field(name, e.target.value); } })
 				);
 			}
 			const h = React.createElement;
@@ -18652,7 +18939,17 @@ function bindTavernFontZoom(node, win) {
 					h("details", { className: "dsh-tavern-card-advanced", open: true }, h("summary", null, "基本信息"), F("name", "角色名称"), F("tags", "标签"), F("description", "角色描述", true), F("personality", "性格"), F("scenario", "场景设定"), F("first_mes", "开场白", true), F("alternate_greetings", "备选开场白（--- 分隔）"), F("system_prompt", "系统提示"), F("post_history_instructions", "历史后指令"), F("mes_example", "对话示例", true), F("creator_notes", "创作者备注")),
 					h(TavernLazyDetails, { className: "dsh-tavern-card-advanced", summary: h("summary", null, "扩展内容 · " + extensionCount + " 项"), render: extensionPanel }),
 					error ? h("div", { className: "dsh-card-error" }, error) : null,
-					h("div", { className: "dsh-tavern-card-save" }, h("button", { className: "dsh-card-primary", disabled: busy, onClick: save }, busy ? "保存中…" : "保存字段"))
+					mobileNotice ? h("div", { className: "dsh-tavern-question-sub", role: "status" }, mobileNotice) : null,
+					h("div", { className: "dsh-tavern-card-save" },
+						phoneMode ? h(React.Fragment, null,
+							!mobileEditing
+								? h("button", { className: "dsh-card-primary", onClick: function () { setMobileEditing(true); } }, "编辑")
+								: h(React.Fragment, null,
+									h("button", { className: "dsh-card-primary", disabled: busy || mobileBusy, onClick: function () { mobileSave("copy"); } }, mobileBusy ? "保存中…" : "另存副本"),
+									h("button", { className: "dsh-tavern-btn", disabled: busy || mobileBusy, onClick: function () { mobileSave("original"); } }, "修改原件"),
+									h("button", { className: "dsh-tavern-btn", disabled: busy || mobileBusy, onClick: function () { setMobileEditing(false); } }, "取消")))
+						: h("button", { className: "dsh-card-primary", disabled: busy, onClick: save }, busy ? "保存中…" : "保存字段"),
+						phoneMode && props.sessionId ? h("button", { className: "dsh-tavern-btn", disabled: applyBusy, onClick: applyToGame }, applyBusy ? "正在应用…" : "应用到当前游戏") : null)
 				)
 			);
 		}
@@ -19248,7 +19545,134 @@ function bindTavernFontZoom(node, win) {
                     ));
             }
 
+        // Phone compaction goes through the durable dialogue-command protocol
+        // (submitDialogueCommand/getDialogueCommand), never a bare RPC write.
+        function phoneDialogueCommandStage(command, operation) {
+            const status = command?.status;
+            if (status === "received") return "准备";
+            if (status === "running") {
+                if (operation?.foreground?.status === "dispatching" || operation?.status === "running") return "生成摘要";
+                return "准备";
+            }
+            if (status === "committed") return "持久提交";
+            if (status === "projecting") return "同步";
+            if (status === "completed") return "完成";
+            if (status === "failed") return "失败";
+            if (status === "interrupted") return "待核对";
+            return "";
+        }
+        async function submitPhoneDialogueCommand(sessionId, kind, payload, target) {
+            if (!sessionId) throw new Error("对话操作缺少会话身份");
+            const box = phoneOutbox(sessionId);
+            const pending = await box.restore();
+            if (pending) {
+                const result = await box.recover();
+                if (pending.kind !== kind || stableJson(pending.payload || {}) !== stableJson(payload || {})) {
+                    throw new Error("已查询上次操作；请核对其结果后，再重试当前操作。");
+                }
+                return result;
+            }
+            let current = target;
+            if (!current) {
+                if (!dialogueTargets.has(sessionId)) rememberDialogueTarget(await rawRpc("getSession", {}, sessionId), sessionId);
+                current = dialogueTargets.get(sessionId);
+            }
+            if (!current) throw new Error("无法读取操作目标版本，请刷新后重试");
+            const result = await box.submit({ sessionId: sessionId, kind: kind, target: current, payload: payload || {} });
+            rememberDialogueTarget(result, sessionId);
+            if (result?.view) liveTavernView.invalidate(sessionId);
+            return result;
+        }
+        // Window-level hook: main.js keeps its own outbox; this is the phone
+        // compaction entry point so the feature stays inside play-controls.js.
+        window.__dshTavernSubmitPhoneDialogueCommand = window.__dshTavernSubmitPhoneDialogueCommand || submitPhoneDialogueCommand;
+
+        function MobileCompactionActions(props) {
+            const sessionId = props.sessionId || "";
+            const confirm = useTavernConfirm(sessionId);
+            const running = props.useSession(function (snapshot) { return snapshot.running; });
+            const [preview, setPreview] = React.useState(null);
+            const [busy, setBusy] = React.useState(false);
+            const [stage, setStage] = React.useState("");
+            const [error, setError] = React.useState("");
+            const [runningKind, setRunningKind] = React.useState("");
+            const pollRef = React.useRef(null);
+            React.useEffect(function () {
+                let disposed = false;
+                (async function () {
+                    if (!disposed && sessionId) { try { setPreview(await rpc("mobileCompactionPreview", {}, sessionId)); } catch (err) { setError(String(err && err.message || err)); } }
+                })();
+                return function () { disposed = true; if (pollRef.current) { clearTimeout(pollRef.current); pollRef.current = null; } };
+            }, [sessionId]);
+            async function refresh() {
+                try { setPreview(await rpc("mobileCompactionPreview", {}, sessionId)); } catch (err) { setError(String(err && err.message || err)); }
+            }
+            function stopPolling() { if (pollRef.current) { clearTimeout(pollRef.current); pollRef.current = null; } }
+            function follow(result) {
+                const command = result?.command;
+                setStage(phoneDialogueCommandStage(command, result?.view?.contextCompaction?.operation));
+                if (!command || !["received", "running", "committed", "projecting"].includes(command.status)) {
+                    if (command?.error) setError(command.error);
+                    void refresh();
+                    return Promise.resolve(result);
+                }
+                return new Promise(function (done) {
+                    function tick() {
+                        pollRef.current = null;
+                        phoneOutbox(sessionId).recover().then(function (next) {
+                            const state = next?.command;
+                            setStage(phoneDialogueCommandStage(state, next?.view?.contextCompaction?.operation));
+                            if (state && ["received", "running", "committed", "projecting"].includes(state.status)) {
+                                pollRef.current = setTimeout(tick, 1500);
+                            } else { if (state?.error) setError(state.error); void refresh(); done(next); }
+                        }).catch(function () { pollRef.current = setTimeout(tick, 2500); });
+                    }
+                    pollRef.current = setTimeout(tick, 1500);
+                });
+            }
+            async function run(kind, message) {
+                if (busy || running || !sessionId) return null;
+                setBusy(true); setError(""); setStage("准备"); setRunningKind(kind);
+                try {
+                    const state = await rpc("mobileCompactionPreview", {}, sessionId);
+                    setPreview(state);
+                    if (!state?.preview?.available) throw new Error(state?.preview?.reason || "当前会话不支持上下文压缩");
+                    if (kind === "compactContext" && !state.preview.modelCall) throw new Error("最近剧情已全部保留原文，暂无更早的历史需要压缩");
+                    if (kind === "restoreContext" && !state.restorable?.targetUnchanged) throw new Error("压缩后剧情或上下文已有变化，不能恢复压缩前上下文");
+                    if (!await confirm(message)) { setStage(""); setRunningKind(""); return null; }
+                    stopPolling();
+                    const result = await submitPhoneDialogueCommand(sessionId, kind, {}, state.dialogueTarget);
+                    await follow(result);
+                    return result;
+                } catch (err) { setError(String(err && err.message || err)); setStage("失败"); return null; }
+                finally { setBusy(false); setRunningKind(""); }
+            }
+            async function compactContext() {
+                const state = preview?.preview;
+                const lines = ["将压缩本局上下文："];
+                if (state) {
+                    lines.push("待摘要：约 " + state.roundsToSummarize + " 轮（本局共 " + state.totalRounds + " 轮）");
+                    lines.push("保留最近 " + state.retainedRounds + " 轮原文");
+                    if (state.estimatedUsagePercent !== null && state.estimatedUsagePercent !== undefined) lines.push("当前上下文占用约 " + state.estimatedUsagePercent + "%");
+                }
+                lines.push("将发起一次模型请求生成摘要；压缩前上下文会先保存恢复点。确认压缩？");
+                await run("compactContext", lines.join("\n"));
+            }
+            async function restoreContext() {
+                await run("restoreContext", "恢复压缩前上下文？正文、资源库与请求去重身份不会回退，只重建模型看到的上下文。");
+            }
+            const h = React.createElement;
+            const items = [
+                h("button", { type: "button", role: props.inMenu ? "menuitem" : undefined, className: props.inMenu ? "" : "dsh-tavern-choice-trigger", disabled: busy || running, onClick: compactContext }, busy && runningKind === "compactContext" && stage !== "完成" ? "压缩中…" : "压缩上下文"),
+                preview?.restorable ? h("button", { type: "button", role: props.inMenu ? "menuitem" : undefined, className: props.inMenu ? "" : "dsh-tavern-btn", disabled: busy || running, onClick: restoreContext }, "恢复压缩前上下文") : null
+            ].filter(Boolean);
+            const status = error ? h("span", { role: "alert", className: "dsh-tavern-settings-desc" }, error)
+                : stage ? h("span", { role: "status", className: "dsh-tavern-settings-desc" }, "压缩阶段：" + stage + "（准备 → 生成摘要 → 持久提交 → 同步 → 完成）") : null;
+            return props.inMenu ? h(React.Fragment, null, ...items, status) : h("div", { className: "dsh-tavern-dock-actions" }, ...items, status);
+        }
+
 			function TavernCompactionAction(props) {
+                if (TAVERN_HARMONY_BASIC) return MobileCompactionActions(props);
 				const [busy, setBusy] = React.useState(false);
 				const [resultLabel, setResultLabel] = React.useState("");
 				const [resultTitle, setResultTitle] = React.useState("");
@@ -21286,6 +21710,90 @@ function bindTavernFontZoom(node, win) {
                 }));
             }).map(section => ({ ...section, text: section.body ? section.body.join("\n\n") : typeof section.value === "string" ? section.value : JSON.stringify(section.value, null, 2), count: section.body ? section.body.reduce((sum, text) => sum + text.length, 0) : undefined }));
         }
+        // Phone-only context usage overview (harmonyos-basic). Splits the projected
+        // next request into provenance sections with bounded, paginated reads; the
+        // desktop view above stays byte-identical when this panel is absent.
+        function mobileContextVersionText(section) {
+            const version = section.version || {};
+            if (section.id === "card") return "修订 " + (version.revision ?? 0) + (version.digest ? " · 摘要 " + version.digest : "");
+            if (section.id === "guide") return (version.count || 0) + " 条" + (version.updatedAt ? " · 更新于 " + new Date(version.updatedAt).toLocaleString() : "");
+            if (section.id === "preference") return version.enabled ? "已启用 · 修订 " + (version.revision ?? 0) : "未启用";
+            if (section.id === "worldbook") return version.version ? "v" + version.version + (version.digest ? " · " + version.digest : "") : "未绑定";
+            if (section.id === "summary") return version.operationStatus ? "压缩 " + version.operationStatus : "无压缩记录";
+            if (section.id === "retained") return (version.messages || 0) + " 条消息 · " + (version.rounds || 0) + " 轮";
+            return section.fragments + " 段";
+        }
+        function mobileContextTokensText(tokens) {
+            return Number.isFinite(tokens) ? tokens.toLocaleString() : "未知";
+        }
+        function MobileContextOverviewPanel(props) {
+            const h = React.createElement;
+            const [overview, setOverview] = React.useState(null);
+            const [error, setError] = React.useState("");
+            const [loading, setLoading] = React.useState(true);
+            const [reader, setReader] = React.useState(null);
+            React.useEffect(() => {
+                if (!props.sessionId) return;
+                let active = true; setError(""); setLoading(true);
+                setReader(null);
+                rpc("getMobileContextOverview", { sessionId: props.sessionId }, props.sessionId)
+                    .then(value => { if (active) setOverview(value.overview || null); })
+                    .catch(e => { if (active) setError(String(e.message || e)); })
+                    .finally(() => { if (active) setLoading(false); });
+                return () => { active = false; };
+            }, [props.sessionId, props.refresh]);
+            async function readSection(sectionId, offset, append) {
+                if (!props.sessionId || reader?.loading) return;
+                setReader({ id: sectionId, loading: true, ...(append ? reader : {}) });
+                try {
+                    const result = await rpc("readMobileContextSection", { sessionId: props.sessionId, sectionId, offset }, props.sessionId);
+                    setReader(previous => ({
+                        id: sectionId,
+                        loading: false,
+                        text: append && previous?.id === sectionId ? previous.text + result.read.text : result.read.text,
+                        truncated: result.read.truncated,
+                        nextOffset: result.read.nextOffset
+                    }));
+                } catch (e) {
+                    setReader(previous => ({ ...(previous || { id: sectionId, text: "" }), loading: false, error: String(e.message || e) }));
+                }
+            }
+            if (!props.sessionId) return null;
+            const projection = overview?.projection, actual = overview?.actual, windowInfo = overview?.window;
+            return h("section", { className: "dsh-context-list", "aria-label": "手机上下文用量" },
+                h("div", { className: "dsh-context-header" },
+                    h("div", null, h("h3", null, "上下文用量"), h("p", null,
+                        !overview ? "正在读取模型窗口…"
+                            : windowInfo?.known ? "模型窗口 " + windowInfo.contextWindow.toLocaleString() + " · " + (windowInfo.provider || "") + " / " + (windowInfo.model || "")
+                                : "模型窗口未知 · " + (windowInfo?.provider ? windowInfo.provider + " / " + (windowInfo.model || "") : "未选择模型"))),
+                    overview ? h("span", { className: "dsh-context-badge" }, "修订 " + overview.revision + " · " + new Date(overview.generatedAt).toLocaleTimeString()) : null),
+                h("div", { className: "dsh-context-meta" },
+                    h("span", { className: "dsh-context-badge" }, "预估 · 下一次请求"),
+                    h("span", null, projection ? "输入约 " + mobileContextTokensText(projection.inputTokens)
+                        + " · 预留输出 " + mobileContextTokensText(projection.reservedOutputTokens)
+                        + " · 剩余 " + (Number.isFinite(projection.remainingTokens) ? projection.remainingTokens.toLocaleString() : "未知")
+                        + " · " + (Number.isFinite(projection.usedPercent) ? projection.usedPercent.toFixed(1) + "%" : "百分比未知") : "读取中…")),
+                h("div", { className: "dsh-context-meta" },
+                    h("span", { className: "dsh-context-badge" }, "实际 · 最近一次请求"),
+                    h("span", null, !actual ? "暂无请求记录"
+                        : "第 " + (actual.turn ?? "?") + " 轮 · 步骤 " + (actual.step ?? "?")
+                        + (actual.usage ? " · 用量 输入 " + mobileContextTokensText(actual.usage.inputTokens) + " / 输出 " + mobileContextTokensText(actual.usage.outputTokens) : " · 未记录用量"))),
+                error ? h("p", { className: "dsh-context-empty", role: "alert" }, error) : null,
+                loading && !overview ? h("p", { className: "dsh-context-empty" }, "正在读取上下文用量…") : null,
+                overview ? h("div", { className: "dsh-context-list" },
+                    (overview.sources || []).map(section => h("details", { key: section.id, className: "dsh-context-source",
+                            onToggle: event => { if (event.target.open && reader?.id !== section.id) readSection(section.id, 0, false); } },
+                        h("summary", null, h("span", { className: "dsh-context-chevron", "aria-hidden": true }, "›"),
+                            h("span", { className: "dsh-context-section-title" }, section.title + (section.present ? "" : " · 未出现在当前上下文")),
+                            h("span", { className: "dsh-context-count" }, section.fragments + " 段 · " + section.bytes.toLocaleString() + " 字节 · 约 " + section.estimatedTokens.toLocaleString() + " tokens · " + mobileContextVersionText(section))),
+                        reader?.id === section.id ? h(React.Fragment, null,
+                            reader.loading ? h("p", { className: "dsh-context-empty" }, "正在读取…") : null,
+                            reader.error ? h("p", { className: "dsh-context-empty", role: "alert" }, reader.error) : null,
+                            reader.text ? h("pre", null, reader.text) : (!reader.loading && !reader.error ? h("p", { className: "dsh-context-empty" }, "该来源当前没有可读内容。") : null),
+                            reader.truncated ? h("button", { disabled: reader.loading, onClick: () => readSection(section.id, reader.nextOffset, true) }, "继续读取剩余内容") : null) : null))
+                ) : null,
+                h("p", { className: "dsh-context-footnote" }, "按来源分段估算 · 分段读取每次最多 32 KiB · 未知项如实显示，不做推测"));
+        }
 		function FullRequestContextView(props) {
 			const h = React.createElement;
             const [record, setRecord] = React.useState(null);
@@ -21318,6 +21826,7 @@ function bindTavernFontZoom(node, win) {
                 h("header", { className: "dsh-context-header" },
                     h("div", null, h("h3", null, "完整上下文"), h("p", null, "最近一次请求 · 系统提示、工具与完整消息")),
                     h("button", { disabled: loading, onClick: () => setRefresh(value => value + 1) }, loading ? "读取中…" : "刷新")),
+                TAVERN_HARMONY_BASIC ? h(MobileContextOverviewPanel, { sessionId: props.contextSessionId, refresh: refresh }) : null,
                 record ? h("div", { className: "dsh-context-meta" },
                     h("span", { className: "dsh-context-badge" }, "第 " + record.turn + " 轮 · 步骤 " + record.step),
                     h("span", null, request.model || ""),
