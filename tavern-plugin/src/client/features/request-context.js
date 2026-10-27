@@ -107,6 +107,90 @@
                 }));
             }).map(section => ({ ...section, text: section.body ? section.body.join("\n\n") : typeof section.value === "string" ? section.value : JSON.stringify(section.value, null, 2), count: section.body ? section.body.reduce((sum, text) => sum + text.length, 0) : undefined }));
         }
+        // Phone-only context usage overview (harmonyos-basic). Splits the projected
+        // next request into provenance sections with bounded, paginated reads; the
+        // desktop view above stays byte-identical when this panel is absent.
+        function mobileContextVersionText(section) {
+            const version = section.version || {};
+            if (section.id === "card") return "修订 " + (version.revision ?? 0) + (version.digest ? " · 摘要 " + version.digest : "");
+            if (section.id === "guide") return (version.count || 0) + " 条" + (version.updatedAt ? " · 更新于 " + new Date(version.updatedAt).toLocaleString() : "");
+            if (section.id === "preference") return version.enabled ? "已启用 · 修订 " + (version.revision ?? 0) : "未启用";
+            if (section.id === "worldbook") return version.version ? "v" + version.version + (version.digest ? " · " + version.digest : "") : "未绑定";
+            if (section.id === "summary") return version.operationStatus ? "压缩 " + version.operationStatus : "无压缩记录";
+            if (section.id === "retained") return (version.messages || 0) + " 条消息 · " + (version.rounds || 0) + " 轮";
+            return section.fragments + " 段";
+        }
+        function mobileContextTokensText(tokens) {
+            return Number.isFinite(tokens) ? tokens.toLocaleString() : "未知";
+        }
+        function MobileContextOverviewPanel(props) {
+            const h = React.createElement;
+            const [overview, setOverview] = React.useState(null);
+            const [error, setError] = React.useState("");
+            const [loading, setLoading] = React.useState(true);
+            const [reader, setReader] = React.useState(null);
+            React.useEffect(() => {
+                if (!props.sessionId) return;
+                let active = true; setError(""); setLoading(true);
+                setReader(null);
+                rpc("getMobileContextOverview", { sessionId: props.sessionId }, props.sessionId)
+                    .then(value => { if (active) setOverview(value.overview || null); })
+                    .catch(e => { if (active) setError(String(e.message || e)); })
+                    .finally(() => { if (active) setLoading(false); });
+                return () => { active = false; };
+            }, [props.sessionId, props.refresh]);
+            async function readSection(sectionId, offset, append) {
+                if (!props.sessionId || reader?.loading) return;
+                setReader({ id: sectionId, loading: true, ...(append ? reader : {}) });
+                try {
+                    const result = await rpc("readMobileContextSection", { sessionId: props.sessionId, sectionId, offset }, props.sessionId);
+                    setReader(previous => ({
+                        id: sectionId,
+                        loading: false,
+                        text: append && previous?.id === sectionId ? previous.text + result.read.text : result.read.text,
+                        truncated: result.read.truncated,
+                        nextOffset: result.read.nextOffset
+                    }));
+                } catch (e) {
+                    setReader(previous => ({ ...(previous || { id: sectionId, text: "" }), loading: false, error: String(e.message || e) }));
+                }
+            }
+            if (!props.sessionId) return null;
+            const projection = overview?.projection, actual = overview?.actual, windowInfo = overview?.window;
+            return h("section", { className: "dsh-context-list", "aria-label": "手机上下文用量" },
+                h("div", { className: "dsh-context-header" },
+                    h("div", null, h("h3", null, "上下文用量"), h("p", null,
+                        !overview ? "正在读取模型窗口…"
+                            : windowInfo?.known ? "模型窗口 " + windowInfo.contextWindow.toLocaleString() + " · " + (windowInfo.provider || "") + " / " + (windowInfo.model || "")
+                                : "模型窗口未知 · " + (windowInfo?.provider ? windowInfo.provider + " / " + (windowInfo.model || "") : "未选择模型"))),
+                    overview ? h("span", { className: "dsh-context-badge" }, "修订 " + overview.revision + " · " + new Date(overview.generatedAt).toLocaleTimeString()) : null),
+                h("div", { className: "dsh-context-meta" },
+                    h("span", { className: "dsh-context-badge" }, "预估 · 下一次请求"),
+                    h("span", null, projection ? "输入约 " + mobileContextTokensText(projection.inputTokens)
+                        + " · 预留输出 " + mobileContextTokensText(projection.reservedOutputTokens)
+                        + " · 剩余 " + (Number.isFinite(projection.remainingTokens) ? projection.remainingTokens.toLocaleString() : "未知")
+                        + " · " + (Number.isFinite(projection.usedPercent) ? projection.usedPercent.toFixed(1) + "%" : "百分比未知") : "读取中…")),
+                h("div", { className: "dsh-context-meta" },
+                    h("span", { className: "dsh-context-badge" }, "实际 · 最近一次请求"),
+                    h("span", null, !actual ? "暂无请求记录"
+                        : "第 " + (actual.turn ?? "?") + " 轮 · 步骤 " + (actual.step ?? "?")
+                        + (actual.usage ? " · 用量 输入 " + mobileContextTokensText(actual.usage.inputTokens) + " / 输出 " + mobileContextTokensText(actual.usage.outputTokens) : " · 未记录用量"))),
+                error ? h("p", { className: "dsh-context-empty", role: "alert" }, error) : null,
+                loading && !overview ? h("p", { className: "dsh-context-empty" }, "正在读取上下文用量…") : null,
+                overview ? h("div", { className: "dsh-context-list" },
+                    (overview.sources || []).map(section => h("details", { key: section.id, className: "dsh-context-source",
+                            onToggle: event => { if (event.target.open && reader?.id !== section.id) readSection(section.id, 0, false); } },
+                        h("summary", null, h("span", { className: "dsh-context-chevron", "aria-hidden": true }, "›"),
+                            h("span", { className: "dsh-context-section-title" }, section.title + (section.present ? "" : " · 未出现在当前上下文")),
+                            h("span", { className: "dsh-context-count" }, section.fragments + " 段 · " + section.bytes.toLocaleString() + " 字节 · 约 " + section.estimatedTokens.toLocaleString() + " tokens · " + mobileContextVersionText(section))),
+                        reader?.id === section.id ? h(React.Fragment, null,
+                            reader.loading ? h("p", { className: "dsh-context-empty" }, "正在读取…") : null,
+                            reader.error ? h("p", { className: "dsh-context-empty", role: "alert" }, reader.error) : null,
+                            reader.text ? h("pre", null, reader.text) : (!reader.loading && !reader.error ? h("p", { className: "dsh-context-empty" }, "该来源当前没有可读内容。") : null),
+                            reader.truncated ? h("button", { disabled: reader.loading, onClick: () => readSection(section.id, reader.nextOffset, true) }, "继续读取剩余内容") : null) : null))
+                ) : null,
+                h("p", { className: "dsh-context-footnote" }, "按来源分段估算 · 分段读取每次最多 32 KiB · 未知项如实显示，不做推测"));
+        }
 		function FullRequestContextView(props) {
 			const h = React.createElement;
             const [record, setRecord] = React.useState(null);
@@ -139,6 +223,7 @@
                 h("header", { className: "dsh-context-header" },
                     h("div", null, h("h3", null, "完整上下文"), h("p", null, "最近一次请求 · 系统提示、工具与完整消息")),
                     h("button", { disabled: loading, onClick: () => setRefresh(value => value + 1) }, loading ? "读取中…" : "刷新")),
+                TAVERN_HARMONY_BASIC ? h(MobileContextOverviewPanel, { sessionId: props.contextSessionId, refresh: refresh }) : null,
                 record ? h("div", { className: "dsh-context-meta" },
                     h("span", { className: "dsh-context-badge" }, "第 " + record.turn + " 轮 · 步骤 " + record.step),
                     h("span", null, request.model || ""),
