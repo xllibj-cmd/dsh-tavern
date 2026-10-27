@@ -31,6 +31,7 @@ import { registerRegexLibraryTools } from './tools/regex-library.js'
 import { registerCardEditingTools } from './tools/card-editing.js'
 import { createConversationGuides } from './domain/conversation-guides.js'
 import { createGuideLibrary } from './domain/guide-library.js'
+import { createMobileGuidance } from './domain/mobile-guidance.js'
 import { createRegexLibrary } from './domain/regex-library.js'
 import { copyJsonTree } from './domain/copy-json-tree.js'
 import { createCandidateContextReader } from './domain/candidate-context-reader.js'
@@ -444,6 +445,41 @@ export async function apply(ctx, config = {}) {
   const guideLibrary = createGuideLibrary({ store: profileData })
   const regexLibrary = createRegexLibrary({ store: profileData })
   const userPreferenceProfile = createUserPreferenceProfile({ store: profileData })
+  const mobileGuidanceJobs = new Map()
+  const mobileGuidance = mobileBasic ? createMobileGuidance({
+    store: profileData,
+    chats: { forSession: id => chatForSession(id), update: (...args) => updateChat(...args) },
+    exclusive: async (sessionId, work) => {
+      const chat = sessionId ? await chatForSession(sessionId) : null
+      if (chat) {
+        await assertMobileChat(chat)
+        if (agentRegistry.get(chat.sessionId)?.phase?.kind === 'running' || chat.regenInProgress) throw new Error('请等待当前正文操作完成后再修改Guide或长期偏好')
+        if (backgroundTasks.activity(chat).busy) throw new Error('请等待当前后台任务完成后再修改Guide或长期偏好')
+        if (Object.values(chat.dialogueCommands?.entries || {}).some(record => !['completed','failed','interrupted'].includes(record.status))) throw new Error('当前对话操作待确认，先查询原请求后再修改')
+      }
+      const key = str(sessionId) || '_global'
+      const previous = mobileGuidanceJobs.get(key) || Promise.resolve()
+      const current = previous.catch(() => {}).then(work)
+      mobileGuidanceJobs.set(key, current)
+      return await current.finally(() => { if (mobileGuidanceJobs.get(key) === current) mobileGuidanceJobs.delete(key) })
+    },
+    infer: async request => {
+      const answerText = request.answers.map(row => '问：' + row.question + '\n答：' + (row.skipped ? '（跳过）' : row.answer)).join('\n') || '（尚未回答）'
+      const guide = request.purpose === 'guide'
+      const task = request.mode === 'questions'
+        ? '提出下一轮长期偏好访谈问题。只输出JSON对象 {"questions":["..."]}；最多3个问题，每个问题必须能用一句话回答，并给用户留出跳过空间。不要保存偏好，不要调用工具。'
+        : guide
+          ? '根据访谈回答生成一份Guide方案草案。只输出JSON对象 {"name":"...","guides":["..."]}；name最多20字，guides最多20条、每条最多2000字。不要保存，不要调用工具。'
+          : '根据访谈回答生成一份长期偏好草案。只输出JSON对象 {"name":"...","summary":"...","injectionText":"..."}；name最多20字，injectionText最多3000字，只描述长期游玩与写作偏好。不要保存，不要调用工具。'
+      return JSON.parse(await callModel({
+        sessionId: '', background: true, temperature: 0.2, maxTokens: request.mode === 'questions' ? 700 : 1800,
+        signal: request.signal,
+        system: '你是DSH Tavern的长期偏好/Guide访谈器。输出必须是可解析JSON，不包含Markdown代码块，不执行工具，不替用户确认保存。人物卡设定、当前剧情和用户本轮明确要求优先于长期偏好或Guide。',
+        messages: [{ id: 'preference-interview-' + Date.now().toString(36), role: 'user', content: [{ type: 'text', text: task + '\n\n【已收集回答】\n' + answerText }], source: { kind: 'plugin', plugin: 'dsh-tavern-mobile-guidance' } }]
+      }))
+    }
+  }) : null
+  effect(() => () => mobileGuidance?.close() || Promise.resolve(), 'dsh-tavern: mobile guidance command service')
   const sceneWorldbooks = TAVERN_RELEASE_CAPABILITIES.sceneImages ? createSceneWorldbooks({ store: profileData }) : null
   const sceneWorldbookArchive = sceneWorldbooks || createSceneWorldbooks({ store: profileData })
   const imageHostDiagnostic = createSceneImageHostLogger(ctx.logger)
@@ -3585,11 +3621,12 @@ export async function apply(ctx, config = {}) {
   })
   effect(()=>()=>candidateWorldbookPreparation.dispose())
   const candidateGenerator = createCandidateGenerator({
+    mobileBasic,
     backgroundTasks: async chat => normalizeBackgroundTasks((await backgroundConfigForSession(chat.sessionId))?.backgroundTasks),
     store: {
-      chatForSession: candidateContextReader.forSession,
+      chatForSession: mobileBasic ? chatForSession : candidateContextReader.forSession,
       stateForSession: sessionStateForSession,
-      readChat: candidateContextReader.read,
+      readChat: mobileBasic ? readChat : candidateContextReader.read,
       readCard: (path, chat) => chat ? readChatCard(chat) : readCard(path),
       readCardExtensions: readCardExtensions,
       readScript: readScript,
@@ -4641,6 +4678,7 @@ export async function apply(ctx, config = {}) {
         'getHostCompatibility', 'getSessionPatchStatus', 'getSessionPatchClient', 'confirmSessionPatch',
         'getSettings', 'getModels', 'getDisplayPreferences', 'getTavernSettings', 'getCardOrganization',
         'getResourceWorkspace', 'getUserPreferenceProfile', 'getConversationBackgroundConfig',
+        'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview',
         'getConversationBackgroundModel', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
         'startChat', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
@@ -4650,6 +4688,10 @@ export async function apply(ctx, config = {}) {
         'submitDialogueCommand', 'getDialogueCommand', 'prepareMobileSaveExport', 'createMobileSaveUpload',
         'inspectMobileSaveImport', 'commitMobileSaveImport', 'getMobileSaveImport', 'getMobileSaveTransfer', 'cancelMobileSaveTransfer'])
       if (!allowed.has(method)) mobileCapabilities.deny('RPC ' + method + ' 未获静态能力许可')
+      if (method === 'submitMobileGuidance' && args?.request?.target?.scope === 'conversation' &&
+        !await isMobileSaveSessionVisible(args.request.target.sessionId)) {
+        throw Object.assign(new Error('该导入尚未发布，请查询原导入结果'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
+      }
       if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn'].includes(method)) {
         throw new Error('手机写操作必须使用持久请求协议 submitDialogueCommand')
       }
@@ -4758,6 +4800,10 @@ export async function apply(ctx, config = {}) {
           } : null
         }
       }
+      case 'getMobileGuidance': return await mobileGuidance.read(args || {})
+      case 'submitMobileGuidance': return await mobileGuidance.commit(args && args.request)
+      case 'queryMobileGuidance': return await mobileGuidance.query(args && args.requestId)
+      case 'readMobileGuidanceInterview': return { interview: await mobileGuidance.readInterview(args && args.id) }
       case 'manageUserPreferenceProfile': return { userProfile: presentUserPreferenceProfile(await userPreferenceProfile.manage(args)) }
       case 'updateUserPreferenceProfile': return { userProfile: presentUserPreferenceProfile(await userPreferenceProfile.updateConfirmed(args)) }
       case 'setConversationUserProfileEnabled': {

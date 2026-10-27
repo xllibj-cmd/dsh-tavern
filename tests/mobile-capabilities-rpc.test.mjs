@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 
 // Real apply + real HTTP RPC. Only host services/dependency resolution are adapted.
 // Every child gets a private synthetic DSH_HOME; no installed user profile is read.
-async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' }) {
+async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' }, hostOptions = {}) {
   const root = await mkdtemp(join(tmpdir(), 'tavern-mobile-rpc-'))
   try {
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -26,7 +26,7 @@ async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' })
       const { createPluginHost } = await import('./tests/fixtures/plugin-host.mjs');
       const data = join(process.env.DSH_HOME,'profile-data/tavern/data');
       const payload = (name, raw) => ({kind:'text',name:name+'.json',text:JSON.stringify(raw)});
-      const host = await createPluginHost({config:${JSON.stringify(config)}});
+      const host = await createPluginHost({config:${JSON.stringify(config)},...${JSON.stringify(hostOptions)}});
       try { ${body} } finally { await host.dispose(); }
     `], { env: { ...process.env, DSH_HOME: root }, encoding: 'utf8', timeout: 60000 })
     assert.ifError(result.error)
@@ -369,3 +369,66 @@ test('phone durable command RPC persists identity and rejects mismatched retries
   await assert.rejects(host.rpc('submitDialogueCommand',{...envelope,payload:{token:'other',texts:['changed']}}),/同一请求身份/);
   await assert.rejects(host.rpc('submitDialogueCommand',{...envelope,requestId:'other',target:{...envelope.target,chatId:'another'}}),/目标会话不匹配/);
 `))
+
+test('real mobile guidance RPC persists Guide and profile writes with stable identities', () => profile(`
+  const card=(await host.rpc('importCard',{payload:payload('guidance-card',{name:'普通角色',first_mes:'你好',extensions:{}})})).card;
+  await mkdir(join(data,'chats'),{recursive:true});
+  const sessionId='guidance-session';
+  await writeFile(join(data,'sessions.json'),JSON.stringify({[sessionId]:'guidance-card'}));
+  await writeFile(join(data,'chats/guidance-card.json'),JSON.stringify({id:'guidance-card',sessionId,mode:'story',requestMode:'dsh',cardPath:card.path,messages:[{role:'assistant',greeting:true,text:'你好',turn:1}],mvu:{enabled:false},_storageRevision:1}));
+  let state=await host.rpc('getMobileGuidance',{sessionId});
+  const request={requestId:'mobile-guide-1',kind:'guide.add',target:{scope:'conversation',version:state.conversation.version,sessionId,chatId:state.conversation.chatId},payload:{text:'慢热但持续推进'}};
+  const first=await host.rpc('submitMobileGuidance',{request});
+  assert.equal(first.status,'completed');
+  assert.equal(first.result.guides.length,1);
+  assert.deepEqual(await host.rpc('submitMobileGuidance',{request}),first);
+  await assert.rejects(host.rpc('submitMobileGuidance',{request:{...request,payload:{text:'不同参数'}}}),/不同参数|CONFLICT/);
+  state=await host.rpc('getMobileGuidance',{sessionId});
+  assert.equal(state.conversation.guides[0].text,'慢热但持续推进');
+  const created=await host.rpc('submitMobileGuidance',{request:{requestId:'mobile-profile-1',kind:'profile.manage',target:{scope:'profiles',version:state.profiles.version},payload:{action:'create',name:'手机偏好'}}});
+  assert.equal(created.status,'completed');
+  assert.ok(created.result.userProfile.profiles.some(item=>item.name==='手机偏好'));
+`))
+
+test('real restricted preference interview RPC never offers tools and saves only after confirmation', () => profile(`
+  let state=await host.rpc('getMobileGuidance',{});
+  const started=await host.rpc('submitMobileGuidance',{request:{requestId:'interview-start',kind:'interview.start',target:{scope:'interview',version:0},payload:{}}});
+  const id=started.result.interview.id;
+  let interview=(await host.rpc('readMobileGuidanceInterview',{id})).interview;
+  assert.equal(interview.phase,'active');
+  const questions=await host.rpc('submitMobileGuidance',{request:{requestId:'interview-next',kind:'interview.next',target:{scope:'interview',version:interview.version,id},payload:{}}});
+  interview=questions.result.interview;
+  assert.equal(interview.questions.length,2);
+  const answered=await host.rpc('submitMobileGuidance',{request:{requestId:'interview-answer',kind:'interview.answer',target:{scope:'interview',version:interview.version,id},payload:{answers:[{questionId:interview.questions[0].id,answer:'慢热'}],skip:true}}});
+  interview=answered.result.interview;
+  const drafted=await host.rpc('submitMobileGuidance',{request:{requestId:'interview-draft',kind:'interview.draft',target:{scope:'interview',version:interview.version,id},payload:{}}});
+  interview=drafted.result.interview;
+  assert.equal(interview.phase,'draft');
+  assert.equal((await host.rpc('getMobileGuidance',{})).profiles.hasConfirmed,false);
+  state=await host.rpc('getMobileGuidance',{});
+  const confirmed=await host.rpc('submitMobileGuidance',{request:{requestId:'interview-confirm',kind:'interview.confirm',target:{scope:'interview',version:interview.version,id},payload:{confirmation:'确认保存用户画像',profilesVersion:state.profiles.version,libraryVersion:state.library.version}}});
+  assert.equal(confirmed.status,'completed');
+  assert.equal(confirmed.result.interview.phase,'completed');
+  assert.ok(confirmed.result.userProfile.hasConfirmed);
+`, { mobileCapabilities: 'harmonyos-basic', syntheticInterviewLlm: true }))
+
+const guideInterviewBody = [
+  "  const started=await host.rpc('submitMobileGuidance',{request:{requestId:'guide-interview-start',kind:'interview.start',target:{scope:'interview',version:0},payload:{purpose:'guide'}}});",
+  "  const id=started.result.interview.id;",
+  "  let interview=(await host.rpc('readMobileGuidanceInterview',{id})).interview;",
+  "  assert.equal(interview.purpose,'guide');",
+  "  const asked=await host.rpc('submitMobileGuidance',{request:{requestId:'guide-interview-next',kind:'interview.next',target:{scope:'interview',version:interview.version,id},payload:{}}});",
+  "  interview=asked.result.interview;",
+  "  const answered=await host.rpc('submitMobileGuidance',{request:{requestId:'guide-interview-answer',kind:'interview.answer',target:{scope:'interview',version:interview.version,id},payload:{answers:[],skip:true}}});",
+  "  interview=answered.result.interview;",
+  "  const drafted=await host.rpc('submitMobileGuidance',{request:{requestId:'guide-interview-draft',kind:'interview.draft',target:{scope:'interview',version:interview.version,id},payload:{}}});",
+  "  interview=drafted.result.interview;",
+  "  assert.deepEqual(interview.draft,{name:'Guide访谈',guides:['慢热但持续推进']});",
+  "  const state=await host.rpc('getMobileGuidance',{});",
+  "  const saved=await host.rpc('submitMobileGuidance',{request:{requestId:'guide-interview-confirm',kind:'interview.confirm',target:{scope:'interview',version:interview.version,id},payload:{confirmation:'确认保存用户画像',profilesVersion:state.profiles.version,libraryVersion:state.library.version}}});",
+  "  assert.equal(saved.status,'completed');",
+  "  assert.deepEqual(saved.result.item.guides,['慢热但持续推进']);"
+].join('\n')
+
+test('real restricted Guide interview follows the guide draft schema and saves to the library', () =>
+  profile(guideInterviewBody, { mobileCapabilities: 'harmonyos-basic', syntheticInterviewLlm: true }))

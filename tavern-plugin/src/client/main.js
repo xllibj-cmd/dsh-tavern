@@ -380,6 +380,7 @@ window.__ModuleLoader__.load({
         // @include modules/mobile-save-upload.js
         const dialogueTargets = new Map();
         const dialogueBoxes = new Map();
+        const mobileGuidanceBoxes = new Map();
         let phoneDialogueMode;
         function rememberDialogueTarget(result, sessionId) {
             const view = result && (result.view || result.snapshot);
@@ -410,7 +411,7 @@ window.__ModuleLoader__.load({
                         owned = null;
                     }
                 },
-                id: () => "dialogue-" + crypto.randomUUID(),
+                id: () => "dialogue-" + tavernRequestId(),
                 send: (envelope, id) => rawRpc("submitDialogueCommand", envelope, id),
                 query: async (identity, id) => {
                     const result = await rawRpc("getDialogueCommand", identity, id);
@@ -422,6 +423,13 @@ window.__ModuleLoader__.load({
         }
         async function rpc(method, args, sessionId, requestOptions) {
             const writes = ["saveBodyEdit", "regenBody", "replayTurn", "rollbackTurn", "undoRollbackTurn"];
+            const guidanceWrites = ["saveGuideLibrary", "loadGuideLibrary", "updateGuideLibrary", "deleteGuideLibrary", "addGuide", "deleteGuide",
+                "manageUserPreferenceProfile", "updateUserPreferenceProfile", "saveUserPreferenceProfile", "deleteUserPreferenceProfile",
+                "setConversationUserProfileEnabled", "setUserPreferenceProfileDefaultEnabled", "mobilePreferenceInterview"];
+            if (guidanceWrites.includes(method) || method === "listGuideLibrary") {
+                if (!phoneDialogueMode) phoneDialogueMode = rawRpc("getMobileCapabilities").then(result => result.capabilities?.mode === "harmonyos-basic");
+                if (await phoneDialogueMode) return rememberDialogueTarget(await mobileGuidanceRpc(method, args, sessionId), sessionId);
+            }
             if (!writes.includes(method)) return rememberDialogueTarget(await rawRpc(method, args, sessionId, requestOptions), sessionId);
             if (!phoneDialogueMode) phoneDialogueMode = rawRpc("getMobileCapabilities").then(result => result.capabilities?.mode === "harmonyos-basic");
             if (!await phoneDialogueMode) return rawRpc(method, args, sessionId, requestOptions);
@@ -445,6 +453,179 @@ window.__ModuleLoader__.load({
                 throw new Error(result?.command?.error || "上次操作结果待确认；再次点击仅查询原请求，不会自动重发模型消息。");
             }
             return { ...result, view: { ...result.view, ...result.operationResult } };
+        }
+
+        // crypto.randomUUID only exists in secure contexts; the phone page may be
+ // served over plain http. Request identities must never depend on it.
+        function tavernRequestId() {
+            if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+            return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const n = Math.floor(Math.random() * 16); return (c === "x" ? n : (n & 3) | 8).toString(16); });
+        }
+
+        function stableJson(value) {
+            if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
+            if (value && typeof value === "object") return "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + stableJson(value[key])).join(",") + "}";
+            return JSON.stringify(value);
+        }
+
+        function cleanGuidanceJson(value) {
+            if (Array.isArray(value)) return value.map(cleanGuidanceJson);
+            if (value && typeof value === "object") {
+                const result = {};
+                for (const key of Object.keys(value).sort()) if (value[key] !== undefined) result[key] = cleanGuidanceJson(value[key]);
+                return result;
+            }
+            return value;
+        }
+
+        function mobileGuidanceKind(method, args = {}) {
+            if (method === "addGuide") return "guide.add";
+            if (method === "deleteGuide") return "guide.remove";
+            if (method === "saveGuideLibrary") return "library.save";
+            if (method === "loadGuideLibrary") return "guide.load";
+            if (method === "updateGuideLibrary") return "library.update";
+            if (method === "deleteGuideLibrary") return "library.delete";
+            if (method === "setConversationUserProfileEnabled") return "preference.snapshot";
+            if (method === "mobilePreferenceInterview") return ({ start: "interview.start", next: "interview.next", answer: "interview.answer", stop: "interview.stop", continue: "interview.continue", draft: "interview.draft", confirm: "interview.confirm" })[String(args.action || "")] || "";
+            if (method === "manageUserPreferenceProfile") return args.action === "default" ? "profile.default" : "profile.manage";
+            if (method === "updateUserPreferenceProfile") return "profile.update";
+            if (method === "saveUserPreferenceProfile") return "profile.save";
+            if (method === "deleteUserPreferenceProfile") return "profile.manage";
+            if (method === "setUserPreferenceProfileDefaultEnabled") return "profile.default";
+            return "";
+        }
+
+        function mobileGuidanceResponse(record, state = null) {
+            const result = record?.result || {};
+            if (["guide.add", "guide.remove", "guide.load"].includes(record.kind)) return { guides: result.guides };
+            if (record.kind === "library.save" || record.kind === "library.update") return { item: result.item };
+            if (record.kind === "library.delete") return { ok: true };
+            if (record.kind === "preference.snapshot") return { ...(state ? { userProfile: state.profiles } : {}), currentConversation: result.currentConversation };
+            if (record.kind.startsWith("interview.")) return { interview: result.interview, ...(result.userProfile ? { userProfile: result.userProfile } : {}), ...(result.item ? { item: result.item } : {}) };
+            return { userProfile: result.userProfile };
+        }
+
+        function mobileGuidanceOutbox(owner) {
+            if (mobileGuidanceBoxes.has(owner)) return mobileGuidanceBoxes.get(owner);
+            const prefix = "dsh-tavern.mobile-guidance.v1:" + encodeURIComponent(owner) + ":";
+            let owned = null;
+            const box = createDialogueOutbox({
+                read: async () => {
+                    if (owned && localStorage.getItem(owned)) return JSON.parse(localStorage.getItem(owned));
+                    const keys = [];
+                    for (let index = 0; index < localStorage.length; index++) {
+                        const key = localStorage.key(index);
+                        if (key && key.startsWith(prefix)) keys.push(key);
+                    }
+                    owned = keys.sort()[0] || null;
+                    return owned ? JSON.parse(localStorage.getItem(owned)) : null;
+                },
+                write: async (value, expectedRequestId) => {
+                    if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(value)); }
+                    else if (owned) {
+                        const current = JSON.parse(localStorage.getItem(owned) || "null");
+                        if (current?.requestId === expectedRequestId) localStorage.removeItem(owned);
+                        owned = null;
+                    }
+                },
+                id: () => "mobile-guidance-" + tavernRequestId(),
+                send: async envelope => {
+                    const result = await rawRpc("submitMobileGuidance", { request: envelope }, envelope.target.sessionId || owner);
+                    return { command: { requestId: result.requestId, status: result.status }, mobileGuidance: result };
+                },
+                query: async identity => {
+                    const result = await rawRpc("queryMobileGuidance", identity, owner);
+                    return result?.status ? { command: { requestId: result.requestId, status: result.status }, mobileGuidance: result } : null;
+                }
+            });
+            mobileGuidanceBoxes.set(owner, box);
+            return box;
+        }
+
+        async function submitMobileGuidance({ owner, kind, target, payload }) {
+            const box = mobileGuidanceOutbox(owner);
+            const command = JSON.parse(JSON.stringify(cleanGuidanceJson({ sessionId: owner, kind, target, payload })));
+            const pending = await box.restore();
+            let result = await box.submit(command);
+            // A transport loss leaves a null query. The user's next identical click is
+            // the explicit retry; a different action must first resolve the old owner.
+            if (pending && stableJson({ ...pending, requestId: "" }) === stableJson({ ...command, requestId: "" }) &&
+                result?.command?.status === "pending") result = await box.resubmitOriginal();
+            const record = result?.mobileGuidance;
+            if (record?.status !== "completed") throw new Error(record?.errorCode || "Guide/长期偏好操作待确认；再次点击同一操作会查询或重试原请求。");
+            return record;
+        }
+
+        // Version fields legitimately change after the recovered write, so intent
+        // comparison ignores them: an identical retry still resolves to the original
+        // request, while any different payload of the same kind is blocked explicitly.
+        function mobileGuidanceIntent(command) {
+            const payload = cleanGuidanceJson({ ...(command.payload || {}) });
+            delete payload.profilesVersion;
+            delete payload.libraryVersion;
+            return stableJson({ kind: command.kind, scope: command.target?.scope, payload });
+        }
+
+        function mobileGuidancePlan(method, args, state, conversationTarget, conversationOwner) {
+            const profilesTarget = { scope: "profiles", version: state.profiles.version };
+            const libraryTarget = { scope: "library", version: state.library.version };
+            if (method === "addGuide") return { owner: conversationOwner, kind: "guide.add", target: conversationTarget, payload: { text: args.text } };
+            if (method === "deleteGuide") {
+                const guides = state.conversation?.guides || [];
+                const guide = args.id ? guides.find(item => item.id === args.id) : guides[Number(args.index)];
+                if (!guide || args.id && guide.id !== args.id || !args.id && JSON.stringify(guide) !== JSON.stringify(args.expected)) throw new Error("Guide 已变化，请刷新后重试");
+                return { owner: conversationOwner, kind: "guide.remove", target: conversationTarget, payload: { id: guide.id } };
+            }
+            if (method === "saveGuideLibrary") return { owner: "library", kind: "library.save", target: libraryTarget, payload: { name: args.name, guides: (state.conversation?.guides || []).map(item => item.text) } };
+            if (method === "loadGuideLibrary") return { owner: conversationOwner, kind: "guide.load", target: conversationTarget, payload: { id: args.id, libraryVersion: state.library.version } };
+            if (method === "updateGuideLibrary") return { owner: "library", kind: "library.update", target: libraryTarget, payload: { id: args.id, expected: args.expected, ...(Object.hasOwn(args, "name") ? { name: args.name } : {}), ...(Object.hasOwn(args, "guides") ? { guides: args.guides } : {}) } };
+            if (method === "deleteGuideLibrary") return { owner: "library", kind: "library.delete", target: libraryTarget, payload: { id: args.id, expected: args.expected } };
+            if (method === "manageUserPreferenceProfile") return { owner: "profiles", kind: args.action === "default" ? "profile.default" : "profile.manage", target: profilesTarget,
+                payload: args.action === "default" ? { profileId: args.profileId, enabled: true } : { action: args.action, profileId: args.profileId, name: args.name } };
+            if (method === "updateUserPreferenceProfile") return { owner: "profiles", kind: "profile.update", target: profilesTarget, payload: args };
+            if (method === "saveUserPreferenceProfile") return { owner: "profiles", kind: "profile.save", target: profilesTarget, payload: args };
+            if (method === "deleteUserPreferenceProfile") return { owner: "profiles", kind: "profile.manage", target: profilesTarget, payload: { action: "delete", profileId: args.profileId } };
+            if (method === "setUserPreferenceProfileDefaultEnabled") return { owner: "profiles", kind: "profile.default", target: profilesTarget, payload: { profileId: args.profileId, enabled: args.enabled === true } };
+            if (method === "setConversationUserProfileEnabled") return { owner: conversationOwner, kind: "preference.snapshot", target: conversationTarget,
+                payload: { action: args.enabled ? "select" : "disable", profileId: args.profileId, profilesVersion: state.profiles.version } };
+            throw new Error("手机暂不支持 " + method);
+        }
+
+        async function mobileGuidanceRpc(method, args = {}, sessionId = "") {
+            const conversationOwner = sessionId || args.sessionId || "";
+            const kind = mobileGuidanceKind(method, args);
+            if (!kind && method !== "listGuideLibrary") throw new Error("未知Guide/长期偏好操作");
+            const stateNeedsConversation = ["guide.add", "guide.remove", "guide.load", "library.save", "preference.snapshot"].includes(kind);
+            const stateSessionId = stateNeedsConversation ? conversationOwner : "";
+            const state = await rawRpc("getMobileGuidance", stateSessionId ? { sessionId: stateSessionId } : {}, stateSessionId);
+            if (method === "listGuideLibrary") return { items: state.library.items };
+            const conversationTarget = state.conversation ? { scope: "conversation", version: state.conversation.version, sessionId: state.conversation.sessionId, chatId: state.conversation.chatId } : null;
+            let plan;
+            if (method === "mobilePreferenceInterview") {
+                const action = String(args.action || "");
+                const kinds = { start: "interview.start", next: "interview.next", answer: "interview.answer", stop: "interview.stop", continue: "interview.continue", draft: "interview.draft", confirm: "interview.confirm" };
+                if (!kinds[action]) throw new Error("未知长期偏好访谈操作");
+                let interview = args.id ? (await rawRpc("readMobileGuidanceInterview", { id: args.id }, "interview")).interview : null;
+                if (action !== "start" && (!interview || interview.version !== Number(args.version))) throw new Error("访谈已变化，请刷新后重试");
+                const payload = action === "answer" ? { answers: args.answers || [], skip: args.skip === true } :
+                    action === "confirm" ? { confirmation: args.confirmation || "", profilesVersion: state.profiles.version, libraryVersion: state.library.version } :
+                    action === "start" && args.purpose === "guide" ? { purpose: "guide" } : {};
+                plan = { owner: "interview", kind: kinds[action], target: { scope: "interview", version: action === "start" ? 0 : Number(args.version), ...(action === "start" ? {} : { id: args.id }) }, payload, interview };
+            } else plan = mobileGuidancePlan(method, args, state, conversationTarget, conversationOwner);
+            const box = mobileGuidanceOutbox(plan.owner);
+            const pending = await box.restore();
+            if (pending) {
+                let recovered = await box.recover();
+                if (recovered?.command?.status === "pending" && pending.kind === plan.kind) recovered = await box.resubmitOriginal();
+                const record = recovered?.mobileGuidance;
+                if (record?.status !== "completed") throw new Error(record?.errorCode || "上次Guide/长期偏好操作待确认；已查询原请求。");
+                if (mobileGuidanceIntent(pending) !== mobileGuidanceIntent(plan)) throw new Error("已查询上次Guide/长期偏好操作；请核对其结果后，再重试当前操作。");
+                const fresh = plan.kind === "preference.snapshot" ? await rawRpc("getMobileGuidance", { sessionId: conversationOwner }, conversationOwner) : null;
+                return mobileGuidanceResponse({ ...record, kind: pending.kind }, fresh);
+            }
+            const record = await submitMobileGuidance(plan);
+            if (method === "mobilePreferenceInterview") return { interview: record.result.interview || plan.interview, ...(record.result.userProfile ? { userProfile: record.result.userProfile } : {}), ...(record.result.item ? { item: record.result.item } : {}) };
+            return mobileGuidanceResponse({ ...record, kind: plan.kind }, plan.kind === "preference.snapshot" ? state : null);
         }
 
 		function rawRpc(method, args, sessionId, requestOptions) {

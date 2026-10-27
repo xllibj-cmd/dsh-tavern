@@ -1494,6 +1494,7 @@ window.__ModuleLoader__.load({
         }
         const dialogueTargets = new Map();
         const dialogueBoxes = new Map();
+        const mobileGuidanceBoxes = new Map();
         let phoneDialogueMode;
         function rememberDialogueTarget(result, sessionId) {
             const view = result && (result.view || result.snapshot);
@@ -1524,7 +1525,7 @@ window.__ModuleLoader__.load({
                         owned = null;
                     }
                 },
-                id: () => "dialogue-" + crypto.randomUUID(),
+                id: () => "dialogue-" + tavernRequestId(),
                 send: (envelope, id) => rawRpc("submitDialogueCommand", envelope, id),
                 query: async (identity, id) => {
                     const result = await rawRpc("getDialogueCommand", identity, id);
@@ -1536,6 +1537,13 @@ window.__ModuleLoader__.load({
         }
         async function rpc(method, args, sessionId, requestOptions) {
             const writes = ["saveBodyEdit", "regenBody", "replayTurn", "rollbackTurn", "undoRollbackTurn"];
+            const guidanceWrites = ["saveGuideLibrary", "loadGuideLibrary", "updateGuideLibrary", "deleteGuideLibrary", "addGuide", "deleteGuide",
+                "manageUserPreferenceProfile", "updateUserPreferenceProfile", "saveUserPreferenceProfile", "deleteUserPreferenceProfile",
+                "setConversationUserProfileEnabled", "setUserPreferenceProfileDefaultEnabled", "mobilePreferenceInterview"];
+            if (guidanceWrites.includes(method) || method === "listGuideLibrary") {
+                if (!phoneDialogueMode) phoneDialogueMode = rawRpc("getMobileCapabilities").then(result => result.capabilities?.mode === "harmonyos-basic");
+                if (await phoneDialogueMode) return rememberDialogueTarget(await mobileGuidanceRpc(method, args, sessionId), sessionId);
+            }
             if (!writes.includes(method)) return rememberDialogueTarget(await rawRpc(method, args, sessionId, requestOptions), sessionId);
             if (!phoneDialogueMode) phoneDialogueMode = rawRpc("getMobileCapabilities").then(result => result.capabilities?.mode === "harmonyos-basic");
             if (!await phoneDialogueMode) return rawRpc(method, args, sessionId, requestOptions);
@@ -1559,6 +1567,179 @@ window.__ModuleLoader__.load({
                 throw new Error(result?.command?.error || "上次操作结果待确认；再次点击仅查询原请求，不会自动重发模型消息。");
             }
             return { ...result, view: { ...result.view, ...result.operationResult } };
+        }
+
+        // crypto.randomUUID only exists in secure contexts; the phone page may be
+ // served over plain http. Request identities must never depend on it.
+        function tavernRequestId() {
+            if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+            return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const n = Math.floor(Math.random() * 16); return (c === "x" ? n : (n & 3) | 8).toString(16); });
+        }
+
+        function stableJson(value) {
+            if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
+            if (value && typeof value === "object") return "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + stableJson(value[key])).join(",") + "}";
+            return JSON.stringify(value);
+        }
+
+        function cleanGuidanceJson(value) {
+            if (Array.isArray(value)) return value.map(cleanGuidanceJson);
+            if (value && typeof value === "object") {
+                const result = {};
+                for (const key of Object.keys(value).sort()) if (value[key] !== undefined) result[key] = cleanGuidanceJson(value[key]);
+                return result;
+            }
+            return value;
+        }
+
+        function mobileGuidanceKind(method, args = {}) {
+            if (method === "addGuide") return "guide.add";
+            if (method === "deleteGuide") return "guide.remove";
+            if (method === "saveGuideLibrary") return "library.save";
+            if (method === "loadGuideLibrary") return "guide.load";
+            if (method === "updateGuideLibrary") return "library.update";
+            if (method === "deleteGuideLibrary") return "library.delete";
+            if (method === "setConversationUserProfileEnabled") return "preference.snapshot";
+            if (method === "mobilePreferenceInterview") return ({ start: "interview.start", next: "interview.next", answer: "interview.answer", stop: "interview.stop", continue: "interview.continue", draft: "interview.draft", confirm: "interview.confirm" })[String(args.action || "")] || "";
+            if (method === "manageUserPreferenceProfile") return args.action === "default" ? "profile.default" : "profile.manage";
+            if (method === "updateUserPreferenceProfile") return "profile.update";
+            if (method === "saveUserPreferenceProfile") return "profile.save";
+            if (method === "deleteUserPreferenceProfile") return "profile.manage";
+            if (method === "setUserPreferenceProfileDefaultEnabled") return "profile.default";
+            return "";
+        }
+
+        function mobileGuidanceResponse(record, state = null) {
+            const result = record?.result || {};
+            if (["guide.add", "guide.remove", "guide.load"].includes(record.kind)) return { guides: result.guides };
+            if (record.kind === "library.save" || record.kind === "library.update") return { item: result.item };
+            if (record.kind === "library.delete") return { ok: true };
+            if (record.kind === "preference.snapshot") return { ...(state ? { userProfile: state.profiles } : {}), currentConversation: result.currentConversation };
+            if (record.kind.startsWith("interview.")) return { interview: result.interview, ...(result.userProfile ? { userProfile: result.userProfile } : {}), ...(result.item ? { item: result.item } : {}) };
+            return { userProfile: result.userProfile };
+        }
+
+        function mobileGuidanceOutbox(owner) {
+            if (mobileGuidanceBoxes.has(owner)) return mobileGuidanceBoxes.get(owner);
+            const prefix = "dsh-tavern.mobile-guidance.v1:" + encodeURIComponent(owner) + ":";
+            let owned = null;
+            const box = createDialogueOutbox({
+                read: async () => {
+                    if (owned && localStorage.getItem(owned)) return JSON.parse(localStorage.getItem(owned));
+                    const keys = [];
+                    for (let index = 0; index < localStorage.length; index++) {
+                        const key = localStorage.key(index);
+                        if (key && key.startsWith(prefix)) keys.push(key);
+                    }
+                    owned = keys.sort()[0] || null;
+                    return owned ? JSON.parse(localStorage.getItem(owned)) : null;
+                },
+                write: async (value, expectedRequestId) => {
+                    if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(value)); }
+                    else if (owned) {
+                        const current = JSON.parse(localStorage.getItem(owned) || "null");
+                        if (current?.requestId === expectedRequestId) localStorage.removeItem(owned);
+                        owned = null;
+                    }
+                },
+                id: () => "mobile-guidance-" + tavernRequestId(),
+                send: async envelope => {
+                    const result = await rawRpc("submitMobileGuidance", { request: envelope }, envelope.target.sessionId || owner);
+                    return { command: { requestId: result.requestId, status: result.status }, mobileGuidance: result };
+                },
+                query: async identity => {
+                    const result = await rawRpc("queryMobileGuidance", identity, owner);
+                    return result?.status ? { command: { requestId: result.requestId, status: result.status }, mobileGuidance: result } : null;
+                }
+            });
+            mobileGuidanceBoxes.set(owner, box);
+            return box;
+        }
+
+        async function submitMobileGuidance({ owner, kind, target, payload }) {
+            const box = mobileGuidanceOutbox(owner);
+            const command = JSON.parse(JSON.stringify(cleanGuidanceJson({ sessionId: owner, kind, target, payload })));
+            const pending = await box.restore();
+            let result = await box.submit(command);
+            // A transport loss leaves a null query. The user's next identical click is
+            // the explicit retry; a different action must first resolve the old owner.
+            if (pending && stableJson({ ...pending, requestId: "" }) === stableJson({ ...command, requestId: "" }) &&
+                result?.command?.status === "pending") result = await box.resubmitOriginal();
+            const record = result?.mobileGuidance;
+            if (record?.status !== "completed") throw new Error(record?.errorCode || "Guide/长期偏好操作待确认；再次点击同一操作会查询或重试原请求。");
+            return record;
+        }
+
+        // Version fields legitimately change after the recovered write, so intent
+        // comparison ignores them: an identical retry still resolves to the original
+        // request, while any different payload of the same kind is blocked explicitly.
+        function mobileGuidanceIntent(command) {
+            const payload = cleanGuidanceJson({ ...(command.payload || {}) });
+            delete payload.profilesVersion;
+            delete payload.libraryVersion;
+            return stableJson({ kind: command.kind, scope: command.target?.scope, payload });
+        }
+
+        function mobileGuidancePlan(method, args, state, conversationTarget, conversationOwner) {
+            const profilesTarget = { scope: "profiles", version: state.profiles.version };
+            const libraryTarget = { scope: "library", version: state.library.version };
+            if (method === "addGuide") return { owner: conversationOwner, kind: "guide.add", target: conversationTarget, payload: { text: args.text } };
+            if (method === "deleteGuide") {
+                const guides = state.conversation?.guides || [];
+                const guide = args.id ? guides.find(item => item.id === args.id) : guides[Number(args.index)];
+                if (!guide || args.id && guide.id !== args.id || !args.id && JSON.stringify(guide) !== JSON.stringify(args.expected)) throw new Error("Guide 已变化，请刷新后重试");
+                return { owner: conversationOwner, kind: "guide.remove", target: conversationTarget, payload: { id: guide.id } };
+            }
+            if (method === "saveGuideLibrary") return { owner: "library", kind: "library.save", target: libraryTarget, payload: { name: args.name, guides: (state.conversation?.guides || []).map(item => item.text) } };
+            if (method === "loadGuideLibrary") return { owner: conversationOwner, kind: "guide.load", target: conversationTarget, payload: { id: args.id, libraryVersion: state.library.version } };
+            if (method === "updateGuideLibrary") return { owner: "library", kind: "library.update", target: libraryTarget, payload: { id: args.id, expected: args.expected, ...(Object.hasOwn(args, "name") ? { name: args.name } : {}), ...(Object.hasOwn(args, "guides") ? { guides: args.guides } : {}) } };
+            if (method === "deleteGuideLibrary") return { owner: "library", kind: "library.delete", target: libraryTarget, payload: { id: args.id, expected: args.expected } };
+            if (method === "manageUserPreferenceProfile") return { owner: "profiles", kind: args.action === "default" ? "profile.default" : "profile.manage", target: profilesTarget,
+                payload: args.action === "default" ? { profileId: args.profileId, enabled: true } : { action: args.action, profileId: args.profileId, name: args.name } };
+            if (method === "updateUserPreferenceProfile") return { owner: "profiles", kind: "profile.update", target: profilesTarget, payload: args };
+            if (method === "saveUserPreferenceProfile") return { owner: "profiles", kind: "profile.save", target: profilesTarget, payload: args };
+            if (method === "deleteUserPreferenceProfile") return { owner: "profiles", kind: "profile.manage", target: profilesTarget, payload: { action: "delete", profileId: args.profileId } };
+            if (method === "setUserPreferenceProfileDefaultEnabled") return { owner: "profiles", kind: "profile.default", target: profilesTarget, payload: { profileId: args.profileId, enabled: args.enabled === true } };
+            if (method === "setConversationUserProfileEnabled") return { owner: conversationOwner, kind: "preference.snapshot", target: conversationTarget,
+                payload: { action: args.enabled ? "select" : "disable", profileId: args.profileId, profilesVersion: state.profiles.version } };
+            throw new Error("手机暂不支持 " + method);
+        }
+
+        async function mobileGuidanceRpc(method, args = {}, sessionId = "") {
+            const conversationOwner = sessionId || args.sessionId || "";
+            const kind = mobileGuidanceKind(method, args);
+            if (!kind && method !== "listGuideLibrary") throw new Error("未知Guide/长期偏好操作");
+            const stateNeedsConversation = ["guide.add", "guide.remove", "guide.load", "library.save", "preference.snapshot"].includes(kind);
+            const stateSessionId = stateNeedsConversation ? conversationOwner : "";
+            const state = await rawRpc("getMobileGuidance", stateSessionId ? { sessionId: stateSessionId } : {}, stateSessionId);
+            if (method === "listGuideLibrary") return { items: state.library.items };
+            const conversationTarget = state.conversation ? { scope: "conversation", version: state.conversation.version, sessionId: state.conversation.sessionId, chatId: state.conversation.chatId } : null;
+            let plan;
+            if (method === "mobilePreferenceInterview") {
+                const action = String(args.action || "");
+                const kinds = { start: "interview.start", next: "interview.next", answer: "interview.answer", stop: "interview.stop", continue: "interview.continue", draft: "interview.draft", confirm: "interview.confirm" };
+                if (!kinds[action]) throw new Error("未知长期偏好访谈操作");
+                let interview = args.id ? (await rawRpc("readMobileGuidanceInterview", { id: args.id }, "interview")).interview : null;
+                if (action !== "start" && (!interview || interview.version !== Number(args.version))) throw new Error("访谈已变化，请刷新后重试");
+                const payload = action === "answer" ? { answers: args.answers || [], skip: args.skip === true } :
+                    action === "confirm" ? { confirmation: args.confirmation || "", profilesVersion: state.profiles.version, libraryVersion: state.library.version } :
+                    action === "start" && args.purpose === "guide" ? { purpose: "guide" } : {};
+                plan = { owner: "interview", kind: kinds[action], target: { scope: "interview", version: action === "start" ? 0 : Number(args.version), ...(action === "start" ? {} : { id: args.id }) }, payload, interview };
+            } else plan = mobileGuidancePlan(method, args, state, conversationTarget, conversationOwner);
+            const box = mobileGuidanceOutbox(plan.owner);
+            const pending = await box.restore();
+            if (pending) {
+                let recovered = await box.recover();
+                if (recovered?.command?.status === "pending" && pending.kind === plan.kind) recovered = await box.resubmitOriginal();
+                const record = recovered?.mobileGuidance;
+                if (record?.status !== "completed") throw new Error(record?.errorCode || "上次Guide/长期偏好操作待确认；已查询原请求。");
+                if (mobileGuidanceIntent(pending) !== mobileGuidanceIntent(plan)) throw new Error("已查询上次Guide/长期偏好操作；请核对其结果后，再重试当前操作。");
+                const fresh = plan.kind === "preference.snapshot" ? await rawRpc("getMobileGuidance", { sessionId: conversationOwner }, conversationOwner) : null;
+                return mobileGuidanceResponse({ ...record, kind: pending.kind }, fresh);
+            }
+            const record = await submitMobileGuidance(plan);
+            if (method === "mobilePreferenceInterview") return { interview: record.result.interview || plan.interview, ...(record.result.userProfile ? { userProfile: record.result.userProfile } : {}), ...(record.result.item ? { item: record.result.item } : {}) };
+            return mobileGuidanceResponse({ ...record, kind: plan.kind }, plan.kind === "preference.snapshot" ? state : null);
         }
 
 		function rawRpc(method, args, sessionId, requestOptions) {
@@ -16342,7 +16523,130 @@ function bindTavernFontZoom(node, win) {
             CandidatePreferencesSettings, PromptTemplateSettingsEntry, ContextCompactionSettings, TavernSpeechSettings
         });
 
-		function UserPreferenceProfileTab(props) {
+        function MobileUserProfileTab(props) {
+            const h = React.createElement;
+            const sessionId = props.sessionId || props.scope?.sessionId || "";
+            const askConfirm = useTavernConfirm(sessionId);
+            const [state, setState] = React.useState(null);
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState("");
+            const [notice, setNotice] = React.useState("");
+            const [interview, setInterview] = React.useState(null);
+            const [answers, setAnswers] = React.useState([]);
+            const [editingProfile, setEditingProfile] = React.useState(null);
+            const [profileText, setProfileText] = React.useState("");
+            async function refresh(keepInterview = true) {
+                setError(""); setNotice("");
+                try {
+                    const next = await rpc("getMobileGuidance", sessionId ? { sessionId } : {}, sessionId);
+                    setState(next);
+                    const id = keepInterview ? interview?.id || localStorage.getItem("dsh-tavern.mobile-preference-interview") : "";
+                    if (id) {
+                        try { setInterview((await rpc("readMobileGuidanceInterview", { id }, "interview")).interview); }
+                        catch (_error) { localStorage.removeItem("dsh-tavern.mobile-preference-interview"); setInterview(null); }
+                    } else setInterview(null);
+                } catch (err) { setError(String(err.message || err)); }
+            }
+            React.useEffect(function () {
+                let active = true;
+                (async function () { if (active) await refresh(false); })();
+                function onData(event) { if (tavernDataChangeAffects(event, ["user-profile", "sessions", "guide-library"], "mobile-user-profile")) refresh(); }
+                window.addEventListener("dsh-tavern-data-changed", onData);
+                return function () { active = false; window.removeEventListener("dsh-tavern-data-changed", onData); };
+            }, [sessionId]);
+            async function run(action) {
+                if (busy) return;
+                setBusy(true); setError(""); setNotice("");
+                try { const result = await action(); await refresh(); return result; }
+                catch (err) { setError(String(err.message || err)); return null; }
+                finally { setBusy(false); }
+            }
+            async function interviewAction(action, payload = {}) {
+                const result = await run(() => rpc("mobilePreferenceInterview", { action, id: interview?.id, version: interview?.version, ...payload }, "interview"));
+                if (!result) return;
+                setInterview(result.interview || null);
+                setAnswers((result.interview?.questions || []).map(() => ""));
+                if (result.interview?.id) localStorage.setItem("dsh-tavern.mobile-preference-interview", result.interview.id);
+                else if (action === "start") setNotice("访谈已开始");
+            }
+            async function createProfile() {
+                const name = await askTavernText({ title: "新长期偏好名称", maxLength: 80 });
+                if (!name) return;
+                const result = await run(() => rpc("manageUserPreferenceProfile", { action: "create", name }, "profiles"));
+                if (result) { setEditingProfile(result.userProfile.profileId); setProfileText(""); setNotice("已新建，请填写内容后保存。"); }
+            }
+            async function renameProfile(profile) {
+                const name = await askTavernText({ title: "长期偏好名称", initialValue: profile.name, maxLength: 80 });
+                if (name && name !== profile.name) await run(() => rpc("manageUserPreferenceProfile", { action: "rename", profileId: profile.id, name }, "profiles"));
+            }
+            async function deleteProfile(profile) {
+                if (!await askConfirm("删除长期偏好“" + profile.name + "”吗？已开始游戏保留原快照。")) return;
+                await run(() => rpc("deleteUserPreferenceProfile", { profileId: profile.id }, "profiles"));
+            }
+            async function saveProfile() {
+                if (!editingProfile || !profileText.trim()) return;
+                if (!await askConfirm("保存长期偏好？已开始游戏仍使用原快照，需在游戏中显式更新。")) return;
+                const result = await run(() => rpc("saveUserPreferenceProfile", { profileId: editingProfile, content: profileText }, "profiles"));
+                if (result) { setEditingProfile(null); setNotice("已保存"); }
+            }
+            const profiles = state?.profiles?.profiles || [];
+            const selected = profiles.find(item => item.id === state?.profiles?.profileId) || null;
+            const conversation = state?.conversation || null;
+            const preference = conversation?.preference || { enabled: false, profileId: "", revision: 0, content: "" };
+            const header = h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "长期偏好"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => refresh() }, "刷新"));
+            if (state === null) return h("div", { className: "dsh-tavern-user-profile" }, header, h("div", { className: "dsh-tavern-user-profile-body" }, error ? h("div", { className: "dsh-card-error" }, error) : h("div", { className: "dsh-tavern-status-empty" }, "正在读取长期偏好…")));
+            const library = h("section", { className: "dsh-tavern-profile-library", "aria-label": "长期偏好库" },
+                h("div", { className: "dsh-tavern-profile-library-bar" },
+                    h("select", { "aria-label": "查看长期偏好", value: state.profiles.profileId, disabled: busy || !!editingProfile, onChange: event => run(() => rpc("manageUserPreferenceProfile", { action: "select", profileId: event.target.value }, "profiles")) }, profiles.map(item => h("option", { key: item.id, value: item.id }, item.name))),
+                    h("button", { className: "dsh-tavern-btn", disabled: busy || !!editingProfile, onClick: createProfile }, "新建"),
+                    selected ? h("button", { className: "dsh-tavern-btn", disabled: busy || !!editingProfile, onClick: () => renameProfile(selected) }, "重命名") : null,
+                    profiles.length > 1 && selected ? h("button", { className: "dsh-tavern-btn danger", disabled: busy || !!editingProfile, onClick: () => deleteProfile(selected) }, "删除") : null),
+                h("div", { className: "dsh-tavern-profile-default" },
+                    h("label", null, "默认长期偏好",
+                        h("select", { value: state.profiles.defaultProfileId || "", disabled: busy || !!editingProfile, onChange: event => run(() => rpc("setUserPreferenceProfileDefaultEnabled", { enabled: Boolean(event.target.value), profileId: event.target.value }, "profiles")) },
+                            h("option", { value: "" }, "不启用"), profiles.filter(item => item.hasConfirmed).map(item => h("option", { key: item.id, value: item.id }, item.name)))),
+                    h("small", null, "只影响新游戏；已有游戏保留原快照。")));
+            const game = conversation ? h("section", { className: "dsh-tavern-profile-game", "aria-label": "本局长期偏好" },
+                h("select", { className: "dsh-tavern-settings-select", value: preference.enabled ? preference.profileId || "default" : "", disabled: busy || !!editingProfile, onChange: event => run(() => rpc("setConversationUserProfileEnabled", { sessionId, enabled: Boolean(event.target.value), profileId: event.target.value }, sessionId)) },
+                    h("option", { value: "" }, "不使用长期偏好"),
+                    preference.enabled && !profiles.some(item => item.id === preference.profileId && item.hasConfirmed) ? h("option", { value: preference.profileId || "default" }, "当前长期偏好（库中已不可用）") : null,
+                    profiles.filter(item => item.hasConfirmed).map(item => h("option", { key: item.id, value: item.id }, item.name))),
+                h("p", { className: "dsh-tavern-settings-desc" }, "选择后从下一轮生效。"),
+                preference.enabled ? h("details", null, h("summary", null, "查看本局内容"), h("div", { className: "dsh-tavern-user-profile-text" }, preference.content || "暂无内容")) : null,
+                preference.enabled && profiles.some(item => item.id === preference.profileId && item.hasConfirmed && item.confirmedRevision > preference.revision)
+                    ? h("button", { className: "dsh-tavern-btn", disabled: busy || !!editingProfile, onClick: () => run(() => rpc("setConversationUserProfileEnabled", { sessionId, enabled: true, profileId: preference.profileId }, sessionId)) }, "更新本局偏好快照") : null) : null;
+            const interviewPanel = h("section", { className: "dsh-tavern-profile-game", "aria-label": "AI长期偏好访谈" },
+                h("div", { className: "dsh-tavern-profile-section-title" }, "AI访谈"),
+                !interview ? h(React.Fragment, null, h("p", { className: "dsh-tavern-settings-desc" }, "每轮最多三个问题；可跳过、暂停或停止。草案只有你确认后才会保存。"), h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: () => interviewAction("start") }, "开始访谈")) : null,
+                interview?.phase === "active" ? h(React.Fragment, null,
+                    interview.questions.length ? h(React.Fragment, null,
+                        interview.questions.map((question, index) => h("label", { key: question.id }, h("span", null, question.text),
+                            h("textarea", { className: "dsh-tavern-regen-input", rows: 2, value: answers[index] || "", onChange: event => setAnswers(answers.map((value, at) => at === index ? event.target.value : value)) }))),
+                        h("div", { className: "dsh-tavern-profile-actions" },
+                            h("button", { className: "dsh-tavern-script-primary", disabled: busy || answers.some(value => !value.trim()), onClick: () => interviewAction("answer", { answers: interview.questions.map((question, index) => ({ questionId: question.id, answer: answers[index] || "" })) }) }, "提交回答"),
+                            h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("answer", { answers: [], skip: true }) }, "跳过本轮"))) :
+                        h("div", { className: "dsh-tavern-profile-actions" }, h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: () => interviewAction("next") }, "生成问题"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("draft") }, "生成草案")),
+                    h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("stop") }, "暂停访谈")) : null,
+                interview?.phase === "paused" ? h("div", { className: "dsh-tavern-profile-actions" }, h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: () => interviewAction("continue") }, "继续访谈")) : null,
+                interview?.phase === "draft" ? h(React.Fragment, null,
+                    h("p", { className: "dsh-tavern-settings-desc" }, "请核对草案；确认后保存为新的长期偏好，不会自动启用到当前游戏。"),
+                    h("div", { className: "dsh-tavern-user-profile-text" }, "名称：" + interview.draft.name + "\n\n摘要：" + (interview.draft.summary || "（无）") + "\n\n" + interview.draft.injectionText),
+                    h("div", { className: "dsh-tavern-profile-actions" },
+                        h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: async function () { if (await askConfirm("确认保存这份长期偏好草案？")) await interviewAction("confirm", { confirmation: "确认保存用户画像" }) } }, "确认保存"),
+                        h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("continue") }, "继续修改"))) : null,
+                interview?.phase === "completed" ? h("p", { className: "dsh-tavern-settings-desc" }, "访谈已保存。可继续直接编辑这份偏好。") : null);
+            const editor = editingProfile ? h("section", { className: "dsh-tavern-profile-editor", "aria-label": "编辑长期偏好" },
+                h("label", null, "长期偏好内容", h("textarea", { value: profileText, rows: 6, maxLength: 3000, onChange: event => setProfileText(event.target.value) })),
+                h("div", { className: "dsh-tavern-profile-actions" }, h("button", { className: "dsh-tavern-script-primary", disabled: busy || !profileText.trim(), onClick: saveProfile }, "保存"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => setEditingProfile(null) }, "取消"))) : null;
+            if (props.conversationOnly) return h("section", { className: "dsh-local-profile dsh-local-field", "aria-label": "本局长期偏好" }, h("div", { className: "dsh-local-label" }, "长期偏好"), game, error ? h("p", { role: "alert" }, error) : h("span", { role: "status", className: "dsh-local-feedback" }, busy ? "处理中…" : notice));
+            return h("div", { className: "dsh-tavern-user-profile" }, header,
+                h("div", { className: "dsh-tavern-user-profile-body" }, error ? h("div", { className: "dsh-card-error" }, error) : null, notice ? h("p", { role: "status" }, notice) : null, game, library, editor,
+                    selected?.hasConfirmed && !editingProfile ? h("button", { className: "dsh-tavern-btn", onClick: function () { setEditingProfile(selected.id); setProfileText(state.profiles.confirmed?.injectionText || ""); } }, "直接编辑当前偏好") : null,
+                    interviewPanel));
+        }
+
+        function UserPreferenceProfileTab(props) {
+            if (TAVERN_HARMONY_BASIC) return MobileUserProfileTab(props);
             const askConfirm = useTavernConfirm(props.sessionId || props.scope?.sessionId);
 			const h = React.createElement;
 			const sessionId = props.scope && props.scope.sessionId || "";
@@ -16493,6 +16797,63 @@ function bindTavernFontZoom(node, win) {
 		}
 		const userPreferenceProfileFeature = createUserPreferenceProfileFeatureModule();
 
+        function MobileGuideInterviewPanel({ sessionId, onSaved }) {
+            const h = React.createElement;
+            const askConfirm = useTavernConfirm(sessionId);
+            const [interview, setInterview] = React.useState(null);
+            const [answers, setAnswers] = React.useState([]);
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState("");
+            const [notice, setNotice] = React.useState("");
+            async function interviewAction(action, payload = {}) {
+                if (busy) return;
+                setBusy(true); setError(""); setNotice("");
+                try {
+                    const result = await rpc("mobilePreferenceInterview", { action, id: interview?.id, version: interview?.version, ...payload }, "interview");
+                    setInterview(result.interview || null);
+                    setAnswers((result.interview?.questions || []).map(() => ""));
+                    if (result.interview?.id) localStorage.setItem("dsh-tavern.mobile-guide-interview", result.interview.id);
+                    if (result.item) { setNotice("已保存到 Guide 库。"); if (onSaved) await onSaved(); }
+                } catch (err) { setError(String(err.message || err)); }
+                finally { setBusy(false); }
+            }
+            React.useEffect(() => {
+                let active = true;
+                (async function () {
+                    const id = localStorage.getItem("dsh-tavern.mobile-guide-interview");
+                    if (!id || !active) return;
+                    try {
+                        const result = await rpc("readMobileGuidanceInterview", { id }, "interview");
+                        if (active && result.interview?.purpose === "guide") setInterview(result.interview);
+                        else localStorage.removeItem("dsh-tavern.mobile-guide-interview");
+                    } catch (_error) { localStorage.removeItem("dsh-tavern.mobile-guide-interview"); }
+                })();
+                return () => { active = false; };
+            }, []);
+            return h("section", { className: "dsh-tavern-profile-game", "aria-label": "AI Guide 访谈" },
+                h("div", { className: "dsh-tavern-profile-section-title" }, "AI访谈建立Guide"),
+                error ? h("p", { role: "alert" }, error) : null,
+                notice ? h("p", { role: "status" }, notice) : null,
+                !interview ? h(React.Fragment, null, h("p", { className: "dsh-tavern-settings-desc" }, "每轮最多三个问题；可跳过、暂停或停止。草案只有你确认后才会保存到 Guide 库。"), h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: () => interviewAction("start", { purpose: "guide" }) }, "开始访谈")) : null,
+                interview?.phase === "active" ? h(React.Fragment, null,
+                    interview.questions.length ? h(React.Fragment, null,
+                        interview.questions.map((question, index) => h("label", { key: question.id }, h("span", null, question.text),
+                            h("textarea", { className: "dsh-tavern-regen-input", rows: 2, value: answers[index] || "", onChange: event => setAnswers(answers.map((value, at) => at === index ? event.target.value : value)) }))),
+                        h("div", { className: "dsh-tavern-profile-actions" },
+                            h("button", { className: "dsh-tavern-script-primary", disabled: busy || answers.some(value => !value.trim()), onClick: () => interviewAction("answer", { answers: interview.questions.map((question, index) => ({ questionId: question.id, answer: answers[index] || "" })) }) }, "提交回答"),
+                            h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("answer", { answers: [], skip: true }) }, "跳过本轮"))) :
+                        h("div", { className: "dsh-tavern-profile-actions" }, h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: () => interviewAction("next") }, "生成问题"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("draft") }, "生成草案")),
+                    h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("stop") }, "暂停访谈")) : null,
+                interview?.phase === "paused" ? h("div", { className: "dsh-tavern-profile-actions" }, h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: () => interviewAction("continue") }, "继续访谈")) : null,
+                interview?.phase === "draft" ? h(React.Fragment, null,
+                    h("p", { className: "dsh-tavern-settings-desc" }, "请核对草案；确认后保存为新的 Guide 方案，不会自动加载到当前游戏。"),
+                    h("div", { className: "dsh-tavern-user-profile-text" }, "名称：" + interview.draft.name + "\n\n" + interview.draft.guides.map((text, index) => (index + 1) + ". " + text).join("\n")),
+                    h("div", { className: "dsh-tavern-profile-actions" },
+                        h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: async function () { if (await askConfirm("确认保存这份Guide草案？")) await interviewAction("confirm", { confirmation: "确认保存用户画像" }) } }, "确认保存"),
+                        h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("continue") }, "继续修改"))) : null,
+                interview?.phase === "completed" ? h("p", { className: "dsh-tavern-settings-desc" }, "访谈已保存到 Guide 库。") : null);
+        }
+
         function GuideLibraryTab(props) {
             const h = React.createElement;
             const sessionId = props.scope?.sessionId;
@@ -16552,6 +16913,7 @@ function bindTavernFontZoom(node, win) {
                 h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "Guide 库"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: refresh }, "刷新")),
                 h("div", { className: "dsh-tavern-user-profile-body" },
                     h("p", { className: "dsh-tavern-settings-desc" }, "Guide 会注入模型上下文，用来引导剧情走向和文风。在酒馆状态中保存本局 Guide，在这里选择方案加载。加载会追加到本局，不替换已有指导。"),
+                    tavernHarmonyBasic() ? h(MobileGuideInterviewPanel, { sessionId, onSaved: refresh }) : null,
                     error ? h("p", { role: "alert" }, error) : null,
                     notice ? h("p", { role: "status" }, notice) : null,
                     items === null ? h("p", null, "正在读取Guide 库…") : !items.length ? h("p", { className: "dsh-tavern-status-empty" }, "暂无方案。可在酒馆状态的指导区域保存本局 Guide。") : items.map(item =>
@@ -19731,15 +20093,11 @@ function bindTavernFontZoom(node, win) {
 			const hasReadyPanel = candidatePanelState !== null && candidatePanelState.sessionId === props.sessionId && candidatePanelState.messageId === props.messageId && candidatePanelState.phase === "ready";
 			if (!isPlayMode(sessionMode) || latestMessageId !== props.messageId) return null;
 			return h(React.Fragment, null,
-				h("button", { className: "dsh-tavern-choice-trigger", disabled: busy || taskBusy || activity.busy || settlementActive || regenBusy, title: settlementActive ? "当前正文正在后台结算，请等待完成" : (activity.busy ? activity.blockReason : (hasReadyPanel ? "重新生成候选项（可先填写意见）" : (isScript ? "手动生成候选项；由于跟随剧本，只有一个推荐候选项" : "手动生成候选项"))), onClick: function () {
+			h("button", { className: "dsh-tavern-choice-trigger", disabled: busy || taskBusy || activity.busy || settlementActive || regenBusy, title: settlementActive ? "当前正文正在后台结算，请等待完成" : (activity.busy ? activity.blockReason : (hasReadyPanel ? "重新生成候选项（可先填写意见）" : (isScript ? "手动生成候选项，可先填写意见；由于跟随剧本，只有一个推荐候选" : "手动生成候选项，可先填写意见"))), onClick: function () {
 					setRegenPanel(null);
-					if (hasReadyPanel) {
-						const previous = candidatePanelState;
-						setCandidatePanel(null);
-						setCandidateGuidePanel({ sessionId: props.sessionId, messageId: props.messageId, phase: "input", error: "", previous: previous });
-					} else {
-						generate(false);
-					}
+				const previous = hasReadyPanel ? candidatePanelState : null;
+				setCandidatePanel(null);
+				setCandidateGuidePanel({ sessionId: props.sessionId, messageId: props.messageId, phase: "input", error: "", previous: previous });
 				} }, settlementActive ? "后台结算中…" : (activity.busy ? activity.label : ((busy || taskBusy) ? "生成中…" : (hasReadyPanel ? "重新生成候选项" : "生成候选项")))),
 				(canReplayFailed || canRollback) ? h("button", { className: "dsh-tavern-choice-trigger", disabled: frontRunning || (!canReplayFailed && activity.busy && !settlementActive) || regenBusy || replayBusy, title: canReplayFailed ? "移除被中断的回复并原样重放本轮请求（复用模型缓存）" : (settlementActive ? "重新生成将取消当前正文的后台结算" : (activity.busy ? activity.blockReason : "可选择填写意见，再重新生成并替换当前正文")), onClick: canReplayFailed ? replayFailed : openRegeneration }, replayBusy ? "重放中…" : regenBusy ? "重生成中…" : canReplayFailed ? "重新生成本轮" : "重新生成正文") : null,
 				canReplayFailed ? h("button", { className: "dsh-tavern-choice-trigger dsh-tavern-withdraw-failed", disabled: frontRunning || replayBusy || withdrawBusy, title: "清除这一轮：恢复到这一轮开始前，此前的剧情和变量不变，原输入放回输入框", onClick: withdrawFailed }, withdrawBusy ? "撤回中…" : "撤回这条输入") : null
@@ -20583,7 +20941,7 @@ function bindTavernFontZoom(node, win) {
 				onChange: setGuidance,
 				placeholder: "对候选的要求（可选）",
 				examples: isScript ? ["侧重角色行动", "直接开新场景"] : ["多点暧昧动作", "场景换到白天户外", "新场景换一批人物"],
-				submitLabel: "重新生成",
+				submitLabel: panel.previous ? "重新生成" : "生成",
 				onSubmit: generateGuided,
 				onCancel: cancel
 			});

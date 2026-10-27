@@ -1,3 +1,60 @@
+        function MobileGuideInterviewPanel({ sessionId, onSaved }) {
+            const h = React.createElement;
+            const askConfirm = useTavernConfirm(sessionId);
+            const [interview, setInterview] = React.useState(null);
+            const [answers, setAnswers] = React.useState([]);
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState("");
+            const [notice, setNotice] = React.useState("");
+            async function interviewAction(action, payload = {}) {
+                if (busy) return;
+                setBusy(true); setError(""); setNotice("");
+                try {
+                    const result = await rpc("mobilePreferenceInterview", { action, id: interview?.id, version: interview?.version, ...payload }, "interview");
+                    setInterview(result.interview || null);
+                    setAnswers((result.interview?.questions || []).map(() => ""));
+                    if (result.interview?.id) localStorage.setItem("dsh-tavern.mobile-guide-interview", result.interview.id);
+                    if (result.item) { setNotice("已保存到 Guide 库。"); if (onSaved) await onSaved(); }
+                } catch (err) { setError(String(err.message || err)); }
+                finally { setBusy(false); }
+            }
+            React.useEffect(() => {
+                let active = true;
+                (async function () {
+                    const id = localStorage.getItem("dsh-tavern.mobile-guide-interview");
+                    if (!id || !active) return;
+                    try {
+                        const result = await rpc("readMobileGuidanceInterview", { id }, "interview");
+                        if (active && result.interview?.purpose === "guide") setInterview(result.interview);
+                        else localStorage.removeItem("dsh-tavern.mobile-guide-interview");
+                    } catch (_error) { localStorage.removeItem("dsh-tavern.mobile-guide-interview"); }
+                })();
+                return () => { active = false; };
+            }, []);
+            return h("section", { className: "dsh-tavern-profile-game", "aria-label": "AI Guide 访谈" },
+                h("div", { className: "dsh-tavern-profile-section-title" }, "AI访谈建立Guide"),
+                error ? h("p", { role: "alert" }, error) : null,
+                notice ? h("p", { role: "status" }, notice) : null,
+                !interview ? h(React.Fragment, null, h("p", { className: "dsh-tavern-settings-desc" }, "每轮最多三个问题；可跳过、暂停或停止。草案只有你确认后才会保存到 Guide 库。"), h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: () => interviewAction("start", { purpose: "guide" }) }, "开始访谈")) : null,
+                interview?.phase === "active" ? h(React.Fragment, null,
+                    interview.questions.length ? h(React.Fragment, null,
+                        interview.questions.map((question, index) => h("label", { key: question.id }, h("span", null, question.text),
+                            h("textarea", { className: "dsh-tavern-regen-input", rows: 2, value: answers[index] || "", onChange: event => setAnswers(answers.map((value, at) => at === index ? event.target.value : value)) }))),
+                        h("div", { className: "dsh-tavern-profile-actions" },
+                            h("button", { className: "dsh-tavern-script-primary", disabled: busy || answers.some(value => !value.trim()), onClick: () => interviewAction("answer", { answers: interview.questions.map((question, index) => ({ questionId: question.id, answer: answers[index] || "" })) }) }, "提交回答"),
+                            h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("answer", { answers: [], skip: true }) }, "跳过本轮"))) :
+                        h("div", { className: "dsh-tavern-profile-actions" }, h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: () => interviewAction("next") }, "生成问题"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("draft") }, "生成草案")),
+                    h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("stop") }, "暂停访谈")) : null,
+                interview?.phase === "paused" ? h("div", { className: "dsh-tavern-profile-actions" }, h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: () => interviewAction("continue") }, "继续访谈")) : null,
+                interview?.phase === "draft" ? h(React.Fragment, null,
+                    h("p", { className: "dsh-tavern-settings-desc" }, "请核对草案；确认后保存为新的 Guide 方案，不会自动加载到当前游戏。"),
+                    h("div", { className: "dsh-tavern-user-profile-text" }, "名称：" + interview.draft.name + "\n\n" + interview.draft.guides.map((text, index) => (index + 1) + ". " + text).join("\n")),
+                    h("div", { className: "dsh-tavern-profile-actions" },
+                        h("button", { className: "dsh-tavern-script-primary", disabled: busy, onClick: async function () { if (await askConfirm("确认保存这份Guide草案？")) await interviewAction("confirm", { confirmation: "确认保存用户画像" }) } }, "确认保存"),
+                        h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => interviewAction("continue") }, "继续修改"))) : null,
+                interview?.phase === "completed" ? h("p", { className: "dsh-tavern-settings-desc" }, "访谈已保存到 Guide 库。") : null);
+        }
+
         function GuideLibraryTab(props) {
             const h = React.createElement;
             const sessionId = props.scope?.sessionId;
@@ -57,6 +114,7 @@
                 h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "Guide 库"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: refresh }, "刷新")),
                 h("div", { className: "dsh-tavern-user-profile-body" },
                     h("p", { className: "dsh-tavern-settings-desc" }, "Guide 会注入模型上下文，用来引导剧情走向和文风。在酒馆状态中保存本局 Guide，在这里选择方案加载。加载会追加到本局，不替换已有指导。"),
+                    tavernHarmonyBasic() ? h(MobileGuideInterviewPanel, { sessionId, onSaved: refresh }) : null,
                     error ? h("p", { role: "alert" }, error) : null,
                     notice ? h("p", { role: "status" }, notice) : null,
                     items === null ? h("p", null, "正在读取Guide 库…") : !items.length ? h("p", { className: "dsh-tavern-status-empty" }, "暂无方案。可在酒馆状态的指导区域保存本局 Guide。") : items.map(item =>

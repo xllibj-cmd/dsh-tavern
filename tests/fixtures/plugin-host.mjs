@@ -8,8 +8,19 @@ export async function createPluginHost({ withTools = false, config = {} } = {}) 
   const { apply } = await import('../../tavern-plugin/lib/index.js')
   const routes = new Map(), events = new Set(), disposers = []
   const eventHandlers = new Map()
+  const syntheticInterviewLlm = {
+    prepareCall: async config => ({ config, stream: async function* (options) {
+      const request = JSON.stringify(options.messages || [])
+      const output = request.includes('提出下一轮') ? '{"questions":["节奏偏好？","叙事视角？"]}' :
+        request.includes('Guide方案草案') ? '{"name":"Guide访谈","guides":["慢热但持续推进"]}' :
+        '{"name":"访谈偏好","summary":"喜欢慢热持续推进","injectionText":"慢热但持续推进，避免跳跃时间。"}'
+      yield { type: 'text-delta', text: output }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } })
+  }
   const services = new Map([
-    ['settings', { describe: () => [] }], ['llm', {}],
+    ['settings', { describe: () => [] }], ['llm', config.syntheticInterviewLlm === true ? syntheticInterviewLlm : {}],
+    ['agentDefaultModel', config.syntheticInterviewLlm === true ? { currentSelection: () => ({ provider: 'synthetic', model: 'interview' }) } : undefined],
     ['tokenMeter', { _foldEvent() {} }], ['skills', { registerProvider() {} }],
     ['agentPresets', { resolvedRoots: [] }], ['agents', new Map()], ['sessions', new Map()],
     ['webServer', { register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path) } }]

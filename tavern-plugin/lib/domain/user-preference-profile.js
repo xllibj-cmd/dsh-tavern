@@ -292,6 +292,12 @@ export function createUserPreferenceProfile({ store, now = Date.now }) {
         if (typeof input.profileId !== 'string') throw new Error('请选择默认画像')
         if (input.profileId && !entry(value, input.profileId).data.confirmed) throw new Error('请先确认画像')
         value.defaultProfileId = input.profileId
+      } else if (input.action === 'delete') {
+        const item = entry(value, input.profileId)
+        if (value.profiles.length <= 1) throw new Error('至少保留一份长期偏好')
+        value.profiles = value.profiles.filter(other => other !== item)
+        if (value.selectedId === item.id) value.selectedId = value.profiles[0].id
+        if (value.defaultProfileId === item.id) value.defaultProfileId = ''
       } else if (input.action === 'rename') {
         const name = str(input.name, 100)
         if (!name) throw new Error('请输入画像名称')
