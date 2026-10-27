@@ -10,7 +10,17 @@
     "fail": 0,
     "skipped": 0
   },
-  "deviceValidation": "same-signature replacement installation succeeded; upgrade ready passed; feature retest pending",
+  "deviceValidation": "same-device same-signature installation and upgrade readiness passed; user explicitly confirmed candidate regeneration and body regeneration passed",
   "realModelRequestsAutomaticallyRetried": false,
-  "upgradeReadyMs": 49879.613333
+  "upgradeReadyMs": 49879.613333,
+  "manualRetest": {
+    "confirmedDate": "2026-10-28",
+    "timezone": "Asia/Shanghai",
+    "evidenceType": "explicit user confirmations; model requests actively initiated by user",
+    "candidateGeneration": "passed: original stale-config error absent, selected choice only fills draft",
+    "bodyRegeneration": "passed: new body complete, original error absent, no duplicate player message, draft preserved"
+  },
+  "reportedBugRetest": "passed",
+  "broaderStageComplete": false,
+  "remainingAcceptance": "v28 fresh five-cold-start run not performed; broader v27 isolated fault/long-conversation gates remain separate"
 }
