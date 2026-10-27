@@ -7,7 +7,7 @@ settings:
 patchedDependencies:
   dsh-better-sidebar@0.19.1: 173c43516a505a34c8d554cf5b7a70c25775d7ac28a032c05cc8626abc44be43
   dsh-pocket@2.10.6: ace55cf452ea922103d992115c56bd235c4d3da5e0607ac7664f4ba73032311d
-  dsh-web-mobile@2.4.1: d03569985f4443edd99b059ab83e3837038092c0eef2a97f34271510c91bbc97
+  dsh-web-mobile@2.4.1: 802b7316c9e4908f96435d10b689f7b88c1c3c0977dad28162d0a7326789ddc7
 
 importers:
 
@@ -67,7 +67,7 @@ importers:
         version: link:tavern-plugin/packages/dsh-tavern-remote
       dsh-web-mobile:
         specifier: 2.4.1
-        version: 2.4.1(patch_hash=d03569985f4443edd99b059ab83e3837038092c0eef2a97f34271510c91bbc97)(react@19.2.0)
+        version: 2.4.1(patch_hash=802b7316c9e4908f96435d10b689f7b88c1c3c0977dad28162d0a7326789ddc7)(react@19.2.0)
       playwright:
         specifier: 1.58.2
         version: 1.58.2
@@ -2086,7 +2086,7 @@ snapshots:
       qrcode: 1.5.4
       qrcode-terminal: 0.12.0
 
-  dsh-web-mobile@2.4.1(patch_hash=d03569985f4443edd99b059ab83e3837038092c0eef2a97f34271510c91bbc97)(react@19.2.0):
+  dsh-web-mobile@2.4.1(patch_hash=802b7316c9e4908f96435d10b689f7b88c1c3c0977dad28162d0a7326789ddc7)(react@19.2.0):
     dependencies:
       react: 19.2.0
 
