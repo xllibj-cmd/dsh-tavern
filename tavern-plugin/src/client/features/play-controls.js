@@ -82,7 +82,134 @@
                     ));
             }
 
+        // Phone compaction goes through the durable dialogue-command protocol
+        // (submitDialogueCommand/getDialogueCommand), never a bare RPC write.
+        function phoneDialogueCommandStage(command, operation) {
+            const status = command?.status;
+            if (status === "received") return "准备";
+            if (status === "running") {
+                if (operation?.foreground?.status === "dispatching" || operation?.status === "running") return "生成摘要";
+                return "准备";
+            }
+            if (status === "committed") return "持久提交";
+            if (status === "projecting") return "同步";
+            if (status === "completed") return "完成";
+            if (status === "failed") return "失败";
+            if (status === "interrupted") return "待核对";
+            return "";
+        }
+        async function submitPhoneDialogueCommand(sessionId, kind, payload, target) {
+            if (!sessionId) throw new Error("对话操作缺少会话身份");
+            const box = phoneOutbox(sessionId);
+            const pending = await box.restore();
+            if (pending) {
+                const result = await box.recover();
+                if (pending.kind !== kind || stableJson(pending.payload || {}) !== stableJson(payload || {})) {
+                    throw new Error("已查询上次操作；请核对其结果后，再重试当前操作。");
+                }
+                return result;
+            }
+            let current = target;
+            if (!current) {
+                if (!dialogueTargets.has(sessionId)) rememberDialogueTarget(await rawRpc("getSession", {}, sessionId), sessionId);
+                current = dialogueTargets.get(sessionId);
+            }
+            if (!current) throw new Error("无法读取操作目标版本，请刷新后重试");
+            const result = await box.submit({ sessionId: sessionId, kind: kind, target: current, payload: payload || {} });
+            rememberDialogueTarget(result, sessionId);
+            if (result?.view) liveTavernView.invalidate(sessionId);
+            return result;
+        }
+        // Window-level hook: main.js keeps its own outbox; this is the phone
+        // compaction entry point so the feature stays inside play-controls.js.
+        window.__dshTavernSubmitPhoneDialogueCommand = window.__dshTavernSubmitPhoneDialogueCommand || submitPhoneDialogueCommand;
+
+        function MobileCompactionActions(props) {
+            const sessionId = props.sessionId || "";
+            const confirm = useTavernConfirm(sessionId);
+            const running = props.useSession(function (snapshot) { return snapshot.running; });
+            const [preview, setPreview] = React.useState(null);
+            const [busy, setBusy] = React.useState(false);
+            const [stage, setStage] = React.useState("");
+            const [error, setError] = React.useState("");
+            const [runningKind, setRunningKind] = React.useState("");
+            const pollRef = React.useRef(null);
+            React.useEffect(function () {
+                let disposed = false;
+                (async function () {
+                    if (!disposed && sessionId) { try { setPreview(await rpc("mobileCompactionPreview", {}, sessionId)); } catch (err) { setError(String(err && err.message || err)); } }
+                })();
+                return function () { disposed = true; if (pollRef.current) { clearTimeout(pollRef.current); pollRef.current = null; } };
+            }, [sessionId]);
+            async function refresh() {
+                try { setPreview(await rpc("mobileCompactionPreview", {}, sessionId)); } catch (err) { setError(String(err && err.message || err)); }
+            }
+            function stopPolling() { if (pollRef.current) { clearTimeout(pollRef.current); pollRef.current = null; } }
+            function follow(result) {
+                const command = result?.command;
+                setStage(phoneDialogueCommandStage(command, result?.view?.contextCompaction?.operation));
+                if (!command || !["received", "running", "committed", "projecting"].includes(command.status)) {
+                    if (command?.error) setError(command.error);
+                    void refresh();
+                    return Promise.resolve(result);
+                }
+                return new Promise(function (done) {
+                    function tick() {
+                        pollRef.current = null;
+                        phoneOutbox(sessionId).recover().then(function (next) {
+                            const state = next?.command;
+                            setStage(phoneDialogueCommandStage(state, next?.view?.contextCompaction?.operation));
+                            if (state && ["received", "running", "committed", "projecting"].includes(state.status)) {
+                                pollRef.current = setTimeout(tick, 1500);
+                            } else { if (state?.error) setError(state.error); void refresh(); done(next); }
+                        }).catch(function () { pollRef.current = setTimeout(tick, 2500); });
+                    }
+                    pollRef.current = setTimeout(tick, 1500);
+                });
+            }
+            async function run(kind, message) {
+                if (busy || running || !sessionId) return null;
+                setBusy(true); setError(""); setStage("准备"); setRunningKind(kind);
+                try {
+                    const state = await rpc("mobileCompactionPreview", {}, sessionId);
+                    setPreview(state);
+                    if (!state?.preview?.available) throw new Error(state?.preview?.reason || "当前会话不支持上下文压缩");
+                    if (kind === "compactContext" && !state.preview.modelCall) throw new Error("最近剧情已全部保留原文，暂无更早的历史需要压缩");
+                    if (kind === "restoreContext" && !state.restorable?.targetUnchanged) throw new Error("压缩后剧情或上下文已有变化，不能恢复压缩前上下文");
+                    if (!await confirm(message)) { setStage(""); setRunningKind(""); return null; }
+                    stopPolling();
+                    const result = await submitPhoneDialogueCommand(sessionId, kind, {}, state.dialogueTarget);
+                    await follow(result);
+                    return result;
+                } catch (err) { setError(String(err && err.message || err)); setStage("失败"); return null; }
+                finally { setBusy(false); setRunningKind(""); }
+            }
+            async function compactContext() {
+                const state = preview?.preview;
+                const lines = ["将压缩本局上下文："];
+                if (state) {
+                    lines.push("待摘要：约 " + state.roundsToSummarize + " 轮（本局共 " + state.totalRounds + " 轮）");
+                    lines.push("保留最近 " + state.retainedRounds + " 轮原文");
+                    if (state.estimatedUsagePercent !== null && state.estimatedUsagePercent !== undefined) lines.push("当前上下文占用约 " + state.estimatedUsagePercent + "%");
+                }
+                lines.push("将发起一次模型请求生成摘要；压缩前上下文会先保存恢复点。确认压缩？");
+                await run("compactContext", lines.join("\n"));
+            }
+            async function restoreContext() {
+                await run("restoreContext", "恢复压缩前上下文？正文、资源库与请求去重身份不会回退，只重建模型看到的上下文。");
+            }
+            const h = React.createElement;
+            const items = [
+                h("button", { type: "button", role: props.inMenu ? "menuitem" : undefined, className: props.inMenu ? "" : "dsh-tavern-choice-trigger", disabled: busy || running, onClick: compactContext }, busy && runningKind === "compactContext" && stage !== "完成" ? "压缩中…" : "压缩上下文"),
+                preview?.restorable ? h("button", { type: "button", role: props.inMenu ? "menuitem" : undefined, className: props.inMenu ? "" : "dsh-tavern-btn", disabled: busy || running, onClick: restoreContext }, "恢复压缩前上下文") : null
+            ].filter(Boolean);
+            const status = error ? h("span", { role: "alert", className: "dsh-tavern-settings-desc" }, error)
+                : stage ? h("span", { role: "status", className: "dsh-tavern-settings-desc" }, "压缩阶段：" + stage + "（准备 → 生成摘要 → 持久提交 → 同步 → 完成）") : null;
+            return props.inMenu ? h(React.Fragment, null, ...items, status) : h("div", { className: "dsh-tavern-dock-actions" }, ...items, status);
+        }
+
 			function TavernCompactionAction(props) {
+                if (TAVERN_HARMONY_BASIC) return MobileCompactionActions(props);
 				const [busy, setBusy] = React.useState(false);
 				const [resultLabel, setResultLabel] = React.useState("");
 				const [resultTitle, setResultTitle] = React.useState("");

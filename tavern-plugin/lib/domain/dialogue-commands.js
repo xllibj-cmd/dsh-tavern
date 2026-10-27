@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { sessionEvents } from './session-events.js'
 
-const KINDS = new Set(['saveBodyEdit','regenBody','rollbackTurn','undoRollbackTurn','replayTurn'])
+const KINDS = new Set(['saveBodyEdit','regenBody','rollbackTurn','undoRollbackTurn','replayTurn','compactContext','restoreContext'])
 const TERMINAL = new Set(['completed','failed','interrupted'])
 function assertRequestId(requestId) {
   if(typeof requestId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(requestId) ||
@@ -11,7 +11,8 @@ function assertRequestId(requestId) {
 }
 const COMMITS = {
   saveBodyEdit: ['foreground.body-edit'], regenBody: ['foreground.regen-commit'],
-  rollbackTurn: ['rollback','rollback.interrupted'], undoRollbackTurn: ['rollback.undo']
+  rollbackTurn: ['rollback','rollback.interrupted'], undoRollbackTurn: ['rollback.undo'],
+  compactContext: ['compaction.mobile'], restoreContext: ['compaction.restore']
 }
 function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -53,7 +54,7 @@ export function dialogueTarget(chat, session) {
 
 /** Domain journal: the persistence header decorator is part of the actual story
  * transaction, including bounded journal patches. It never reports RPC success. */
-export function createDialogueCommands({read,forSession,update,session,project,recover,present,isRunning=()=>false,now=Date.now}) {
+export function createDialogueCommands({read,forSession,update,session,project,recover,present,isRunning=()=>false,now=Date.now,resolve}) {
   const scope = new AsyncLocalStorage(), active = new Map(), recovering = new Map(), inputReservations = new Map()
   /** Wrap native prompt admission, not the entire generation. invoke must resolve
    * only once the host exposes admission/running state to isRunning(). */
@@ -153,10 +154,31 @@ export function createDialogueCommands({read,forSession,update,session,project,r
         await state(chatId,requestId,r=>{if(!TERMINAL.has(r.status)){r.status='projecting';r.error='剧情已保存，原生上下文同步待恢复'}})
       }
     } else {
+      // Phone-only kinds may carry durable evidence that the model call finished
+      // (native compaction markers). Complete the receipt from that evidence, or
+      // park it as 待核对; either way the model call is never re-sent.
+      const verdict = await resolveUnknown(chatId, record)
+      if (verdict?.status === 'succeeded') {
+        await state(chatId,requestId,r=>{if(!TERMINAL.has(r.status)){
+          r.status='completed';r.resultId='dialogue:'+requestId;r.error='';r.completedAt=now()
+          if(verdict.result)r.result=structuredClone(verdict.result)
+        }})
+        return response(chatId,requestId)
+      }
+      if (verdict?.status === 'unknown') {
+        await state(chatId,requestId,r=>{if(!TERMINAL.has(r.status)){
+          r.status='interrupted';r.error=String(verdict.error || '上次操作结果未确认，待核对；不会自动重发模型请求')
+        }})
+        return response(chatId,requestId)
+      }
       if(recover) await recover(chatId)
       await state(chatId,requestId,r=>{if(!TERMINAL.has(r.status)){r.status='interrupted';r.error='上次操作中断，未自动重发模型请求；请核对后手动重试'}})
     }
     return response(chatId,requestId)
+  }
+  async function resolveUnknown(chatId, record) {
+    if (typeof resolve!=='function' || !record || TERMINAL.has(record.status)) return null
+    try { return await resolve(await read(chatId), record) } catch { return null }
   }
   async function query(sessionId,requestId) {
     assertRequestId(requestId)
@@ -223,6 +245,8 @@ export function createDialogueCommands({read,forSession,update,session,project,r
         const record=recordOf(await read(chat.id),requestId)
         if(record && ['committed','projecting'].includes(record.status)) resolve(await finish(chat.id,requestId))
         else {
+          const verdict=await resolveUnknown(chat.id,record)
+          if(verdict?.status==='succeeded') { resolve(await finish(chat.id,requestId)); return }
           if(record && !TERMINAL.has(record.status)) {
             let recovered = true
             try { if(recover)await recover(chat.id) } catch { recovered = false }
