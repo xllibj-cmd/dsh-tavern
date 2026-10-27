@@ -1,5 +1,5 @@
 diff --git a/lib/client.js b/lib/client.js
-index bc4bbeb..4c90255 100644
+index 2b06152..4c90255 100644
 --- a/lib/client.js
 +++ b/lib/client.js
 @@ -1847,7 +1847,7 @@ exports.LAYOUT_CSS = `/* ---------- mobile-only layout (narrow viewport AND touc
@@ -18,38 +18,46 @@ index bc4bbeb..4c90255 100644
 -    font-size: 15px !important;
 +    font-size: calc(15px + var(--dsh-content-font-delta, 0px)) !important;
    }
-
+ 
    /* Markdown tables: the official table uses width:max-content, so on a phone
-@@ -2999,16 +2999,12 @@ exports.COMPAT_CSS = `@media (max-width: 1023px) and (pointer: coarse) {
+@@ -2999,18 +2999,18 @@ exports.COMPAT_CSS = `@media (max-width: 1023px) and (pointer: coarse) {
    }
-
+ 
    /* ---------- dsh-web-ui polish: conversation stats line ----------
 -     The official session-status row (turns / steps / LLM time / TTFT /
 -     cache) is long. The client marks the exact row with
--     :is([data-mobile-nav="stats"], [data-composer-stats]) (text-anchored, hashed classes can't be
--     targeted). Native 0.1.5 exposes data-composer-stats directly, including
--     interactive metric pills that the legacy text marker skips. Layout: ONE fixed-height (28px) flex strip that scrolls
+-     [data-mobile-nav="stats"] (text-anchored, hashed classes can't be
+-     targeted). Layout: ONE fixed-height (28px) flex strip that scrolls
 -     horizontally — the full metrics stream stays reachable by swiping,
--     the row never grows vertically, no ellipsis or fade, 8px gaps
+-     the row never grows vertically, no ellipsis or fade, 12px gaps
 -     between metric groups, a 2px scrollbar as the swipe affordance. */
 +     Native 0.1.5 marks the composer metrics row with data-composer-stats;
 +     older builds expose the legacy data-mobile-nav="stats" anchor. Keep one
 +     fixed-height horizontally scrolling row, shrink type to 11px, and prevent
 +     native pills/labels from clipping or overriding the phone layout. */
-
--  :is([data-mobile-nav="stats"], [data-composer-stats]) {
+ 
+-  [data-mobile-nav="stats"] {
 +  [data-mobile-nav="stats"], [data-composer-stats] {
      display: flex !important;
      flex-flow: row nowrap !important;
      align-items: center !important;
-@@ -3033,17 +3029,16 @@ exports.COMPAT_CSS = `@media (max-width: 1023px) and (pointer: coarse) {
++    justify-content: flex-start !important;
++    gap: 8px !important;
++    flex-shrink: 1 !important;
+     width: 100% !important;
+     max-width: 100% !important;
+     min-width: 0 !important;
+@@ -3027,19 +3027,18 @@ exports.COMPAT_CSS = `@media (max-width: 1023px) and (pointer: coarse) {
+     scrollbar-color: var(--dsw-alias-border-l1, rgba(0, 0, 0, .28)) transparent !important;
+     padding: 0 0 4px !important;
      line-height: 20px !important;
-     font-size: 11px !important;
+-    font-size: 12px !important;
++    font-size: 11px !important;
    }
--  :is([data-mobile-nav="stats"], [data-composer-stats"])::-webkit-scrollbar {
+-  [data-mobile-nav="stats"]::-webkit-scrollbar {
 -    height: 2px !important;
 -  }
--  :is([data-mobile-nav="stats"], [data-composer-stats"])::-webkit-scrollbar-thumb {
+-  [data-mobile-nav="stats"]::-webkit-scrollbar-thumb {
 +  [data-mobile-nav="stats"]::-webkit-scrollbar,
 +  [data-composer-stats]::-webkit-scrollbar { height: 2px !important; }
 +  [data-mobile-nav="stats"]::-webkit-scrollbar-thumb,
@@ -57,43 +65,42 @@ index bc4bbeb..4c90255 100644
      background: var(--dsw-alias-label-tertiary, rgba(0, 0, 0, .3)) !important;
      border-radius: 2px !important;
    }
--  :is([data-mobile-nav="stats"], [data-composer-stats"])::-webkit-scrollbar-track {
+-  [data-mobile-nav="stats"]::-webkit-scrollbar-track {
 -    background: transparent !important;
 -  }
--  :is([data-mobile-nav="stats"], [data-composer-stats"]) > * {
+-  [data-mobile-nav="stats"] > * {
 +  [data-mobile-nav="stats"]::-webkit-scrollbar-track,
 +  [data-composer-stats]::-webkit-scrollbar-track { background: transparent !important; }
 +  [data-mobile-nav="stats"] > *, [data-composer-stats] > * {
      display: flex !important;
      flex: 0 0 auto !important;
      flex-flow: row nowrap !important;
-@@ -3055,21 +3050,17 @@ exports.COMPAT_CSS = `@media (max-width: 1023px) and (pointer: coarse) {
-     margin-right: 0 !important;
-     padding: 0 !important;
-   }
--  :is([data-mobile-nav="stats"], [data-composer-stats"]) > *:last-child {
--    margin-right: 0 !important;
+@@ -3048,14 +3047,19 @@ exports.COMPAT_CSS = `@media (max-width: 1023px) and (pointer: coarse) {
+     min-width: max-content !important;
+     max-width: none !important;
+     white-space: nowrap !important;
+-    margin-right: 12px !important;
+-    padding: 0 !important;
 -  }
--  :is([data-mobile-nav="stats"], [data-composer-stats"]) * {
+-  [data-mobile-nav="stats"] > *:last-child {
+     margin-right: 0 !important;
++    padding: 0 !important;
+   }
+-  [data-mobile-nav="stats"] * {
 +  [data-mobile-nav="stats"] > *:last-child,
 +  [data-composer-stats] > *:last-child { margin-right: 0 !important; }
 +  [data-mobile-nav="stats"] *, [data-composer-stats] * {
-     font-size: 11px !important;
--    line-height: inherit !important;
++    font-size: 11px !important;
 +    line-height: 20px !important;
-     flex-shrink: 0 !important;
-     max-width: none !important;
++    flex-shrink: 0 !important;
++    max-width: none !important;
      white-space: nowrap !important;
-     text-overflow: clip !important;
-     overflow: visible !important;
++    text-overflow: clip !important;
++    overflow: visible !important;
    }
--  :is([data-mobile-nav="stats"], [data-composer-stats"]) [class] {
--    font-size: 11px !important;
--  }
-
+ 
    /* ---------- dsh-genui panel dock ----------
-      The genui panel docks above the composer (conversation.input.dock,
-@@ -5901,7 +5892,9 @@ function apply(ctx) {
+@@ -5888,7 +5892,9 @@ function apply(ctx) {
      (0, phone_chrome_ts_1.installOverlayInteractions)(ctx);
      // Session deletion, injected into each session row's ⋯ menu (beside
      // rename / fork / archive) with a confirm dialog. Mobile-only.

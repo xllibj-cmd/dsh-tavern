@@ -62,6 +62,7 @@
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "scheduler": "0.27.0",
+    "@deepseek-ai/dsh-client-ui-dockkit": "0.1.5-rc.2",
     "dsh-tavern-plugin": "link:./tavern-plugin",
     "dsh-tavern-remote": "link:./tavern-plugin/packages/dsh-tavern-remote",
     "dsh-pocket": "2.10.6",

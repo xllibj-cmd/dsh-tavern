@@ -18,7 +18,12 @@ const mobileCss = (await Promise.all(['base', 'layout', 'compat', 'misc'].map(as
 const sidebar = await readFile(hostRequire.resolve('@deepseek-ai/dsh-client-ui-sidebar-right/client'), 'utf8')
 const sidebarCss = [...sidebar.matchAll(/const css(?:\$\d+)? = ("(?:[^"\\]|\\.)*");/g)].map(m => JSON.parse(m[1])).join('\n')
 const panelPrefix = sidebarCss.match(/\.([\w]+)_panel\{/)[1]
-const dockCss = (await readFile(new URL('./components/dockkit.module.css', pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-client-ui-dockkit'))), 'utf8'))
+// dockkit ships as a repo devDependency (it is not part of the pinned phone
+// runtime); resolve it from the repository first and keep the runtime anchor
+// as a fallback for older checkouts.
+const repoRequire = createRequire(new URL('../../package.json', import.meta.url))
+const dockkitEntry = (() => { try { return repoRequire.resolve('@deepseek-ai/dsh-client-ui-dockkit') } catch { return hostRequire.resolve('@deepseek-ai/dsh-client-ui-dockkit') } })()
+const dockCss = (await readFile(new URL('./components/dockkit.module.css', pathToFileURL(dockkitEntry)), 'utf8'))
   .replace(/\.([a-zA-Z_][\w-]*)/g, '.dock_$1')
 const css = await readFile(new URL('../../tavern-plugin/lib/client-assets/tavern.css', import.meta.url), 'utf8')
 const viewportCode = client.slice(client.indexOf('function composerOffsetPx('), client.indexOf('function nativeFullscreenElement('))

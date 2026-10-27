@@ -9,8 +9,10 @@ test('移动端实际样式：顶栏、键盘、候选、面板、编辑器与�
     ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE }
     : process.platform === 'win32' ? { channel: 'msedge' } : {})
   t.after(() => browser.close())
-  // 此页验证按宽度切换后的桌面恢复；触屏平板另测，避免把宽屏等同于鼠标设备。
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: false })
+  // 手机布局 CSS 以 (max-width:1023px) AND (pointer:coarse) 为界；夹具必须建模
+  // 触摸指针，否则媒体查询永不命中、正文列塌成按钮宽度。≥1024px 的桌面恢复
+  // 仍由同一触摸页在宽视口下验证（宽度恢复即可关闭手机布局）。
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await install(page)
@@ -118,12 +120,15 @@ test('移动端实际样式：顶栏、键盘、候选、面板、编辑器与�
     await settle()
     const after = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--dsh-composer-offset'))
     assert.notEqual(before, after, '新输入区的 ResizeObserver 生效')
+    // 触摸指针会命中 (pointer:coarse) 分支，宽视口下固定定位来自 viewport pin
+    // （dsh-tavern-viewport-pinned）。卸载语义 = 释放 pin 后清除移动状态。
+    await page.evaluate(() => window.releaseViewport())
     for (const width of [1024, 1280, 1440]) {
       await page.setViewportSize({ width, height: 900 }); await settle()
       assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dsh-tavern-coarse-play')), false)
+      assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dsh-tavern-viewport-pinned')), false)
       assert.equal(await page.locator('#frame').evaluate(el => getComputedStyle(el).position), 'static')
     }
-    await page.evaluate(() => window.releaseViewport())
     assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--dsh-vv-height')), '')
   })
 
