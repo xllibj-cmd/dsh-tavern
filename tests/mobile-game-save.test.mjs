@@ -1380,3 +1380,35 @@ test('logical turn 2 may retain physical turn 3 anchors in current and historica
     assert.throws(() => buildMobileGameSave(bad, options), /nativeAnchor|native turn|logical turn|suppressedDshTurns|mobileBodyProjection|unsupported/)
   }
 })
+
+test('local Guide/preference snapshots round-trip all revisions but never include global libraries or interview answers', () => {
+ const input=fixture()
+ Object.assign(input.chat,{guides:[{id:'local-guide',text:'慢热但推进',createdAt:1}],
+  userProfileEnabled:true,userProfileId:'foreign-profile',userProfileRevision:7,
+  userProfileContextSnapshot:'【用户已确认的长期偏好】\n保留原偏好',cardContextRevision:3})
+ const historical=structuredClone(input.chat);historical._storageRevision=1
+ historical.guides[0].text='历史指导';historical.userProfileEnabled=false;historical.userProfileContextSnapshot='历史偏好'
+ input.revisions=[{revision:1,state:historical}]
+ for(const [object,key] of [[input,'guideLibrary'],[input,'userPreferenceProfile'],[input.chat,'rawAnswers'],[historical,'preferenceInterview']])
+  Object.defineProperty(object,key,{enumerable:true,get(){assert.fail('global/interview getter must never be read')}})
+ const saved=readMobileGameSave(buildMobileGameSave(input,options),options)
+ assert.equal(saved.manifest.mobileProjection.version,2,'new Guide/preference snapshots must not be silently accepted by v25')
+ const mapped=remapMobileGameSave(saved,{chatId:'imported',sessionId:'imported-session',cardPath:'cards/imported.json'},options)
+ assert.deepEqual(mapped.chat.guides,input.chat.guides)
+ assert.equal(mapped.chat.userProfileContextSnapshot,input.chat.userProfileContextSnapshot)
+ assert.equal(mapped.chat.userProfileId,'foreign-profile','import keeps archived snapshot identity, not a local profile lookup')
+ assert.equal(mapped.chat.userProfileEnabled,true)
+ assert.equal(mapped.chat.cardContextRevision,3)
+ assert.deepEqual(mapped.revisions[0].state.guides,historical.guides)
+ assert.equal(mapped.revisions[0].state.userProfileEnabled,false)
+ assert.equal(mapped.revisions[0].state.userProfileContextSnapshot,'历史偏好')
+ assert.equal(Object.hasOwn(mapped.chat,'rawAnswers'),false)
+ assert.equal(Object.hasOwn(mapped,'guideLibrary'),false)
+ assert.equal(Object.hasOwn(mapped.revisions[0].state,'preferenceInterview'),false)
+ const legacyFiles=readZipEntries(buildMobileGameSave(fixture(),{...options,integrity:false}))
+ const legacyManifest=JSON.parse(legacyFiles.get('manifest.json').toString('utf8'))
+ legacyManifest.mobileProjection.version=1
+ legacyFiles.set('manifest.json',Buffer.from(JSON.stringify(legacyManifest)))
+ const legacy=readMobileGameSave(rezip(legacyFiles),options)
+ assert.equal(legacy.manifest.mobileProjection.version,1,'v1 mobileProjection archives remain readable')
+})

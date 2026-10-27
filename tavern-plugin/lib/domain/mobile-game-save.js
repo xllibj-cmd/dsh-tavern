@@ -341,6 +341,9 @@ function nativeTurnMap(value, path) {
 const nativeAnchor = record({ turn: positiveInteger, input: integer, reply: integer }, ['turn', 'input', 'reply'])
 const state = record({ id: string, sessionId: string, cardPath: string, cardName: string, mode: string,
   _storageRevision: number, title: string,
+  guides: list(record({ id: string, text: string, createdAt: number }, ['id','text'])),
+  userProfileEnabled: boolean, userProfileId: string, userProfileRevision: integer,
+  userProfileContextSnapshot: string, cardContextRevision: integer,
   ...fields('createdAt updatedAt lastOpenedAt cardContextSnapshotVersion', number),
   ...fields('cardContextSnapshot cardContentDigest worldbookLibraryDigest preparedWorldBookContext', string),
   cardDefinitionSnapshot: nullable(cardSnapshot), openingWorldbookSnapshot: nullable(openingBook),
@@ -439,6 +442,12 @@ function validateProjection(save, original, capabilities) {
     if (value.mode !== 'story') fail('chat.mode', 'only static story saves are supported')
     if (value.id !== chat.id || value.sessionId !== chat.sessionId || value.cardPath !== chat.cardPath) fail('revisions', 'state identity mismatch')
     if (value.timeline?.schemaVersion !== undefined && value.timeline.schemaVersion !== 1) fail('timeline.schemaVersion', 'unsupported timeline version')
+    if ((value.guides || []).length > 20 || (value.guides || []).some(guide =>
+      !guide.id || guide.id.length > 160 || !guide.text.trim() || guide.text.length > 2000) ||
+      new Set((value.guides || []).map(guide=>guide.id)).size !== (value.guides || []).length) fail('guides', 'invalid bounded Guide snapshot')
+    if ((value.userProfileContextSnapshot || '').length > 4096 || value.userProfileEnabled === true && !value.userProfileContextSnapshot?.trim()) fail('userProfileContextSnapshot', 'invalid local preference snapshot')
+    capabilities.assertContent(value.guides || [])
+    capabilities.assertContent(value.userProfileContextSnapshot || '')
     const regenerated = Object.entries(value.regeneratedDshTurns || {})
     if (new Set(regenerated.map(([, physical]) => physical)).size !== regenerated.length ||
       regenerated.some(([logical, physical]) => !nativeTurns.has(Number(logical)) || !nativeTurns.has(physical) || physical <= Number(logical))) fail('regeneratedDshTurns', 'invalid native turn mapping')
@@ -561,7 +570,9 @@ export function buildMobileGameSave(input, { integrity = true, ...options } = {}
   const bytes = buildGameSave(projected)
   const files = readZipEntries(bytes)
   const manifest = parseJson(files.get('manifest.json').toString('utf8'), 'manifest')
-  if (projected.warnings.length) manifest.mobileProjection = { version: 1, warnings: projected.warnings }
+  // v2 adds local Guide/preference snapshots. Installed v25 rejects this
+  // metadata version rather than silently dropping those fields.
+  manifest.mobileProjection = { version: 2, warnings: projected.warnings }
   if (integrity) manifest.integrity = { algorithm: 'sha256', manifestSha256: sha256(JSON.stringify(manifest)),
     entries: [...files].filter(([path]) => path !== 'manifest.json').map(([path, data]) => ({ path, bytes: data.length, sha256: sha256(data) })) }
   files.set('manifest.json', Buffer.from(JSON.stringify(manifest)))
@@ -703,7 +714,7 @@ export function readMobileGameSave(bytes, { requireIntegrity = false, tavernVers
   const input = readGameSave(bytes, { tavernVersion })
   for (const key of ['plugins', 'script', 'scene']) if (input[key] === null) delete input[key]
   if (manifest.mobileProjection !== undefined) {
-    const metadata = record({ version: oneOf(1), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
+    const metadata = record({ version: oneOf(1, 2), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
     input.warnings = metadata.warnings
   }
   const projected = validateMobileGameSave(input, options)
