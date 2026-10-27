@@ -45,4 +45,6 @@ run([path.join(contents, 'tools/ohpm/bin/pm-cli.js'), 'install']);
 run([path.join(contents, 'tools/hvigor/bin/hvigorw.js'), '--mode', 'module', '-p', 'product=default',
   '-p', 'module=entry@default', 'assembleHap', '--no-daemon']);
 run(['tools/verify-host-artifact.mjs', 'entry/build/default/outputs/default/entry-default-signed.hap']);
+run(['tools/verify-host-bytecode.mjs', 'entry/build/default/outputs/default/entry-default-signed.hap',
+  path.join(contents, 'sdk/default/openharmony/toolchains/ark_disasm')]);
 console.log('HAP assembly and full bootstrap content verification finished. This does NOT prove signing, installation or device runtime compatibility.');
