@@ -45,6 +45,7 @@ export function createCandidateTasks({ chats, generator, backgroundTasks, sessio
           messageId: input.messageId,
           guidance: input.guidance,
           requestId: task.requestId,
+          onStage: stage => stage === 'stale' ? taskMailbox.transition(chatId, taskId, { status: 'stale', stage: 'stale', error: '剧情或候选配置已变化，请重新生成' }) : undefined,
           prepareCommit: (chat, operation) => taskMailbox.startInChat(chat, taskId, operation.operationId)
           // Validation/commit/publication are one durable completion, not three
           // additional whole task checkpoints on the result delivery path.
@@ -58,6 +59,10 @@ export function createCandidateTasks({ chats, generator, backgroundTasks, sessio
         const candidates = await prepared.execute()
         await taskMailbox.transition(chatId, taskId, { status: 'succeeded', stage: 'completed', operationId, result: { candidates }, error: '' })
       } catch (error) {
+        if (error?.code === 'CANDIDATE_STALE' || error?.cause?.code === 'CANDIDATE_STALE') {
+          await taskMailbox.transition(chatId, taskId, { status: 'stale', stage: 'stale', operationId, error: str(error.message) })
+          return
+        }
         const repaired = await taskMailbox.sync(chatId, { taskId })
         if (repaired.task && repaired.task.status === 'succeeded') return
         const message = str(error && error.message || error)

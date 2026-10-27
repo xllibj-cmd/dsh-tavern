@@ -7,6 +7,21 @@ function str(value) {
   return typeof value === 'string' ? value : (value === undefined || value === null ? '' : String(value))
 }
 
+// Task/mailbox revisions are bookkeeping, not candidate context changes.
+// Compare authoritative inputs instead; never include previous candidates.
+function candidateBaseline(chat) {
+  const fields = ['mode', 'requestMode', 'cardPath', 'cardContextRevision', 'backgroundConfigVersion',
+    'backgroundModelSelection', 'backgroundModelRevision', 'backgroundTasks', 'webSearchEnabled',
+    'guides', 'posture', 'macroState', 'variables', 'runtimePresetPath', 'runtimePresetSnapshot',
+    'openingWorldbookSnapshot', 'promptTemplateInput', 'promptTemplateInitialVariables', 'worldBookRandomState']
+  return JSON.stringify([fields.map(key => chat?.[key]), (chat?.messages || []).map(message =>
+    [message.role, message.turn, message.text, message.sourceText, message.projectionText])])
+}
+function staleCandidate() {
+  return Object.assign(new Error('剧情或候选配置已变化，本次候选已作废，请重新生成'), { code: 'CANDIDATE_STALE' })
+}
+function selectionKey(selection) { return JSON.stringify([selection?.provider, selection?.model, selection?.reasoningEffort]) }
+
 function candidateFailure(stage, message, cause) {
   const detail = str(cause && cause.message || cause).trim()
   const error = new Error(detail === '' ? message : `${message}：${detail}`, cause instanceof Error ? { cause } : undefined)
@@ -234,6 +249,7 @@ export function createCandidateGenerator(options) {
   if (options === null || typeof options !== 'object') throw new Error('缺少候选项生成依赖')
   if (typeof options.prompt !== 'function') throw new Error('缺少提示词目录')
   const prompt = options.prompt
+  const mobileBasic = options.mobileBasic === true
   const store = options.store
   const model = options.model
   const planner = options.planner
@@ -262,7 +278,7 @@ export function createCandidateGenerator(options) {
     let taskRun = null
     const activity = tasks.activity(chat)
     if (activity.busy) {
-      try { taskRun = await tasks.begin(chat, 'candidate', { requestId, bindExistingSession: true, prepareCommit: input.prepareCommit }) }
+      try { taskRun = await tasks.begin(chat, 'candidate', { requestId, bindExistingSession: !mobileBasic, prepareCommit: input.prepareCommit }) }
       catch (_error) { throw new Error('后台 Agent 正在执行 ' + activity.role + '，请等待完成后再生成候选项') }
     }
     function preparedValue() {
@@ -282,11 +298,13 @@ export function createCandidateGenerator(options) {
     await waitUntilSettled(chat)
     chat = await store.readChat(chat.id)
     if (chat === undefined) throw new Error('聊天不存在')
+    const baseline = mobileBasic ? candidateBaseline(chat) : null
     const expectedTimeline = { branchId: str(chat.timeline?.branchId), revision: Number(chat.timeline?.revision) || 0 }
     const cardPath = str(chat.cardPath || chat.cardId)
     const card = await store.readCard(cardPath, chat)
     if (card === undefined) throw new Error('人物卡不存在: ' + cardPath)
-    const selection = model.selection(chat)
+    const selectedModel = model.selection(chat)
+    const selection = mobileBasic && selectedModel ? { ...selectedModel } : selectedModel
     if (selection === null || selection === undefined) throw new Error('没有可用的模型配置')
     const scriptMode = mode === 'script'
     let script = null
@@ -303,7 +321,12 @@ export function createCandidateGenerator(options) {
     const constantWorldBookContext = preparedWorldbook !== undefined ? preparedWorldbook.context : typeof options.stableWorldBookContext === 'function'
       ? await options.stableWorldBookContext(chat, card) : ''
     const context = await planner.plan({ purpose: 'candidate', card, chat, task, scriptWindow, constantWorldBookContext })
-    taskRun = await tasks.begin(chat, 'candidate', { requestId, bindExistingSession: true, prepareCommit: input.prepareCommit, expectedTimeline })
+    try {
+      taskRun = await tasks.begin(chat, 'candidate', { requestId, bindExistingSession: !mobileBasic, prepareCommit: input.prepareCommit, expectedTimeline })
+    } catch (error) {
+      if (mobileBasic && /剧情已变化/.test(str(error.message))) { await reportStage('stale'); throw staleCandidate() }
+      throw error
+    }
     chat = taskRun.chat
     const duplicate = preparedValue()
     if (duplicate !== null) return duplicate
@@ -313,8 +336,17 @@ export function createCandidateGenerator(options) {
       await taskRun.fail(error)
       throw error
     }
+    function assertCurrent(current) {
+      if (!current || str(current.timeline?.branchId) !== taskRun.basedOn.branchId ||
+          Number(current.timeline?.revision) !== taskRun.basedOn.revision ||
+          candidateBaseline(current) !== baseline || selectionKey(model.selection(current)) !== selectionKey(selection)) throw staleCandidate()
+    }
+    if (mobileBasic) {
+      try { assertCurrent(chat) }
+      catch (error) { await reportStage('stale'); await taskRun.fail(error); throw error }
+    }
     const participantRequest = taskRun.participantRequest
-    const persistentSessionId = str(participantRequest.sessionId)
+    const persistentSessionId = mobileBasic ? '' : str(participantRequest.sessionId)
     const guidance = str(input.guidance).trim().slice(0, 600)
     let request = '请按上述规则生成候选项。'
     if (guidance !== '') request += '\n\n【用户额外要求】\n' + guidance + '\n\n额外要求不改变 ' + (scriptMode ? '剧本走向、' : '') + (scriptMode ? 1 : 5) + ' 个候选及类型约束。'
@@ -359,7 +391,7 @@ export function createCandidateGenerator(options) {
       return JSON.stringify({ ok: false, retryable: true, error: '当前候选任务只允许调用 candidate_submit_choices' })
     }
     const callOptions = {
-      onPersistentSessionReady: id => taskRun.bindSession(id, { stateOnly: true }),
+      ...(!mobileBasic ? { onPersistentSessionReady: id => taskRun.bindSession(id, { stateOnly: true }) } : {}),
       preparedWorldbook,
       sessionId: input.sessionId,
       task: 'candidate',
@@ -376,14 +408,15 @@ export function createCandidateGenerator(options) {
       systemPromptText: context.systemPromptText,
       postHistoryText: context.postHistoryText,
       messages,
-      persistent: true,
+      persistent: !mobileBasic,
       persistentSessionId,
-      rewindTo: participantRequest.rewindTo,
+      ...(!mobileBasic ? { rewindTo: participantRequest.rewindTo } : {}),
       webSearchEnabled: chat.webSearchEnabled === true
     }
     async function execute() {
       let run
       try {
+        if (mobileBasic) assertCurrent(await store.readChat(chat.id))
         await reportStage('generating')
         run = await model.runCandidate(Object.assign({}, callOptions, {
           tools: [...(scriptMode ? [SCRIPT_READ_TOOL, SCRIPT_POINT_TOOL] : []), ...(designEnabled ? [CHARACTER_DESIGN_READ_TOOL, CHARACTER_DESIGN_SAVE_TOOL] : []), CANDIDATE_SUBMIT_TOOL],
@@ -393,15 +426,17 @@ export function createCandidateGenerator(options) {
           acceptWithoutText: function () { return submittedChoices !== null }
         }))
       } catch (error) {
+        if (error?.code === 'CANDIDATE_STALE') await reportStage('stale')
         await taskRun.fail(error).catch(function (persistError) {
           if (logger && typeof logger.warn === 'function') logger.warn(`dsh-tavern: 候选模型失败后无法持久化终态：${str(persistError && persistError.message || persistError)}`)
         })
+        if (mobileBasic && error?.code === 'CANDIDATE_STALE') throw error
         if (logger && typeof logger.error === 'function') logger.error('dsh-tavern: 候选项生成失败:', str(error && error.message || error))
         throw candidateFailure('generating', '候选 Agent 生成失败', error)
       }
       const text = run.text
       const traceSessionId = str(run.traceSessionId)
-      const participant = taskRun.participant(run)
+      const participant = mobileBasic ? null : taskRun.participant(run)
       let choices
       try {
         await reportStage('validating')
@@ -423,9 +458,10 @@ export function createCandidateGenerator(options) {
         await reportStage('committing')
         completed = await taskRun.commit({
           stateChanged: true,
-          headerOnly: true,
+          headerOnly: !mobileBasic,
           participant,
           apply(draft) {
+            if (mobileBasic) assertCurrent(draft)
             let scriptProjection
             if (scriptMode) {
               const pointed = research.pointedPosition()
@@ -441,16 +477,24 @@ export function createCandidateGenerator(options) {
               messageId: str(input.messageId), choices, generatedAt: now(), script: scriptProjection,
               requestId, operationId: taskRun.operationId,
               traceSessionId, traceSessionIds: traceSessionId === '' ? [] : [traceSessionId],
-              traceMode: 'continuable', basedOn: taskRun.basedOn
+              traceMode: mobileBasic ? 'one-shot' : 'continuable', basedOn: taskRun.basedOn
             }
             savedCandidates = draft.candidates
           }
         })
       } catch (error) {
+        if (mobileBasic && error?.code === 'CANDIDATE_STALE') {
+          await reportStage('stale')
+          await taskRun.fail(error)
+          throw error
+        }
         throw candidateFailure('committing', '候选已经生成，但保存失败', error)
       }
       if (completed.status === 'missing') throw new Error('聊天不存在: ' + chat.id)
-      if (completed.status !== 'committed') throw new Error('剧情状态已变化，本次候选项已作废，请重新生成')
+      if (completed.status !== 'committed') {
+        if (mobileBasic) { await reportStage('stale'); throw staleCandidate() }
+        throw new Error('剧情状态已变化，本次候选项已作废，请重新生成')
+      }
       await reportStage('publishing')
       return {
         messageId: savedCandidates.messageId,

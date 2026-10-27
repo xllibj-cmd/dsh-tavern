@@ -9,7 +9,7 @@ const clientSource = await readFile(new URL('../tavern-plugin/lib/client.js', im
 // Mount the shipped sidebar and dock. listSessions populates mode through the
 // real sidebar, so this exercises the registered click handler and HTTP client.
 async function mount(t, outcome) {
-  const browser = await chromium.launch({ headless: true })
+  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}) })
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(5000)
@@ -22,6 +22,7 @@ async function mount(t, outcome) {
     if (!route.request().url().includes('/api/dsh-tavern/')) return route.fulfill({ contentType: 'text/html', body: '<main id="sidebar"></main><div id="dock"></div>' })
     const args = route.request().postDataJSON() || {}
     calls.push({ method, args })
+    if (method === 'submitTask') await page.evaluate(count => { window.__candidateAttempts = count }, calls.filter(call => call.method === 'submitTask').length)
     let result
     if (method === 'submitTask') {
       attempts++
@@ -59,7 +60,7 @@ async function mount(t, outcome) {
       inject() { return { dispose() {} } },
       get() {},
       effect(run, label) {
-        if (['dsh-tavern: Tavern workspace browser', 'dsh-tavern: candidate dock actions'].includes(label)) return run()
+        if (['dsh-tavern: Tavern workspace browser', 'dsh-tavern: candidate dock actions', 'dsh-tavern: candidate guide panel'].includes(label)) return run()
         return () => {}
       },
       slots: { inject(_name, run) { return run() }, register(spec, component) { slots[spec.id || spec.name] = component; return () => {} } },
@@ -72,10 +73,15 @@ async function mount(t, outcome) {
     modules['react-dom/client'].createRoot(document.querySelector('#sidebar')).render(React.createElement(slots['sidebar.workspaces'], {
       wide: true, useSessions: select => select(sessionState), useWorkspaces: select => select({ items: [] }),
     }))
-    modules['react-dom/client'].createRoot(document.querySelector('#dock')).render(React.createElement(slots['dsh-tavern-candidate-actions'], {
+    modules['react-dom/client'].createRoot(document.querySelector('#dock')).render(React.createElement(React.Fragment, null,
+      React.createElement(slots['dsh-tavern-candidate-guide'], {
       sessionId: 'game', useSession: select => select({ running: false }), useInput: select => select({ draft: '' }),
       useChat: select => select({ legacy: { nodes: [{ kind: 'assistant', messageId: 'reply-1' }] } }),
-    }))
+      }),
+      React.createElement(slots['dsh-tavern-candidate-actions'], {
+      sessionId: 'game', useSession: select => select({ running: false }), useInput: select => select({ draft: '' }),
+      useChat: select => select({ legacy: { nodes: [{ kind: 'assistant', messageId: 'reply-1' }] } }),
+      })))
   })
   await page.getByRole('button', { name: '生成候选项', exact: true }).waitFor()
   return { page, calls, errors, unexpected }
@@ -92,11 +98,14 @@ for (const [outcome, contract] of [
     const succeeds = outcome === 'recover' || outcome === 'timeout'
     const submitted = succeeds ? page.waitForResponse(response => response.url().endsWith('/submitTask') && response.ok()) : null
     await page.getByRole('button', { name: '生成候选项', exact: true }).click()
+    await page.getByPlaceholder('对候选的要求（可选）').fill('候选要求：聚焦当前剧情')
+    await page.getByRole('button', { name: '生成', exact: true }).click()
     if (succeeds) {
       await submitted
       await page.getByRole('button', { name: '生成中…', exact: true }).waitFor()
       assert.equal(await page.getByRole('button', { name: '生成中…', exact: true }).isDisabled(), true)
     } else {
+      if (outcome === 'network') await page.waitForFunction(() => window.__candidateAttempts >= 3)
       // The handler releases its busy state only after its retry/error path ends.
       await page.waitForFunction(() => Array.from(document.querySelectorAll('button')).some(button => button.textContent === '生成候选项' && !button.disabled))
     }
@@ -108,6 +117,7 @@ for (const [outcome, contract] of [
       assert.equal(args.sessionId, 'game')
       assert.equal(args.messageId, 'reply-1')
       assert.equal(args.kind, 'candidate')
+      assert.equal(args.guidance, '候选要求：聚焦当前剧情')
     }
     assert.deepEqual(unexpected, [])
     assert.deepEqual(errors, [])
