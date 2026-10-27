@@ -1,0 +1,16 @@
+{
+  "sourceRevision": "950a1977",
+  "hapPath": "/Users/xlibj/Documents/DSH Tavern/output/harmonyos-toolchain/candidate-state-v28/dsh-tavern-950a1977-v28-signed.hap",
+  "hapSha256": "23d8f232d036793c7233f00f8845d8ba3f8d7023eef96d735c311bcf31a20392",
+  "pageBytecode": "passed",
+  "bootstrap": "13 rawfiles matched",
+  "signature": "verify-app success; certificate chain byte-identical to v27-r2",
+  "tests": {
+    "pass": 97,
+    "fail": 0,
+    "skipped": 0
+  },
+  "deviceValidation": "same-signature replacement installation succeeded; upgrade ready passed; feature retest pending",
+  "realModelRequestsAutomaticallyRetried": false,
+  "upgradeReadyMs": 49879.613333
+}

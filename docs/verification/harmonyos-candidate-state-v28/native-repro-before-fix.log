@@ -1,0 +1,32 @@
+NATIVE_REFRESH_CONTEXT {"requests":2,"secondContainsPreviousBatch":false}
+✔ mobile consecutive refresh uses fresh native JSONL sessions and never sends the previous candidate sentinel (210.174834ms)
+✔ desktop keeps native persistent candidate history and session reuse (99.504833ms)
+✔ mobile rejects a prepared stale story before making a model request (58.328708ms)
+✔ mobile candidate result rejects changed authoritative context/config and retains the previous batch (116.29875ms)
+✔ durable mobile requirements survive native stop/failure and restart; manual refresh stays isolated (244.236791ms)
+✔ stale mobile mailbox outcome is durable, releases its operation and preserves guidance for retry (197.430625ms)
+✔ mobile upgrade ignores an already-persisted shared background participant without rebinding it (132.222625ms)
+✖ mobile production task-state fast path preserves authoritative history during candidate admission (80.431625ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 7
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1783.990042
+
+✖ failing tests:
+
+test at tests/candidate-refresh-native.test.mjs:187:1
+✖ mobile production task-state fast path preserves authoritative history during candidate admission (80.431625ms)
+  Error: 剧情或候选配置已变化，本次候选已作废，请重新生成
+      at staleCandidate (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/candidate-generation.js:21:24)
+      at assertCurrent (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/candidate-generation.js:342:128)
+      at prepare (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/candidate-generation.js:345:13)
+      at async Object.generate (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/candidate-generation.js:515:22)
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/candidate-refresh-native.test.mjs:192:14)
+      at async Test.run (node:internal/test_runner/test:1125:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:787:7) {
+    code: 'CANDIDATE_STALE'
+  }

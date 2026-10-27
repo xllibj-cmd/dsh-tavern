@@ -1,25 +1,25 @@
 {
   "schema": 1,
   "hostCompatibility": "harmony-basic-v1",
-  "sourceRevision": "338643a7cb181574b2551e0c5682fbfe9a96795a",
+  "sourceRevision": "950a1977619b50001846ccb8c2566b1646714439",
   "cliRuntimeLockSha256": "b95b61bf731a037bba686608151a19d168ea21afdd29f27c6a697b1b1e12dbca",
   "tavernLockSha256": "09e669b1cd560eba6dec96825b182fe6058885b3b21c0a028087494d9449f37b",
   "kind": "harmony-tavern-runtime-payload",
-  "runtimeSequence": 27,
-  "runtimeDirectory": "dsh-tavern-runtime-v27-e40a3280",
+  "runtimeSequence": 28,
+  "runtimeDirectory": "dsh-tavern-runtime-v28-d6e18b4a",
   "dshVersion": "0.1.5-rc.2",
   "tavernVersion": "2.7.0",
   "archive": {
     "name": "runtime-payload.tar.gz",
     "format": "ustar-gzip",
-    "sha256": "e40a32801cecfbc7da1da266ebcb0708910e968690bb550dda8815f4362d81d8",
-    "bytes": 58574657
+    "sha256": "d6e18b4a827281632ae1b2f8d7498653716c453f4c0749857ee835c6e0967916",
+    "bytes": 58574796
   },
   "runtime": {
     "files": 31315,
-    "bytes": 261282752,
-    "treeSha256": "d8b2ab036c67d9b8c82d0a630bb7b28a5fbbd531ce00c4882359697dbee854a1",
-    "manifestSha256": "52f79f4ffabe611bd3978d767dc8cd664876aa814081b18b7565c9751be93e01"
+    "bytes": 261283130,
+    "treeSha256": "02d0aad6e7155837674f6a8e9f3c6527edefb589cf9db10fc26c7d327d123a4d",
+    "manifestSha256": "2fc54fc561103ad45a1bbca79eaeb565a403560c6580e217675bdf20087367c9"
   },
   "profile": {
     "schema": 1,
@@ -65,7 +65,7 @@
     "baselineTreeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9",
     "baselineTavernLockSha256": "a5666e17a6b3b3170d55ed66daafd7c504484efa53a9003611d927a9f4c99836",
     "inputTavernLockSha256": "09e669b1cd560eba6dec96825b182fe6058885b3b21c0a028087494d9449f37b",
-    "refreshedRevision": "338643a7cb181574b2551e0c5682fbfe9a96795a",
+    "refreshedRevision": "950a1977619b50001846ccb8c2566b1646714439",
     "strategy": "repository-owned-code-refresh-v1"
   }
 }
