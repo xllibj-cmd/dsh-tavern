@@ -1,0 +1,20 @@
+{
+  "sourceRevision": "eac3d0fa10b2419a8aceecf245f55a312cb05f8b",
+  "runtimeSequence": 29,
+  "runtimeDirectory": "dsh-tavern-runtime-v29-68d9fcd5",
+  "hap": "output/harmonyos-toolchain/daily-v29/dsh-tavern-eac3d0fa-v29-signed.hap",
+  "hapSha256": "d66211bf54ef93545c43da9527f259ff69d4b513c684ba25d5e6082f3816b531",
+  "publicCertificateChainSha256": "3a2ce5ecda42075b6caa19d52341c72e3b76ec3972752b7ade6fec97eb92b4b8",
+  "sameCertificateChainAsV28": true,
+  "bootstrapGate": "passed",
+  "nativeIndexBytecodeGate": "passed",
+  "deviceAcceptance": "automatic-startup-passed; manual-feature-and-data-regression-pending",
+  "upgradeFirstReadyMs": 53109.208375,
+  "coldStartsMs": [
+    17866.563208,
+    17466.273084000004,
+    17367.975833999997,
+    23070.028458999994,
+    26455.824582999994
+  ]
+}

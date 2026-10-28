@@ -1,0 +1,10 @@
+{
+  "prompts": [
+    {"identifier":"main","name":"静态叙事风格","role":"system","content":"围绕当前场景连贯叙事；尊重{{user}}的行动选择，不替玩家决定。","enabled":true},
+    {"identifier":"chatHistory","marker":true,"enabled":true},
+    {"identifier":"after","name":"历史后约束","role":"system","content":"保持时间线连贯，不因生成候选而推进剧情。","enabled":true,"injection_position":1}
+  ],
+  "prompt_order": [{"character_id":100001,"order":[{"identifier":"main","enabled":true},{"identifier":"chatHistory","enabled":true},{"identifier":"after","enabled":true}]}],
+  "temperature":0.1,
+  "extensions":{"regex_scripts":[]}
+}

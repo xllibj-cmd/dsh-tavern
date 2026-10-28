@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "measuredAt": "2026-10-28T15:06:15.961Z",
+  "budgetMs": 180000,
+  "requiredRuns": 5,
+  "clock": "developer-host monotonic, before aa start through matching coldStartId ready receipt; stopped/live PID verified",
+  "accepted": false,
+  "samples": [
+    {
+      "status": "passed",
+      "coldStartId": "6b887ab2-e8fb-4633-a4b9-c6159b885664",
+      "elapsedMs": 53109.208374999995,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "processIds": [
+        "37707"
+      ],
+      "metricsColdStartId": "6b887ab2-e8fb-4633-a4b9-c6159b885664",
+      "stage": "ready",
+      "bootId": "615dc407-234a-4286-a51e-98aad0322844",
+      "nodeToFrontendMs": 51581,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 121
+        },
+        "runtime-install": {
+          "startedMs": 122,
+          "durationMs": 37056
+        },
+        "runtime-manifest": {
+          "startedMs": 37178,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 37180,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 37181,
+          "durationMs": 0
+        },
+        "profile": {
+          "startedMs": 37181,
+          "durationMs": 79
+        },
+        "profile-resolution": {
+          "startedMs": 37260,
+          "durationMs": 2
+        },
+        "plugins": {
+          "startedMs": 37262,
+          "durationMs": 10509
+        },
+        "client-graph": {
+          "startedMs": 47771,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 47773,
+          "durationMs": 776
+        },
+        "ready": {
+          "startedMs": 48549
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      }
+    }
+  ]
+}
