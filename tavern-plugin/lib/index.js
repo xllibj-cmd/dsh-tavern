@@ -74,6 +74,8 @@ import { migrateInstalledLegacySessions } from './domain/legacy-session-migratio
 import { measureForegroundPressure } from './domain/foreground-context-pressure.js'
 import { replaceSessionSurface } from './domain/session-surface-mutations.js'
 import { createPresetDiagnostics } from './domain/preset-diagnostics.js'
+import { inspectMobilePreset } from './domain/mobile-preset-resources.js'
+import { applyGenerationConfig, normalizeGenerationSettings, readGenerationSettings, validateGenerationOverride } from './domain/mobile-generation-settings.js'
 import { createIncrementalReplyView } from './domain/incremental-reply-view.js'
 import { createRequestPerformance } from './domain/request-performance.js'
 import { scriptChunkLayout } from './domain/script-chunks.js'
@@ -227,7 +229,7 @@ import { readZipEntries, writeZipEntries } from './domain/zip-entries.js'
 import { createGameFootprint } from './domain/game-footprint.js'
 import { buildGameSave, collectSaveRevisions, readGameSave } from './domain/game-save.js'
 import { readFileSync } from 'node:fs'
-import { readdir, readFile, rm, lstat, statfs } from 'node:fs/promises'
+import { readdir, readFile, rm, lstat, stat, statfs } from 'node:fs/promises'
 import path from 'node:path'
 
 const TAVERN_PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
@@ -748,8 +750,57 @@ export async function apply(ctx, config = {}) {
   function backgroundModelSelection(chat) {
     return resolveChatBackgroundModel(chat, modelSelection(chat && chat.sessionId))
   }
+  function generationSettingsOf(chat) {
+    return normalizeGenerationSettings(chat?.mobileGenerationSettings)
+  }
+  function mobileForegroundSelection(chat) {
+    const settings = generationSettingsOf(chat)
+    return settings?.foreground || settings?.foregroundBase || normalizeBackgroundModel(modelSelection(chat?.sessionId))
+  }
+  function mobileCandidateSelection(chat) {
+    const settings = generationSettingsOf(chat)
+    if (settings?.candidate) return settings.candidate === 'inherit' ? mobileForegroundSelection(chat) : settings.candidate
+    // Pre-v29 games keep an explicitly selected per-game route unchanged; a
+    // global desktop default does not override the phone candidate default.
+    return normalizeBackgroundModel(chat?.backgroundModelSelection) || mobileForegroundSelection(chat)
+  }
+  function mobileGenerationView(chat) {
+    return readGenerationSettings({ chat, defaultSelection: modelSelection(chat?.sessionId), legacyCandidate: normalizeBackgroundModel(chat?.backgroundModelSelection) })
+  }
+  async function mobileModelDetails(selection) {
+    const route = normalizeBackgroundModel(selection)
+    if (!route) return null
+    const info = await Promise.resolve(llm.resolveModelInfo?.(route.provider, route.model)).catch(() => undefined)
+    return {
+      contextWindow: Number(info?.context?.contextWindow) || null,
+      defaultMaxTokens: Number(info?.defaultMaxTokens) || null,
+      reasoning: info?.reasoning || null
+    }
+  }
+  function mobilePresetDiff(current, next) {
+    const phase = name => {
+      const before = current?.[name]?.entries || [], after = next?.[name]?.entries || []
+      const left = new Map(before.map(entry => [entry.id, entry])), right = new Map(after.map(entry => [entry.id, entry]))
+      const changes = []
+      for (const [id, entry] of right) if (!left.has(id)) changes.push({ id, title: entry.name || id, kind: 'added' })
+      for (const [id, entry] of left) {
+        if (!right.has(id)) changes.push({ id, title: entry.name || id, kind: 'removed' })
+        else if (JSON.stringify(left.get(id)) !== JSON.stringify(right.get(id))) changes.push({ id, title: entry.name || id, kind: 'changed' })
+      }
+      return { entries: changes, charactersBefore: (current?.[name]?.text || '').length, charactersAfter: (next?.[name]?.text || '').length }
+    }
+    return { front: phase('front'), middle: phase('middle'), back: phase('back') }
+  }
+  async function validateMobileGenerationInput(raw) {
+    const catalog = await tavernModelCatalog()
+    const resolveModelInfo = async (provider, model) => await llm.resolveModelInfo(provider, model)
+    if (Object.hasOwn(raw, 'foreground')) await validateGenerationOverride({ value: raw.foreground, catalog, resolveModelInfo })
+    if (Object.hasOwn(raw, 'candidate') && raw.candidate !== 'inherit') {
+      await validateGenerationOverride({ value: raw.candidate, catalog, resolveModelInfo })
+    }
+  }
   async function tavernModelCatalog() {
-    const providers = llm.listProviders()
+    const providers = typeof llm.listProviders === 'function' ? llm.listProviders() : []
     const groups = await Promise.all(providers.map(async function (provider) {
       try {
         const models = await llm.listModels(provider.id)
@@ -2866,6 +2917,15 @@ export async function apply(ctx, config = {}) {
       const proof = await fileResources.readOperationReceipt(request.requestId)
       if (!proof) return null
       if (proof.schema !== 1 || proof.hash !== hash || proof.kind !== request.kind) throw Object.assign(new Error('资源操作身份冲突'), { code: 'MOBILE_RESOURCE_CONFLICT' })
+      if (request.kind === 'resource.presetImport' || request.kind === 'resource.presetSave') {
+       const preset = await presetLibrary.read(proof.path)
+       if (!preset) throw new Error('已提交预设丢失，请核对')
+       const exported = await presetLibrary.export(proof.path)
+       const mode = request.kind === 'resource.presetImport' ? 'import' : request.payload.mode
+       const group = request.payload.orderGroupIndex ?? request.payload.update?.orderGroupIndex
+       return { kind: 'preset', mode, path: proof.path, name: preset.title,
+        preset: inspectMobilePreset(exported.text, proof.path, group === undefined ? {} : { orderGroupIndex: group }), created: mode !== 'original', recovered: true }
+      }
       if (request.kind === 'resource.cardSave') {
         const card = await readCard(proof.path)
         if (!card) throw new Error('已提交资源丢失，请核对')
@@ -2889,6 +2949,26 @@ export async function apply(ctx, config = {}) {
       return { path: copied.path, name: card.name, card }
     },
     readWorldBook: source => worldBooks.get(source),
+    readPreset: path => presetLibrary.read(path),
+    writePreset: (path, text, options) => fileResources.writeWorking(path, text, options),
+    importPreset: payload => importPreset(payload),
+    preparePresetEdit: (path, request) => presetEditor.prepareEdit(path, request),
+    readPresetUpload: async uploadId => {
+      const upload = await uploads.take(uploadId)
+      const info = await stat(upload.file)
+      if (!info.isFile() || info.size <= 0 || info.size > 25 * 1024 * 1024) {
+        await upload.remove().catch(() => {})
+        throw Object.assign(new Error('预设文件为空或超过 25 MB'), { code: 'MOBILE_PRESET_UPLOAD_INVALID' })
+      }
+      const bytes = await readFile(upload.file)
+      let text
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+      catch (cause) {
+        await upload.remove().catch(() => {})
+        throw Object.assign(new Error('预设不是有效 UTF-8 文件'), { code: 'MOBILE_PRESET_UPLOAD_INVALID', cause })
+      }
+      return { name: '', text, remove: upload.remove }
+    },
     updateWorldBook: (source, update) => worldBooks.update(source, update),
     importWorldBook: payload => worldBooks.import(payload),
     chatForSession, updateChat,
@@ -3075,7 +3155,7 @@ export async function apply(ctx, config = {}) {
     onRetired: (_id, parentId) => sessionSignals.publish(parentId, { kind: 'subagents', version: String(Date.now()) + ':' + Math.random().toString(36).slice(2) }),
     systemAppend: () => runtimePrompt('system-append'),
     imageSystemPrompt: () => runtimePrompt('scene-image-system'),
-    resolveModelSelection: async input => backgroundModelSelection(await backgroundConfigForSession(input.sessionId)) || input.selection,
+    resolveModelSelection: async input => mobileBasic && input.task === 'candidate' ? input.selection : backgroundModelSelection(await backgroundConfigForSession(input.sessionId)) || input.selection,
     resolveWebSearch: async input => (await backgroundConfigForSession(input.sessionId))?.webSearchEnabled === true,
     backgroundTools: BACKGROUND_TOOLS,
     // Set up after the runner: plugin tools are read when a background Session is set up.
@@ -3573,10 +3653,13 @@ export async function apply(ctx, config = {}) {
       exclusive: backgroundTasks.exclusive,
       settle: chat => queueSettlement(chat.id),
       pressure: (agent, signal, pendingMessages = [], sessionId) => {
-        const measure = target => measureForegroundPressure({
+        const measure = async target => {
+          const settings = generationSettingsOf(await chatForSession(sessionId || target.session.id))
+          return measureForegroundPressure({
+          generationOverride: settings?.foreground || settings?.foregroundBase,
           agent: target, signal, pendingMessages, projections: ctx.get('sessionProjections'),
           defaultModel: agentDefaultModel, llm: ctx.llm, meter: ctx.get('tokenMeter')
-        })
+        }) }
         return agent ? measure(agent) : withCompactionSession(sessionId, measure)
       },
       checkpoint: id => withCompactionSession(id, agent => agent.session.seq),
@@ -3777,7 +3860,7 @@ export async function apply(ctx, config = {}) {
       writeChat: writeChat
     },
     model: {
-      selection: backgroundModelSelection,
+      selection: mobileBasic ? mobileCandidateSelection : backgroundModelSelection,
       runCandidate: backgroundAgentRunner.run
     },
     planner: contextPlanner,
@@ -4825,13 +4908,13 @@ export async function apply(ctx, config = {}) {
         'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview',
         'getMobileContextOverview', 'listMobileContextSections', 'readMobileContextSection',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
-        'getMobileCardVersion', 'getMobileWorldbookVersion', 'previewMobileResourceApply',
+        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit',
-        'getConversationBackgroundModel', 'getBackgroundModelReasoning', 'getCandidatePreferences',
+        'getConversationBackgroundModel', 'getConversationGenerationSettings', 'getMobileGenerationModelDetails', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
         'startChat', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
         'createOpeningPreparation', 'retainOpeningPreparation', 'releaseOpeningPreparation', 'saveOpeningSelection',
-        'submitTask', 'getBodyEdit', 'saveBodyEdit', 'regenBody', 'replayTurn', 'rollbackTurn',
+        'submitTask', 'applyConversationPreset', 'setConversationGenerationSettings', 'getBodyEdit', 'saveBodyEdit', 'regenBody', 'replayTurn', 'rollbackTurn',
         'undoRollbackTurn', 'stopBackground', 'getBackgroundProgress', 'setFailedErrorVisibility',
         'submitDialogueCommand', 'getDialogueCommand', 'prepareMobileSaveExport', 'createMobileSaveUpload',
         'inspectMobileSaveImport', 'commitMobileSaveImport', 'getMobileSaveImport', 'getMobileSaveTransfer', 'cancelMobileSaveTransfer'])
@@ -4859,7 +4942,7 @@ export async function apply(ctx, config = {}) {
           throw Object.assign(new Error('该导入尚未发布，请查询原导入结果'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
         }
       }
-      if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn','compactContext','restoreContext'].includes(method)) {
+      if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn','compactContext','restoreContext','applyConversationPreset','setConversationGenerationSettings'].includes(method)) {
         throw new Error('手机写操作必须使用持久请求协议 submitDialogueCommand')
       }
       if (args?.sessionId && !['importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
@@ -5037,22 +5120,58 @@ export async function apply(ctx, config = {}) {
       case 'deleteWorldBook': return await worldBooks.remove(args && (args.source || args.path))
       case 'listPresets': return await presetLibrary.catalog()
       case 'selectPreset': return await presetLibrary.select(args && args.path)
+      case 'previewConversationPreset': {
+        const chat = await chatForSession(str(args?.sessionId))
+        if (!chat || groupOfMode(chat.mode) !== 'play') throw new Error('请先打开游玩会话')
+        if (typeof args?.path !== 'string') throw new Error('请选择预设')
+        const orderGroupIndex = args?.orderGroupIndex === undefined || args?.orderGroupIndex === null ? undefined : Number(args.orderGroupIndex)
+        if (orderGroupIndex !== undefined && (!Number.isSafeInteger(orderGroupIndex) || orderGroupIndex < 0)) throw new Error('预设顺序组编号无效')
+        let next = null, summary = null
+        if (args.path !== '') {
+          const source = await presetLibrary.export(args.path)
+          summary = inspectMobilePreset(source.text, source.name, orderGroupIndex === undefined ? {} : { orderGroupIndex })
+          next = await runtimePresets.fullSnapshot(args.path, mobileBasic ? { staticOnly: true, sourceText: source.text, ...(orderGroupIndex === undefined ? {} : { orderGroupIndex }) } : {})
+        }
+        return { preview: { path: args.path, name: next?.presetName || '', selectedOrderGroupIndex: orderGroupIndex ?? null, expectedDigest: summary?.digest || '',
+          current: chat.runtimePresetSnapshot ? { path: chat.runtimePresetSnapshot.presetPath, name: chat.runtimePresetSnapshot.presetName } : null,
+          phases: mobilePresetDiff(chat.runtimePresetSnapshot, next), summary,
+          preserves: ['正文历史', 'Guide', '长期偏好', '人物卡', '静态世界书', '输入草稿'], effect: 'next-request-only' } }
+      }
       case 'applyConversationPreset': {
         const sessionId = str(args?.sessionId)
         const chat = await chatForSession(sessionId)
         if (!chat || groupOfMode(chat.mode) !== 'play') throw new Error('请先打开游玩会话')
         if (typeof args.path !== 'string') throw new Error('请选择预设')
         if ((await sessionActivity(sessionId))?.busy || agentRegistry.get(sessionId)?.phase?.kind === 'running') throw new Error('请等待当前生成和后台任务完成后再应用预设')
-        const snapshot = args.path === '' ? null : await runtimePresets.fullSnapshot(args.path)
+        const orderGroupIndex = mobileBasic && args.orderGroupIndex !== undefined ? Number(args.orderGroupIndex) : undefined
+        if (orderGroupIndex !== undefined && (!Number.isSafeInteger(orderGroupIndex) || orderGroupIndex < 0)) throw new Error('预设顺序组编号无效')
+        let checkedSource
+        if (mobileBasic && args.path !== '') {
+          const source = await presetLibrary.export(args.path)
+          const checked = inspectMobilePreset(source.text, source.name, orderGroupIndex === undefined ? {} : { orderGroupIndex })
+          if (args.expectedDigest !== checked.digest) throw new Error('预设已变化，请重新预览并确认')
+          checkedSource = source.text
+        }
+        const snapshot = args.path === '' ? null : await runtimePresets.fullSnapshot(args.path,
+          mobileBasic ? { staticOnly: true, sourceText: checkedSource, ...(orderGroupIndex === undefined ? {} : { orderGroupIndex }) } : {})
         // Only a new turn while the preset loaded is a conflict; display receipts and the like keep writing the save.
         const saved = await updateChat(chat.id, current => {
-          if ((current.messages || []).length !== (chat.messages || []).length) throw new Error('当前游戏已变化，请刷新后重试')
+          if (mobileBasic ? JSON.stringify(dialogueTarget(current, null)) !== JSON.stringify(dialogueTarget(chat, null)) : (current.messages || []).length !== (chat.messages || []).length) throw new Error('当前游戏已变化，请刷新后重试')
           current.runtimePresetSnapshot = snapshot
+          if (mobileBasic) {
+            current.runtimePresetPath = snapshot?.presetPath || ''
+            current.generationConfigRevision = (Number(current.generationConfigRevision) || 0) + 1
+          }
           return current
-        }, { source: 'preset.apply-conversation' })
-        return { runtimePreset: saved.runtimePresetSnapshot === null ? null : { id: saved.runtimePresetSnapshot.presetPath, name: saved.runtimePresetSnapshot.presetName } }
+        }, { source: 'preset.apply-conversation', dialogueResult: { presetApplied: true, presetPath: args.path } })
+        return { runtimePreset: saved.runtimePresetSnapshot === null ? null : { id: saved.runtimePresetSnapshot.presetPath, name: saved.runtimePresetSnapshot.presetName }, ...(mobileBasic ? { settings: mobileGenerationView(saved) } : {}) }
       }
-      case 'getPreset': return { preset: await presetLibrary.detail(args && args.path) }
+      case 'getPreset': {
+        const detail = await presetLibrary.detail(args && args.path, Number.isSafeInteger(args?.orderGroupIndex) ? { orderGroupIndex: args.orderGroupIndex } : {})
+        if (!mobileBasic) return { preset: detail }
+        const { previewPath: _hostPath, ...preset } = detail
+        return { preset }
+      }
       case 'exportPreset': return await presetLibrary.export(args && args.path)
       case 'movePresetEntry': return { preset: await presetLibrary.moveEntry(args?.path, args?.entryKey, args?.phase, args?.beforeEntryKey, args?.revision) }
       case 'updatePresetEntry': return { preset: await presetLibrary.updateEntry(args && args.path, args && args.entryKey, args && args.patch) }
@@ -5142,6 +5261,46 @@ export async function apply(ctx, config = {}) {
         if (Object.hasOwn(args, 'imageModel')) await checkModel(args.imageModel, '生图 Agent 模型')
         const saved = await updateChat(chat.id, current => patchConversationBackground(current, args), { source: 'background-model.switch-conversation' })
         return { backgroundModel: saved.backgroundModelSelection || null, imageModel: saved.imageModelSelection || null, backgroundTasks: normalizeBackgroundTasks(saved.backgroundTasks), webSearchEnabled: saved.webSearchEnabled === true, sceneImagesEnabled: saved.sceneImagesEnabled === true }
+      }
+      case 'getConversationGenerationSettings': {
+        const chat = await chatForSession(str(args?.sessionId))
+        if (!chat || groupOfMode(chat.mode) !== 'play') throw new Error('请先打开游玩会话')
+        const view = mobileGenerationView(chat)
+        return { settings: { ...view,
+          foreground: { ...view.foreground, details: await mobileModelDetails(view.foreground.effective) },
+          candidate: { ...view.candidate, details: await mobileModelDetails(view.candidate.effective) } },
+          modelCatalog: await tavernModelCatalog() }
+      }
+      case 'setConversationGenerationSettings': {
+        const sessionId = str(args?.sessionId)
+        const chat = await chatForSession(sessionId)
+        if (!chat || groupOfMode(chat.mode) !== 'play') throw new Error('请先打开游玩会话')
+        const input = args && typeof args === 'object' ? args : {}
+        if (Object.keys(input).some(key => !['sessionId', 'chatId', 'requestId', 'foreground', 'candidate'].includes(key))) throw new Error('生成设置包含未知字段')
+        if ((await sessionActivity(sessionId))?.busy || agentRegistry.get(sessionId)?.phase?.kind === 'running') throw new Error('请等待当前生成和后台任务完成后再保存生成设置')
+        await validateMobileGenerationInput(input)
+        const saved = await updateChat(chat.id, current => {
+          const previous = normalizeGenerationSettings(current.mobileGenerationSettings) || { schema: 1, foreground: null, candidate: null }
+          const nativeConfig = agentRegistry.get(sessionId)?.session?.requestHeader?.()?.config
+          const inherited = mobileForegroundSelection(chat)
+          const foregroundBase = previous.foregroundBase || (inherited ? { ...inherited, ...(Number.isSafeInteger(nativeConfig?.maxTokens) && nativeConfig.maxTokens > 0 ? { maxTokens: nativeConfig.maxTokens } : {}) } : null)
+          const next = { ...previous, ...(foregroundBase ? { foregroundBase } : {}), updatedAt: Date.now() }
+          if (Object.hasOwn(input, 'foreground')) next.foreground = input.foreground === null ? null : normalizeGenerationSettings({ schema: 1, foreground: input.foreground, candidate: null }).foreground
+          if (Object.hasOwn(input, 'candidate')) {
+            next.candidate = input.candidate === 'inherit' ? 'inherit' : input.candidate === null ? null : normalizeGenerationSettings({ schema: 1, foreground: null, candidate: input.candidate }).candidate
+          }
+          current.mobileGenerationSettings = next
+          current.generationConfigRevision = (Number(current.generationConfigRevision) || 0) + 1
+          return current
+        }, { source: 'generation-settings.mobile', dialogueResult: { generationSettingsUpdated: true } })
+        const view = mobileGenerationView(saved)
+        return { settings: { ...view,
+          foreground: { ...view.foreground, details: await mobileModelDetails(view.foreground.effective) },
+          candidate: { ...view.candidate, details: await mobileModelDetails(view.candidate.effective) } } }
+      }
+      case 'getMobileGenerationModelDetails': {
+        const route = await validateGenerationOverride({ value: { provider: args?.provider, model: args?.model }, catalog: await tavernModelCatalog(), resolveModelInfo: async () => ({}) })
+        return { details: await mobileModelDetails(route) }
       }
       case 'getBackgroundModelReasoning': return { reasoning: await readBackgroundModelReasoning(llm, args) }
       case 'getDisplayPreferences': { const settings = await readTavernSettings(); return { hideContextAndReasoning: settings.hideContextAndReasoning } }
@@ -5499,6 +5658,14 @@ export async function apply(ctx, config = {}) {
         if (!mobileResourceEdits) throw new Error('手机资源版本读取不可用')
         return await mobileResourceEdits.cardVersion(str(args?.path))
       }
+      case 'getMobilePresetVersion': {
+        if (!mobileResourceEdits) throw new Error('手机预设版本读取不可用')
+        return await mobileResourceEdits.presetVersion(str(args?.path))
+      }
+      case 'previewMobilePresetUpload': {
+        if (!mobileResourceEdits) throw new Error('手机预设预览不可用')
+        return await mobileResourceEdits.previewPresetUpload({ uploadId: str(args?.uploadId), name: args?.name === undefined ? undefined : str(args?.name), orderGroupIndex: args?.orderGroupIndex })
+      }
       case 'getMobileWorldbookVersion': {
         if (!mobileResourceEdits) throw new Error('手机资源版本读取不可用')
         return await mobileResourceEdits.worldbookVersion(args?.source)
@@ -5763,6 +5930,9 @@ export async function apply(ctx, config = {}) {
   }
 
   async function projectDialogueCommand(sessionId, chatId, record) {
+    // Prompt/model configuration is authoritative in the Chat and takes effect at
+    // the next admitted request; it must not resume or rewrite the native story.
+    if (record?.kind === 'applyConversationPreset' || record?.kind === 'setConversationGenerationSettings') return
     let handle
     try {
       let native = ctx.get('agents')?.get(sessionId)?.session || sessionStore.get(sessionId)
@@ -5906,6 +6076,8 @@ export async function apply(ctx, config = {}) {
   async function resolveChatRuntimePreset(chat) {
     if (!chat || groupOfMode(chat.mode) !== 'play') return null
     const saved = chat.runtimePresetSnapshot && typeof chat.runtimePresetSnapshot === 'object' ? chat.runtimePresetSnapshot : null
+    // Phone games keep the applied snapshot until the user explicitly applies it again.
+    if (mobileBasic) return saved
     if (!saved?.presetPath || !chat.id) return saved
     let text
     try { text = await fileResources.readText(normalizeResourcePath(saved.presetPath, 'preset')) } catch { return saved }
@@ -6159,7 +6331,12 @@ export async function apply(ctx, config = {}) {
         if (admission) admission.consumed = true
       }
     }
-    return next()
+    const config = await next()
+    if (!chat || id !== owner) return config
+    // Phone-only foreground generation settings replace the route after every
+    // other hook, including native retries; background agents keep their own route.
+    const latest = await chatForSession(owner)
+    return applyGenerationConfig(config, (() => { const settings = generationSettingsOf(latest); return settings?.foreground || settings?.foregroundBase })())
   }), { prepend: true })
   if (mobileBasic) {
     ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') dialogueStepAdmissions.delete(agent) })

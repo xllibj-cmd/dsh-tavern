@@ -1,3 +1,4 @@
+import {dialogueBodyIdentity} from './dialogue-commands.js'
 import {createHash} from 'node:crypto'
 import {ScenePrefixHash} from './scene-prefix-hash.js'
 import {projectTavernHelperContext,projectTavernHelperMessage} from './tavern-helper-context.js'
@@ -425,7 +426,7 @@ export function createNativeConversationStorage({dataRoot,onIO}){
   const view=await head(id)
   if(!view)return null
   const chat=await selectedHeader(id,view,['id','sessionId','_storageRevision','mode','cardPath','cardContextRevision',
-   'backgroundConfigVersion','conversationFeaturesVersion','disabledWritingSkills','contextCompaction','updatedAt','timeline','candidateAgent',
+   'dialogueRevision','backgroundConfigVersion','conversationFeaturesVersion','disabledWritingSkills','contextCompaction','updatedAt','timeline','candidateAgent',
    'cardName','requestMode','statusBarPlacement','statusSections','webSearchEnabled','candidates','taskMailbox','regenInProgress','settleError','scriptState',
    'hiddenDshErrorTurns','suppressedDshTurns','regeneratedDshTurns','tavernHelperLifecycleRevision','importHistory','rollbackUndo','pendingMvuSettlement'])
   if(Object.values(chat.timeline?.operations??{}).some(op=>op?.kind==='body'&&op.status==='foreground-completed'))return projectChatSessionState((await read(id)).chat)
@@ -433,6 +434,14 @@ export function createNativeConversationStorage({dataRoot,onIO}){
   // scoped projections clone each row on access. Snapshot identity pins validity.
   const {messages,pending}=await sessionSummaries(id,view)
   chat.messages=messages
+  // Summaries deliberately omit prose. Read only the final row's identity fields,
+  // not all message bodies or variables, to issue an authoritative mobile CAS target.
+  if(messages.length){
+   const page=await pages.readHistoryPage(id,{cursor:{snapshotId:view.snapshotCursor.snapshotId,before:messages.length},limit:1})
+   const ref=page.messages[0].message.runtimeRef,last={}
+   for(const key of ['id','role','sourceText','text','swipeId'])last[key]=await tree(id).get(ref,'/'+key)
+   chat.mobileDialogueTargetBody=dialogueBodyIdentity(last)
+  }
   return projectChatSessionState(chat,{pendingMvuSettlement:options.scoped!==true&&Object.hasOwn(chat,'pendingMvuSettlement')?chat.pendingMvuSettlement:pending,...(options.scoped===true?{messages:createScopedMessages(messages.length,[],position=>structuredClone(messages[position]))}:{})})
  }
  function sessionSummary(row){const variables=row.variables?.[Math.max(0,Number(row.swipeId)||0)];return JSON.parse(JSON.stringify({mvuSnapshot:Boolean(variables&&variables.stat_data!==undefined&&variables.schema!==undefined),message:projectSessionMessage(row),pending:row.role==='assistant'&&row.mvu?.pending===true?{

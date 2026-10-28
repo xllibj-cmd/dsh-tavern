@@ -49,7 +49,7 @@ export function nativeRegexScriptsOf(object) {
   return normalizeRegexScripts(Array.isArray(extensions.regex_scripts) ? extensions.regex_scripts : [])
 }
 
-export function inspectPreset(text, filename = '') {
+export function inspectPreset(text, filename = '', options = {}) {
   let document
   try {
     document = JSON.parse(str(text))
@@ -122,7 +122,7 @@ export function inspectPreset(text, filename = '') {
   const orders = object !== null && Array.isArray(object.prompt_order) ? object.prompt_order : []
   const selectedOrderGroupIndex = orders.findIndex(function (item) { return item && Number(item.character_id) === 100001 && Array.isArray(item.order) })
   const fallbackOrderGroupIndex = orders.findIndex(function (item) { return item && Array.isArray(item.order) })
-  const orderGroupIndex = selectedOrderGroupIndex >= 0 ? selectedOrderGroupIndex : fallbackOrderGroupIndex
+  const orderGroupIndex = Number.isSafeInteger(options.orderGroupIndex) ? options.orderGroupIndex : selectedOrderGroupIndex >= 0 ? selectedOrderGroupIndex : fallbackOrderGroupIndex
   const selectedOrder = orderGroupIndex >= 0 ? orders[orderGroupIndex] : undefined
   const entries = []
   const used = new Set()

@@ -18,12 +18,13 @@ const PLANS_RETIRED_AT = Date.parse('2026-08-28T00:00:00+08:00')
 
 export function createPresetLibrary({ resources: fileResources, state: profileData, prepareImport: prepareTextImport, logger = console }) {
   const readJson = function (path) { return profileData.readJson(path) }
-  async function readPreset(presetPath) {
+  async function readPreset(presetPath, options = {}) {
     const normalized = normalizeResourcePath(presetPath, 'preset')
-    const text = await fileResources.readText(normalized)
+    const text = typeof options.sourceText === 'string' ? options.sourceText : await fileResources.readText(normalized)
     if (text === undefined) return undefined
-    const inspected = inspectPreset(text, normalized)
-    const conversion = previewPresetConversion(text, normalized)
+    const inspected = inspectPreset(text, normalized, options)
+    const conversion = previewPresetConversion(text, normalized,
+      Number.isSafeInteger(options.orderGroupIndex) ? { orderGroupIndex: options.orderGroupIndex } : {})
     return Object.assign({
       revision: createHash('sha256').update(text).digest('hex'),
       path: normalized,
@@ -188,10 +189,11 @@ export function createPresetLibrary({ resources: fileResources, state: profileDa
     await runtimePresets.select(path)
     return { activePresetPath: path }
   }
-  async function detail(path) {
-    const inspected = await readPreset(path)
+  async function detail(path, options = {}) {
+    const inspected = await readPreset(path, options)
     if (inspected === undefined) throw new Error('预设不存在: ' + path)
-    return Object.assign({}, inspected, { extractableRegexScripts: runtimeRegexScriptsOf(inspected, await readPresetDocument(inspected.path)) })
+    const conversion = await previewPreset(path, options.orderGroupIndex)
+    return Object.assign({}, inspected, { orderGroups: conversion.orderGroups || [], selectedOrderGroupIndex: conversion.selectedOrderGroupIndex, extractableRegexScripts: runtimeRegexScriptsOf(inspected, await readPresetDocument(inspected.path)) })
   }
   async function exportPreset(path) {
     const presetPath = normalizeResourcePath(path, 'preset')

@@ -17431,7 +17431,7 @@ function bindTavernFontZoom(node, win) {
 			function usePresetCatalog(sessionId, errorSink, visible) {
 				const [catalog, setCatalog] = React.useState({ presets: [], activePresetPath: "", activePresetTitle: "", sessionMode: "" });
 				function refresh() {
-					return Promise.all([rpc("listPresets", {}, sessionId), readSessionViewAfterLive(sessionId)]).then(function (all) {
+					return Promise.all([rpc("listPresets", {}, sessionId), rpc("getSession", {}, sessionId)]).then(function (all) {
 						const result = all[0] || {}; const view = all[1] && all[1].view;
 						const next = { presets: result.presets || [], activePresetPath: result.activePresetPath || "", activePresetTitle: result.activePresetTitle || "", sessionMode: view && view.mode || "", runtimePreset: view && view.runtimePreset || null };
 						setCatalog(next); if (errorSink) errorSink(""); return next;
@@ -17453,46 +17453,121 @@ function bindTavernFontZoom(node, win) {
 				const [dragging, setDragging] = React.useState(false);
 				const [regexDrafts, setRegexDrafts] = React.useState({});
 				const [busy, setBusy] = React.useState(false);
+				const phoneMode = typeof TAVERN_HARMONY_BASIC !== "undefined" && TAVERN_HARMONY_BASIC;
+				const [importPreview, setImportPreview] = React.useState(null);
+				const [importOrderGroup, setImportOrderGroup] = React.useState(null);
+				const [detailOrderGroup, setDetailOrderGroup] = React.useState(null);
+				const [mobileSaveMode, setMobileSaveMode] = React.useState("copy");
+				const [editingEntry, setEditingEntry] = React.useState("");
 				const importInput = React.useRef(null);
 				const presetGroups = React.useMemo(function () { return groupPresetEntriesByPhase(preset); }, [preset]);
-				// Rows mount their editor only while expanded; closed <details> would still build every form.
-				const [openRows, setOpenRows] = React.useState(function () { return new Set(); });
-				function rowToggle(key) {
-					return { open: openRows.has(key), onToggle: function (event) {
-						const open = event.currentTarget.open;
-						setOpenRows(function (current) {
-							if (current.has(key) === open) return current;
-							const next = new Set(current);
-							if (open) next.add(key); else next.delete(key);
-							return next;
-						});
-					} };
-				}
+					// The browser owns <details> expansion. Controlled open state raced
+					// Chrome's native summary toggle and could immediately close a row.
 				const h = React.createElement;
-				async function importFile(file) {
-					if (!file) return; setBusy(true); setError("");
-					try { await rpc("importPreset", { payload: await parseTextResourceFile(file) }, props.scope.sessionId); await refresh(); notifyTavernDataChanged(["presets"], "presets"); }
-					catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
-				}
-				async function selectPreset(path) {
-					setBusy(true); setError("");
-					try { await rpc("selectPreset", { path: path }, props.scope.sessionId); await refresh(); notifyTavernDataChanged(["presets", "sessions"], "presets"); }
-					catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
-				}
-				async function loadPreset(path) {
-					setBusy(true); setError("");
-					try { const result = await rpc("getPreset", { path: path }, props.scope.sessionId); setPreset(result.preset || null); setEntryDrafts({}); setRegexDrafts({}); setDetailPath(path); }
-					catch (err) { setError(String(err && err.message || err)); }
-					finally { setBusy(false); }
-				}
-				function entryValue(entry) { return { name: String(entry.name || ""), role: String(entry.role || "system"), content: String(entry.content || ""), enabled: entry.enabled === true }; }
+				async function uploadPresetFile(file) {
+				if (!file) return;
+				setBusy(true); setError(""); setImportPreview(null); setImportOrderGroup(null);
+				try {
+					const response = await fetch("/api/dsh-tavern/card-upload", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+					const reply = await response.json().catch(() => null);
+					if (!response.ok || !reply || !reply.ok) throw new Error(reply && reply.error || "预设上传失败（HTTP " + response.status + "）");
+					const preview = await rpc("previewMobilePresetUpload", { uploadId: reply.uploadId, name: file.name }, props.scope.sessionId);
+					setImportPreview({ uploadId: reply.uploadId, name: file.name, preview });
+					setImportOrderGroup(preview.selectedOrderGroupIndex);
+				} catch (err) { setError(String(err && err.message || err)); }
+				finally { setBusy(false); }
+			}
+			async function importFile(file) {
+				if (!file) return;
+				if (phoneMode) return uploadPresetFile(file);
+				setBusy(true); setError("");
+				try { await rpc("importPreset", { payload: await parseTextResourceFile(file) }, props.scope.sessionId); await refresh(); notifyTavernDataChanged(["presets"], "presets"); }
+				catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
+			}
+			async function refreshImportPreview(orderGroupIndex) {
+				if (!importPreview || busy) return;
+				setBusy(true); setError("");
+				try {
+					const preview = await rpc("previewMobilePresetUpload", { uploadId: importPreview.uploadId, name: importPreview.name, orderGroupIndex }, props.scope.sessionId);
+					setImportPreview({ ...importPreview, preview }); setImportOrderGroup(orderGroupIndex);
+				} catch (err) { setError(String(err && err.message || err)); }
+				finally { setBusy(false); }
+			}
+			async function confirmImportPreset() {
+				if (!importPreview || busy) return;
+				setBusy(true); setError("");
+				try {
+					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.presetImport", target: { version: importPreview.preview.version },
+						payload: { uploadId: importPreview.uploadId, expectedDigest: importPreview.preview.digest, name: importPreview.name,
+							...(importOrderGroup === null ? {} : { orderGroupIndex: importOrderGroup }) } });
+					setImportPreview(null); setImportOrderGroup(null); await refresh(); await loadPreset(record.result.path);
+					notifyTavernDataChanged(["presets", "sessions"], "mobile-preset");
+				} catch (err) { setError(String(err && err.message || err)); }
+				finally { setBusy(false); }
+			}
+			async function applyPresetToCurrentGame(item) {
+				if (!phoneMode || busy || !item) return;
+				const sessionId = props.scope.sessionId;
+				if (catalog.sessionMode !== "story" && catalog.sessionMode !== "script") { setError("请先打开一个游玩会话，再应用预设。"); return; }
+				setBusy(true); setError("");
+				try {
+					const orderGroupIndex = detailPath === item.path ? detailOrderGroup : null;
+					const preview = await rpc("previewConversationPreset", { sessionId, path: item.path,
+						...(orderGroupIndex === null ? {} : { orderGroupIndex }) }, sessionId);
+					const changes = Object.values(preview.preview.phases).flatMap(phase => phase.entries).length;
+					if (!await askConfirm("应用预设“" + (preview.preview.name || item.title) + "”？\n\n" + changes + " 个提示词条目变化；下一轮请求生效，会重建提示词缓存。")) return;
+					await window.__dshTavernSubmitPhoneDialogueCommand(sessionId, "applyConversationPreset",
+						{ path: item.path, expectedDigest: preview.preview.expectedDigest, ...(orderGroupIndex === null ? {} : { orderGroupIndex }) });
+					await refresh(); notifyTavernDataChanged(["presets", "sessions"], "mobile-preset-apply");
+				} catch (err) { setError(String(err && err.message || err)); }
+				finally { setBusy(false); }
+			}
+			async function selectPreset(path) {
+				if (phoneMode) return;
+				setBusy(true); setError("");
+				try { await rpc("selectPreset", { path: path }, props.scope.sessionId); await refresh(); notifyTavernDataChanged(["presets", "sessions"], "presets"); }
+				catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
+			}
+			async function loadPreset(path, orderGroupIndex) {
+				setBusy(true); setError("");
+				try { const result = await rpc("getPreset", { path: path, ...(orderGroupIndex === undefined || orderGroupIndex === null ? {} : { orderGroupIndex }) }, props.scope.sessionId); setPreset(result.preset || null); setEntryDrafts({}); setRegexDrafts({}); setDetailPath(path); setDetailOrderGroup(result.preset?.selectedOrderGroupIndex ?? null); }
+				catch (err) { setError(String(err && err.message || err)); }
+				finally { setBusy(false); }
+			}
+			function entryValue(entry) { return { name: String(entry.name || ""), role: String(entry.role || "system"), content: String(entry.content || ""), enabled: entry.enabled === true }; }
 				function regexValue(script) { return { name: String(script.name || ""), findRegex: String(script.findRegex || ""), replaceString: String(script.replaceString || ""), enabled: script.enabled === true }; }
 				function entryDraft(entry) { return Object.assign({}, entryValue(entry), entryDrafts[entry.entryKey] || {}); }
 				function regexDraft(script) { return Object.assign({}, regexValue(script), regexDrafts[script.regexKey] || {}); }
 				function updateEntryDraft(entry, patch) { setEntryDrafts(function (current) { return Object.assign({}, current, { [entry.entryKey]: Object.assign({}, entryValue(entry), current[entry.entryKey] || {}, patch) }); }); }
 				function updateRegexDraft(script, patch) { setRegexDrafts(function (current) { return Object.assign({}, current, { [script.regexKey]: Object.assign({}, regexValue(script), current[script.regexKey] || {}, patch) }); }); }
-				async function movePresetEntry(entryKey, phase, beforeEntryKey = "") {
+				async function mobilePresetSave(update, description) {
+				if (!preset || busy) return null;
+				const version = await rpc("getMobilePresetVersion", { path: preset.path }, props.scope.sessionId);
+				let mode = mobileSaveMode, name;
+				if (mode === "original" && !await askConfirm("确认修改预设原件？\n\n" + description + "\n\n若原件已被其他端修改，本次保存会冲突；你的草稿会保留。")) return null;
+				if (mode === "copy") {
+					name = await askTavernText({ title: "另存预设副本", description: description, initialValue: preset.title + " 副本", maxLength: 120 });
+					if (name === null || !name.trim()) return null;
+				}
+				setBusy(true); setError("");
+				try {
+					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.presetSave", target: { version: version.version },
+						payload: { mode: mode, sourcePath: preset.path, expectedDigest: preset.revision,
+						update: { ...(detailOrderGroup === null ? {} : { orderGroupIndex: detailOrderGroup }), ...(name ? { name: String(name).trim() } : {}), ...update } } });
+					await refresh(); await loadPreset(record.result.path);
+					notifyTavernDataChanged(["presets", "sessions"], "mobile-preset");
+					return record;
+				} catch (err) { setError(String(err && err.message || err)); return null; }
+				finally { setBusy(false); }
+			}
+			async function movePresetEntry(entryKey, phase, beforeEntryKey = "") {
 					if (!preset || busy || movingEntry.current || entryKey === beforeEntryKey) return;
+					if (phoneMode) {
+						movingEntry.current = true;
+						try { await mobilePresetSave({ move: { entryKey, phase, ...(beforeEntryKey ? { beforeEntryKey } : {}) } }, "移动预设条目：" + entryKey + " → " + phase); }
+						finally { movingEntry.current = false; dragEntry.current = null; setDragging(false); }
+						return;
+					}
 					movingEntry.current = true; setBusy(true); setError("");
 					try {
 						const result = await rpc("movePresetEntry", { path: preset.path, entryKey, phase, beforeEntryKey, revision: preset.revision }, props.scope.sessionId);
@@ -17516,25 +17591,39 @@ function bindTavernFontZoom(node, win) {
 					return h("div", { className: "dsh-tavern-preset-drop", "data-drop-phase": phase, "data-drop-before": beforeEntryKey, ...presetDropHandlers(phase, beforeEntryKey) });
 				}
 				async function savePresetEntry(entry) {
-					if (!preset) return; setBusy(true); setError("");
+					if (!preset) return;
 					const draft = entryDraft(entry);
+					if (phoneMode) {
+						const changes = ["name", "role", "content", "enabled"].filter(key => String(draft[key]) !== String(entryValue(entry)[key]));
+						if (!changes.length) return;
+						await mobilePresetSave({ entryPatch: { entryKey: entry.entryKey, patch: Object.fromEntries(changes.map(key => [key, draft[key]])) } },
+							"修改条目 " + entry.name + "：" + changes.join("、"));
+						return;
+					}
+					setBusy(true); setError("");
 					try { await rpc("updatePresetEntry", { path: preset.path, entryKey: entry.entryKey, patch: { name: draft.name, role: draft.role, content: draft.content, enabled: draft.enabled } }, props.scope.sessionId); const result = await rpc("getPreset", { path: preset.path }, props.scope.sessionId); setPreset(result.preset || null); setEntryDrafts(function (current) { const next = Object.assign({}, current); delete next[entry.entryKey]; return next; }); await refresh(); notifyTavernDataChanged(["presets", "sessions"], "presets"); }
 					catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
 				}
 				async function savePresetRegex(script) {
-					if (!preset) return; setBusy(true); setError("");
+					if (!preset) return;
+					if (phoneMode) { setError("手机端不执行预设正则；正则内容仅保留在原文件中。"); return; }
+					setBusy(true); setError("");
 					const draft = regexDraft(script);
 					try { const result = await rpc("updatePresetRegex", { path: preset.path, regexKey: script.regexKey, patch: { name: draft.name, findRegex: draft.findRegex, replaceString: draft.replaceString, enabled: draft.enabled } }, props.scope.sessionId); setPreset(result.preset || null); setRegexDrafts(function (current) { const next = Object.assign({}, current); delete next[script.regexKey]; return next; }); await refresh(); notifyTavernDataChanged(["presets", "sessions"], "presets"); }
 					catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
 				}
 				async function togglePresetEntry(entry) {
 					if (!preset || entry.marker === true || !entry.edit || !Array.isArray(entry.edit.enabledPaths) || entry.edit.enabledPaths.length === 0) return;
-					const enabled = entry.enabled !== true; setBusy(true); setError("");
+					const enabled = entry.enabled !== true;
+					if (phoneMode) { updateEntryDraft(entry, { enabled: enabled }); return; }
+					setBusy(true); setError("");
 					try { await rpc("updatePresetEntry", { path: preset.path, entryKey: entry.entryKey, patch: { enabled: enabled } }, props.scope.sessionId); const result = await rpc("getPreset", { path: preset.path }, props.scope.sessionId); setPreset(result.preset || null); setEntryDrafts(function (current) { if (!Object.prototype.hasOwnProperty.call(current, entry.entryKey)) return current; return Object.assign({}, current, { [entry.entryKey]: Object.assign({}, current[entry.entryKey], { enabled: enabled }) }); }); await refresh(); notifyTavernDataChanged(["presets", "sessions"], "presets"); }
 					catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
 				}
 				async function togglePresetRegex(script) {
-					if (!preset) return; const enabled = script.enabled !== true; setBusy(true); setError("");
+					if (!preset) return;
+					if (phoneMode) { setError("手机端不执行预设正则；正则内容仅保留在原文件中。"); return; }
+					const enabled = script.enabled !== true; setBusy(true); setError("");
 					try { const result = await rpc("updatePresetRegex", { path: preset.path, regexKey: script.regexKey, patch: { enabled: enabled } }, props.scope.sessionId); setPreset(result.preset || null); setRegexDrafts(function (current) { if (!Object.prototype.hasOwnProperty.call(current, script.regexKey)) return current; return Object.assign({}, current, { [script.regexKey]: Object.assign({}, current[script.regexKey], { enabled: enabled }) }); }); await refresh(); notifyTavernDataChanged(["presets", "sessions"], "presets"); }
 					catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
 				}
@@ -17571,17 +17660,16 @@ function bindTavernFontZoom(node, win) {
 					const groups = presetGroups;
 					const phase = ["front", "middle", "back"].find(phase => groups[phase].some(item => item.entryKey === entry.entryKey));
 					const index = phase ? groups[phase].findIndex(item => item.entryKey === entry.entryKey) : -1;
-					const handle = phase ? h("button", { type: "button", className: "dsh-tavern-preset-drag", disabled: busy, draggable: !busy, "aria-label": "拖动条目：" + entry.name, title: "拖动排序或移到其他分段",
+					const handle = phase && !phoneMode ? h("button", { type: "button", className: "dsh-tavern-preset-drag", disabled: busy, draggable: !busy, "aria-label": "拖动条目：" + entry.name, title: "拖动排序或移到其他分段",
 						onClick: event => { event.preventDefault(); event.stopPropagation(); },
 						onDragStart: event => { event.stopPropagation(); dragEntry.current = entry.entryKey; event.dataTransfer.setData("text/plain", entry.entryKey); event.dataTransfer.effectAllowed = "move"; setDragging(true); },
 						onDragEnd: event => { event.stopPropagation(); dragEntry.current = null; setDragging(false); event.currentTarget.closest(".dsh-tavern-presets")?.querySelectorAll(".is-drop-target").forEach(node => node.classList.remove("is-drop-target")); }
 					}, "⠿") : null;
 					const draft = entryDraft(entry); const editable = entry.marker !== true && entry.edit && entry.edit.promptPath; const toggleable = entry.marker !== true && entry.edit && Array.isArray(entry.edit.enabledPaths) && entry.edit.enabledPaths.length > 0; const dirty = JSON.stringify(draft) !== JSON.stringify(entryValue(entry));
 					const state = toggleable ? h("button", { type: "button", role: "switch", className: "dsh-tavern-prompt-state is-toggle " + (entry.enabled ? "on" : "off"), disabled: busy, title: entry.enabled ? "点击停用此条目" : "点击启用此条目", "aria-label": entry.name + "启用状态", "aria-checked": entry.enabled === true, onClick: function (event) { event.preventDefault(); event.stopPropagation(); togglePresetEntry(entry); } }) : h("span", { className: "dsh-tavern-prompt-state " + (entry.enabled ? "on" : "off"), title: "系统占位状态只读" }, entry.enabled ? "启用" : "停用");
-					const rowKey = "entry:" + entry.entryKey;
-					return h("details", { key: entry.entryKey, className: "dsh-tavern-prompt-row role-" + String(entry.role || "system"), ...rowToggle(rowKey), ...(phase ? presetDropHandlers(phase, entry.entryKey) : {}) },
-						h("summary", { className: "dsh-tavern-prompt-head dsh-tavern-preset-entry-head" + (phase ? " has-drag" : "") }, handle, h("span", { className: "dsh-tavern-prompt-title" }, h("b", null, entry.name), h("span", null, String(entry.content || "").slice(0, 400).replace(/\s+/g, " ").trim() || (entry.marker ? "系统占位" : "空条目"))), state),
-						!openRows.has(rowKey) ? null : editable ? h("div", { className: "dsh-tavern-prompt-editor" },
+					return h("details", { key: entry.entryKey, className: "dsh-tavern-prompt-row role-" + String(entry.role || "system"), ...(phoneMode ? { open: editingEntry === entry.entryKey } : {}), ...(phase ? presetDropHandlers(phase, entry.entryKey) : {}) },
+						h("summary", { className: "dsh-tavern-prompt-head dsh-tavern-preset-entry-head" + (phase ? " has-drag" : "") }, handle, h("span", { className: "dsh-tavern-prompt-title" }, h("b", null, entry.name), h("span", null, String(entry.content || "").slice(0, 400).replace(/\s+/g, " ").trim() || (entry.marker ? "系统占位" : "空条目"))), state, phoneMode && editable ? h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy, onClick: function (event) { event.preventDefault(); event.stopPropagation(); setEditingEntry(entry.entryKey); } }, "编辑") : null),
+						editable ? h("div", { className: "dsh-tavern-prompt-editor" },
 							phase ? h("div", { className: "dsh-tavern-prompt-editor-actions" },
 								h("label", null, "移动到", h("select", { value: phase, disabled: busy, "aria-label": entry.name + "所在分段", onChange: event => movePresetEntry(entry.entryKey, event.target.value) }, h("option", { value: "front" }, "前段"), h("option", { value: "middle" }, "中段"), h("option", { value: "back" }, "后段"))),
 								h("button", { disabled: busy || index === 0, onClick: () => movePresetEntry(entry.entryKey, phase, groups[phase][index - 1].entryKey) }, "上移"),
@@ -17595,11 +17683,15 @@ function bindTavernFontZoom(node, win) {
 				}
 				function regexRow(script) {
 					const draft = regexDraft(script); const dirty = JSON.stringify(draft) !== JSON.stringify(regexValue(script));
+					if (phoneMode) return h("details", { key: script.regexKey, className: "dsh-tavern-prompt-row role-regex" },
+						h("summary", { className: "dsh-tavern-prompt-regex-head" }, h("span", { className: "dsh-tavern-prompt-role" }, "REGEX"),
+							h("span", { className: "dsh-tavern-prompt-title" }, h("b", null, script.name), h("span", null, script.findRegex || "空查找规则")),
+						h("span", { className: "dsh-tavern-prompt-state " + (script.enabled ? "on" : "off") }, script.enabled ? "保留" : "停用")),
+						h("p", { className: "dsh-tavern-extension-note" }, "手机端不执行预设正则；这里仅显示原文件内容。"));
 					const state = h("button", { type: "button", role: "switch", className: "dsh-tavern-prompt-state is-toggle " + (script.enabled ? "on" : "off"), disabled: busy, title: script.enabled ? "点击停用此正则" : "点击启用此正则", "aria-label": script.name + "启用状态", "aria-checked": script.enabled === true, onClick: function (event) { event.preventDefault(); event.stopPropagation(); togglePresetRegex(script); } });
-					const rowKey = "regex:" + script.regexKey;
-					return h("details", { key: script.regexKey, className: "dsh-tavern-prompt-row role-regex", ...rowToggle(rowKey) },
+						return h("details", { key: script.regexKey, className: "dsh-tavern-prompt-row role-regex" },
 						h("summary", { className: "dsh-tavern-prompt-head dsh-tavern-preset-regex-head" }, h("span", { className: "dsh-tavern-prompt-role" }, "REGEX"), h("span", { className: "dsh-tavern-prompt-title" }, h("b", null, script.name), h("span", null, script.findRegex || "空查找规则")), state),
-						!openRows.has(rowKey) ? null : h("div", { className: "dsh-tavern-prompt-editor" },
+							h("div", { className: "dsh-tavern-prompt-editor" },
 							h("label", { className: "dsh-tavern-prompt-editor-field full" }, "名称", h("input", { type: "text", value: draft.name, disabled: busy, onChange: function (event) { updateRegexDraft(script, { name: event.target.value }); } })),
 							h("label", { className: "dsh-tavern-prompt-editor-field full" }, "查找规则", h("textarea", { value: draft.findRegex, disabled: busy, onChange: function (event) { updateRegexDraft(script, { findRegex: event.target.value }); } })),
 							h("label", { className: "dsh-tavern-prompt-editor-field full" }, "替换内容", h("textarea", { value: draft.replaceString, disabled: busy, onChange: function (event) { updateRegexDraft(script, { replaceString: event.target.value }); } })),
@@ -17617,18 +17709,28 @@ function bindTavernFontZoom(node, win) {
 					h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { setDetailPath(""); setPreset(null); } }, "← 返回预设库"), h("div", { className: "dsh-tavern-status-title" }, preset.title)),
 					h("div", { className: "dsh-tavern-preset-detail" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null,
 						h("div", { className: "dsh-tavern-preset-summary" }, h("b", null, "编辑前／中／后三段预设"), h("p", null, "前、中、后表示这些内容放在提示词的什么位置。点击条目就能修改；拖动左侧手柄可调整顺序或跨段移动，松开后自动保存。"), h("p", null, "保存后可在“本局设置”中选择预设，让已保存的提示词和正则从下一轮生效；这会使提示词缓存失效。"), h("p", null, "预设会影响游玩时的正文生成。DSH 和酒馆的工作方式不同，同一份预设不一定有同样的效果。"), h("p", null, "在卡片模式里引用预设，只是让 Agent 帮你查看或修改它；负责后台工作的 Agent 不使用这些预设。")),
-						h("div", { className: "dsh-tavern-preset-detail-actions" }, h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { exportFile(preset); } }, "导出"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { rename(preset); } }, "重命名"), h("button", { className: "dsh-tavern-btn danger", disabled: busy, onClick: function () { remove(preset); } }, "删除")),
+						h("div", { className: "dsh-tavern-preset-detail-actions" }, phoneMode ? h(React.Fragment, null,
+							h("label", { className: "dsh-tavern-preset-selector" }, h("span", null, "保存方式"), h("select", { value: mobileSaveMode, disabled: busy, onChange: function (event) { setMobileSaveMode(event.target.value); } }, h("option", { value: "copy" }, "另存副本（推荐）"), h("option", { value: "original" }, "修改原件"))),
+							Array.isArray(preset.orderGroups) && preset.orderGroups.length ? h("label", { className: "dsh-tavern-preset-selector" }, h("span", null, "顺序组"), h("select", { value: detailOrderGroup === null ? "" : String(detailOrderGroup), disabled: busy, onChange: function (event) { void loadPreset(preset.path, event.target.value === "" ? null : Number(event.target.value)); } }, h("option", { value: "" }, "跟随文件默认"), preset.orderGroups.map(group => h("option", { key: group.index, value: group.index }, group.label)))) : null,
+							h("button", { className: "dsh-tavern-btn primary", disabled: busy || (catalog.sessionMode !== "story" && catalog.sessionMode !== "script"), onClick: function () { applyPresetToCurrentGame(preset); } }, "应用到本局")) : h(React.Fragment, null,
+							h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { exportFile(preset); } }, "导出"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { rename(preset); } }, "重命名"), h("button", { className: "dsh-tavern-btn danger", disabled: busy, onClick: function () { remove(preset); } }, "删除"))),
 						h("div", { className: "dsh-tavern-preset-section-title" }, "提示词三段 · " + (preset.entries || []).length + " 个源条目"),
 						phaseSection("front", "前段", "放在系统提示词的开头，在 DSH 自带说明和聊天历史之前。适合写模型身份、世界背景和通用规则。", entryGroups.front),
 						phaseSection("middle", "中段", "放进每轮的任务说明里，和这一轮的写作要求一起发给模型。适合写需要每轮提醒的叙事和文风要求。", entryGroups.middle),
 						phaseSection("back", "后段", "放在发给模型的内容最末尾，在本轮输入和任务说明之后。适合最后再强调输出格式、篇幅等要求。", entryGroups.back),
 						entryGroups.unassigned.length ? h("details", { className: "dsh-tavern-preset-unassigned" }, h("summary", null, "未进入三段 · " + entryGroups.unassigned.length + " 项"), h("p", null, "这些条目是人物卡、聊天历史等内容的占位，或没有排进预设的发送顺序，不会作为预设文字发给模型。"), entryGroups.unassigned.map(entryRow)) : null,
-						h("div", { className: "dsh-tavern-preset-section-title" }, "正则脚本 · " + (preset.extractableRegexScripts || []).length), (preset.extractableRegexScripts || []).map(regexRow)));
+						h("div", { className: "dsh-tavern-preset-section-title" }, phoneMode ? "正则脚本（手机不执行） · " + (preset.extractableRegexScripts || []).length : "正则脚本 · " + (preset.extractableRegexScripts || []).length), (preset.extractableRegexScripts || []).map(regexRow)));
 				}
 				return h("div", { className: "dsh-tavern-presets" },
 					h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "预设库"), h("div", { className: "dsh-tavern-question-sub" }, "导入、选择和修改酒馆预设"), h("button", { className: "dsh-tavern-btn primary", disabled: busy, onClick: function () { importInput.current && importInput.current.click(); } }, "导入外部预设"), h("input", { ref: importInput, type: "file", accept: ".json,application/json", style: { display: "none" }, onChange: function (event) { const file = event.target.files && event.target.files[0]; importFile(file); event.target.value = ""; } })),
 					h("div", { className: "dsh-tavern-preset-list" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null,
-						h("label", { className: "dsh-tavern-preset-selector" }, h("span", null, "新游戏默认预设"), h("select", { value: catalog.activePresetPath, disabled: busy, onChange: function (event) { selectPreset(event.target.value); } }, h("option", { value: "" }, "不使用外部预设（默认）"), catalog.presets.filter(function (item) { return item.valid === true && item.recognized === true; }).map(function (item) { return h("option", { key: item.path, value: item.path }, item.title); }))),
+						phoneMode && importPreview ? h("div", { className: "dsh-tavern-preset-summary" },
+							h("b", null, "导入预览：" + importPreview.preview.title),
+							h("p", null, "前 " + importPreview.preview.phases.front.enabledCount + " · 中 " + importPreview.preview.phases.middle.enabledCount + " · 后 " + importPreview.preview.phases.back.enabledCount + "；正则 " + importPreview.preview.regex.count + " 条不执行；预设自带模型参数不生效。"),
+							Array.isArray(importPreview.preview.orderGroups) && importPreview.preview.orderGroups.length ? h("label", { className: "dsh-tavern-preset-selector" }, h("span", null, "顺序组"), h("select", { value: importOrderGroup === null ? "" : String(importOrderGroup), disabled: busy, onChange: function (event) { void refreshImportPreview(event.target.value === "" ? null : Number(event.target.value)); } }, h("option", { value: "" }, "跟随文件默认"), importPreview.preview.orderGroups.map(group => h("option", { key: group.index, value: group.index }, group.label)))) : null,
+							importPreview.preview.diagnostics.length ? h("details", null, h("summary", null, "诊断"), importPreview.preview.diagnostics.map(item => h("p", { key: item.code + ":" + item.message }, "[" + item.severity + "] " + item.message))) : null,
+							h("div", { className: "dsh-tavern-preset-detail-actions" }, h("button", { className: "dsh-tavern-btn primary", disabled: busy, onClick: confirmImportPreset }, "确认导入"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { setImportPreview(null); setImportOrderGroup(null); } }, "取消"))) : null,
+						!phoneMode ? h("label", { className: "dsh-tavern-preset-selector" }, h("span", null, "新游戏默认预设"), h("select", { value: catalog.activePresetPath, disabled: busy, onChange: function (event) { selectPreset(event.target.value); } }, h("option", { value: "" }, "不使用外部预设（默认）"), catalog.presets.filter(function (item) { return item.valid === true && item.recognized === true; }).map(function (item) { return h("option", { key: item.path, value: item.path }, item.title); }))) : h("div", { className: "dsh-tavern-preset-selector" }, h("span", null, "本局预设"), h("b", null, catalog.runtimePreset?.name || "未应用")),
 						h("details", { className: "dsh-tavern-preset-summary dsh-tavern-external-preset-notice dsh-tavern-help" },
 						h("summary", null, h("strong", null, catalog.activePresetPath ? "当前预设：" + catalog.activePresetTitle : "当前使用内置设置"), h("span", null, "使用说明")),
 						h("p", { className: "dsh-tavern-preset-warning" }, h("strong", null, "使用建议："), "一般用内置设置就够了。想改文风或写法，可以在卡片模式里让 Agent 修改人物卡，也可以在游玩时用 Guide 告诉它你的要求。外部预设也会影响模型怎么写，使用前先看看里面写了什么。"),
@@ -17640,7 +17742,7 @@ function bindTavernFontZoom(node, win) {
 					catalog.presets.length ? catalog.presets.map(function (item) {
 						return h("div", { key: item.path, className: "dsh-tavern-preset-row" },
 								h("div", { className: "dsh-tavern-preset-row-head" }, h("button", { className: "dsh-tavern-preset-row-main", disabled: busy, title: "查看并编辑预设", onClick: function () { loadPreset(item.path); } }, h("b", null, item.title), h("span", null, "前 " + Number(item.phaseCounts && item.phaseCounts.front || 0) + " · 中 " + Number(item.phaseCounts && item.phaseCounts.middle || 0) + " · 后 " + Number(item.phaseCounts && item.phaseCounts.back || 0) + " · 正则 " + item.regexCount))),
-							h("div", { className: "dsh-tavern-preset-row-actions" }, h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { loadPreset(item.path); } }, "打开预设 ›"), inCardMode ? h("button", { className: "dsh-tavern-resource-at", disabled: busy, onClick: function () { props.appendMention("preset", item.path, item.title); } }, "在对话中引用") : null)
+							h("div", { className: "dsh-tavern-preset-row-actions" }, h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { loadPreset(item.path); } }, "打开预设 ›"), phoneMode && (catalog.sessionMode === "story" || catalog.sessionMode === "script") ? h("button", { className: "dsh-tavern-btn primary", disabled: busy, onClick: function () { applyPresetToCurrentGame(item); } }, "应用到本局") : null, inCardMode ? h("button", { className: "dsh-tavern-resource-at", disabled: busy, onClick: function () { props.appendMention("preset", item.path, item.title); } }, "在对话中引用") : null)
 						);
 					}) : h("div", { className: "dsh-tavern-status-empty" }, "还没有外部预设。请先导入。")));
 			}
@@ -20727,18 +20829,29 @@ function bindTavernFontZoom(node, win) {
 
         function TavernConversationPreset(props) {
             const h = React.createElement;
+            const askConfirm = useTavernConfirm(props.sessionId);
             const [data, setData] = React.useState(null);
             const [error, setError] = React.useState("");
             const [busy, setBusy] = React.useState(false);
             const [notice, setNotice] = React.useState("");
             async function refresh() {
                 const [catalog, session] = await Promise.all([rpc("listPresets", {}, props.sessionId), rpc("getSession", {}, props.sessionId)]);
-                setData({ presets: catalog.presets || [], current: session.view?.runtimePreset });
+                setData({ presets: catalog.presets || [], current: session.view?.runtimePreset, target: session.view?.dialogueTarget });
             }
             React.useEffect(() => { refresh().catch(err => setError(String(err.message || err))); }, []);
             async function change(path) {
                 setBusy(true); setError(""); setNotice("");
-                try { await rpc("applyConversationPreset", { sessionId: props.sessionId, path }, props.sessionId); await refresh(); setNotice("已保存"); liveTavernView.invalidate(props.sessionId); notifyTavernDataChanged(["presets", "sessions"], "presets"); }
+                try {
+                    if (TAVERN_HARMONY_BASIC) {
+                        const preview = await rpc("previewConversationPreset", { sessionId: props.sessionId, path }, props.sessionId);
+                        const changes = Object.values(preview.preview.phases).flatMap(phase => phase.entries).length;
+                        if (!await askConfirm("应用预设“" + (preview.preview.name || "内置设置") + "”？\n\n" + changes + " 个提示词条目变化；下一轮请求生效，会重建提示词缓存。")) return;
+                        await window.__dshTavernSubmitPhoneDialogueCommand(props.sessionId, "applyConversationPreset", { path, expectedDigest: preview.preview.expectedDigest });
+                    } else {
+                        await rpc("applyConversationPreset", { sessionId: props.sessionId, path }, props.sessionId);
+                    }
+                    await refresh(); setNotice("已保存，下一次请求生效"); liveTavernView.invalidate(props.sessionId); notifyTavernDataChanged(["presets", "sessions"], "presets");
+                }
                 catch (err) { setError(String(err.message || err)); }
                 finally { setBusy(false); }
             }
@@ -20897,6 +21010,7 @@ function bindTavernFontZoom(node, win) {
                         h(TavernConversationPreset, { key: owner + ":preset", sessionId: owner }),
                         h(UserPreferenceProfileTab, { key: owner + ":profile", scope: { sessionId: owner }, conversationOnly: true }),
                         h(TavernStatusBarSetting, { key: owner + ":status", sessionId: owner })),
+                    TAVERN_HARMONY_BASIC ? h(TavernConversationGenerationSettings, { key: owner + ":generation", sessionId: owner }) : null,
                     h(TavernConversationBackgroundModel, { key: owner, sessionId: owner }),
                     h("details", { className: "dsh-local-advanced" }, h("summary", null, "高级"),
                         h(TavernConversationWritingSkills, { key: owner + ":skills", sessionId: owner }),
@@ -20924,6 +21038,95 @@ function bindTavernFontZoom(node, win) {
                     React.createElement("path", { d: "M4 7h3m4 0h9M4 17h9m4 0h3" }),
                     React.createElement("circle", { cx: 9, cy: 7, r: 2 }), React.createElement("circle", { cx: 15, cy: 17, r: 2 })),
                 React.createElement("span", { className: "dsh-tavern-header-action-label" }, "酒馆状态"));
+        }
+
+        function TavernConversationGenerationSettings(props) {
+            const h = React.createElement;
+            const [data, setData] = React.useState(null);
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState("");
+            const [notice, setNotice] = React.useState("");
+            const [foregroundKey, setForegroundKey] = React.useState("");
+            const [foregroundReasoning, setForegroundReasoning] = React.useState("");
+            const [foregroundMaxTokens, setForegroundMaxTokens] = React.useState("");
+            const [candidateMode, setCandidateMode] = React.useState("inherit");
+            const [candidateKey, setCandidateKey] = React.useState("");
+            const [candidateReasoning, setCandidateReasoning] = React.useState("");
+            const [candidateMaxTokens, setCandidateMaxTokens] = React.useState("");
+            async function load() {
+                setError("");
+                try {
+                    const result = await rpc("getConversationGenerationSettings", { sessionId: props.sessionId }, props.sessionId);
+                    setData(result); setForegroundKey(result.settings.foreground.override ? JSON.stringify({ provider: result.settings.foreground.override.provider, model: result.settings.foreground.override.model }) : "");
+                    setForegroundReasoning(result.settings.foreground.override?.reasoningEffort || "");
+                    setForegroundMaxTokens(result.settings.foreground.override?.maxTokens || "");
+                    setCandidateMode(result.settings.candidate.mode === "override" ? "override" : result.settings.candidate.mode === "legacy" ? "legacy" : "inherit");
+                    setCandidateKey(result.settings.candidate.mode === "override" ? JSON.stringify({ provider: result.settings.candidate.override.provider, model: result.settings.candidate.override.model }) : "");
+                    setCandidateReasoning(result.settings.candidate.override?.reasoningEffort || "");
+                    setCandidateMaxTokens(result.settings.candidate.override?.maxTokens || "");
+                } catch (err) { setError(String(err.message || err)); }
+            }
+            React.useEffect(() => { void load(); }, [props.sessionId]);
+            const catalog = data?.modelCatalog || [];
+            const modelOptions = () => catalog.map(group => h("optgroup", { key: group.provider, label: group.providerName || group.provider }, group.models.map(model => h("option", { key: model.id, value: JSON.stringify({ provider: group.provider, model: model.id }) }, model.name || model.id))));
+            const selectionOf = (key, reasoning, maxTokens) => {
+                if (!key) return null;
+                const selection = JSON.parse(key);
+                if (reasoning) selection.reasoningEffort = reasoning;
+                const tokens = Number(maxTokens);
+                if (String(maxTokens).trim() && (!Number.isSafeInteger(tokens) || tokens <= 0)) throw new Error("输出长度必须是正整数");
+                if (String(maxTokens).trim()) selection.maxTokens = tokens;
+                return selection;
+            };
+            async function save() {
+                if (busy || !data) return;
+                if (candidateMode === "override" && !candidateKey) { setError("请选择候选模型，或改为继承前台。"); return; }
+                setBusy(true); setError(""); setNotice("");
+                try {
+                    const payload = {
+                        foreground: foregroundKey ? selectionOf(foregroundKey, foregroundReasoning, foregroundMaxTokens) : null,
+                        candidate: candidateMode === "inherit" ? "inherit" : candidateMode === "legacy" ? null : selectionOf(candidateKey, candidateReasoning, candidateMaxTokens)
+                    };
+                    await window.__dshTavernSubmitPhoneDialogueCommand(props.sessionId, "setConversationGenerationSettings", payload);
+                    await load(); setNotice("已保存，下一次请求生效");
+                    liveTavernView.invalidate(props.sessionId);
+                } catch (err) { setError(String(err.message || err)); }
+                finally { setBusy(false); }
+            }
+            const reasoningOptions = efforts => efforts.map(item => h("option", { key: item.id, value: item.id }, item.name || item.id));
+            function useSelectedModelDetails(key) {
+                const [state, setState] = React.useState(null);
+                React.useEffect(() => {
+                    let active = true;
+                    if (key) rpc("getMobileGenerationModelDetails", JSON.parse(key), props.sessionId).then(result => {
+                        if (active) setState({ key, details: result.details });
+                    }, err => { if (active) setError(String(err.message || err)); });
+                    return () => { active = false; };
+                }, [key, props.sessionId]);
+                return state?.key === key ? state.details : null;
+            }
+            const foregroundDetails = useSelectedModelDetails(foregroundKey);
+            const candidateDetails = useSelectedModelDetails(candidateKey);
+            const foregroundEfforts = foregroundDetails?.reasoning?.efforts || [];
+            const candidateEfforts = candidateDetails?.reasoning?.efforts || [];
+            return h("section", { className: "dsh-local-section" }, h("h3", null, "生成模型"),
+                h("p", { className: "dsh-tavern-settings-desc" }, "仅本局生效。预设自带的模型参数不会自动应用；清除覆盖后恢复本局覆盖前的继承值。"),
+                h("label", null, "前台正文", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局前台模型", value: foregroundKey, disabled: busy, onChange: event => { setForegroundKey(event.target.value); setForegroundReasoning(""); setForegroundMaxTokens(""); } },
+                    h("option", { value: "" }, "跟随当前默认"), modelOptions())),
+                foregroundKey ? h("label", null, "前台推理强度", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局前台推理强度", value: foregroundReasoning, disabled: busy || !foregroundEfforts.length, onChange: event => setForegroundReasoning(event.target.value) },
+                    h("option", { value: "" }, "模型默认"), reasoningOptions(foregroundEfforts))) : null,
+                foregroundKey ? h("label", null, "前台输出长度", h("input", { type: "number", min: 1, step: 1, inputMode: "numeric", placeholder: foregroundDetails?.defaultMaxTokens || "模型默认", value: foregroundMaxTokens, disabled: busy, onChange: event => setForegroundMaxTokens(event.target.value) })) : null,
+                h("label", null, "候选项", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局候选模型模式", value: candidateMode, disabled: busy, onChange: event => { setCandidateMode(event.target.value); setCandidateReasoning(""); setCandidateMaxTokens(""); } },
+                    h("option", { value: "inherit" }, "继承前台"),
+                    data?.settings.candidate.mode === "legacy" ? h("option", { value: "legacy" }, "保留原有后台配置") : null,
+                    h("option", { value: "override" }, "单独指定"))),
+                candidateMode === "override" ? h("label", null, "候选模型", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局候选模型", value: candidateKey, disabled: busy, onChange: event => { setCandidateKey(event.target.value); setCandidateReasoning(""); setCandidateMaxTokens(""); } }, h("option", { value: "" }, "请选择"), modelOptions())) : null,
+                candidateMode === "override" && candidateKey ? h("label", null, "候选推理强度", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局候选推理强度", value: candidateReasoning, disabled: busy || !candidateEfforts.length, onChange: event => setCandidateReasoning(event.target.value) }, h("option", { value: "" }, "模型默认"), reasoningOptions(candidateEfforts))) : null,
+                candidateMode === "override" && candidateKey ? h("label", null, "候选输出长度", h("input", { type: "number", min: 1, step: 1, inputMode: "numeric", placeholder: candidateDetails?.defaultMaxTokens || "模型默认", value: candidateMaxTokens, disabled: busy, onChange: event => setCandidateMaxTokens(event.target.value) })) : null,
+                h("p", { className: "dsh-tavern-settings-desc" }, "当前生效：前台 " + (data?.settings.foreground.effective?.provider || "未知") + " / " + (data?.settings.foreground.effective?.model || "未知") + "；候选 " + (data?.settings.candidate.effective?.provider || "未知") + " / " + (data?.settings.candidate.effective?.model || "未知") + "。"),
+                h("button", { className: "dsh-tavern-btn primary", disabled: busy || !data, onClick: save }, busy ? "保存中…" : "保存本局生成设置"),
+                error ? h("p", { role: "alert" }, "保存失败：" + error) : null,
+                notice ? h("p", { role: "status" }, notice) : null);
         }
 
         function TavernConversationBackgroundModel(props) {
@@ -20986,7 +21189,7 @@ function bindTavernFontZoom(node, win) {
                 h("span", null, title, h("span", { className: "dsh-tavern-settings-desc" }, description)),
                 h("input", { type: "checkbox", role: "switch", "aria-label": title, checked, disabled: !loaded || busy, onChange: event => save(patch(event.target.checked)) }));
             return h("div", { className: "dsh-local-runtime" },
-                h("section", { className: "dsh-local-section" }, h("h3", null, "模型"),
+                !TAVERN_HARMONY_BASIC ? h("section", { className: "dsh-local-section" }, h("h3", null, "模型"),
                     h("p", { className: "dsh-tavern-settings-desc" }, "下一次后台任务生效。建议 High 推理强度；Max 容易过度思考、增加等待。"),
                     h("label", null, "后台模型", h("select", { "aria-label": "本局后台模型", className: "dsh-tavern-settings-select", value: key, disabled: !loaded || busy, onChange: event => { return save({ backgroundModel: event.target.value ? JSON.parse(event.target.value) : null }); } },
                         h("option", { value: "" }, "跟随前台"),
@@ -20999,7 +21202,8 @@ function bindTavernFontZoom(node, win) {
                         !imageKnown ? h("option", { value: imageKey }, backgroundModelLabel(imageSelection, catalog) + "（当前不可用）") : null,
                         modelOptions())) : null,
                     features.sceneImagesAvailable && imageKey ? h("label", null, "生图推理强度", h("select", { "aria-label": "本局生图 Agent 推理强度", className: "dsh-tavern-settings-select", value: imageSelection?.reasoningEffort || "", disabled: !imageEfforts.length || busy, onChange: event => { const next = { ...imageSelection }; if (event.target.value) next.reasoningEffort = event.target.value; else delete next.reasoningEffort; return save({ imageModel: next }); } },
-                        h("option", { value: "" }, "模型默认"), imageEfforts.map(item => h("option", { key: item.id, value: item.id }, item.name || item.id)))) : null),
+                        h("option", { value: "" }, "模型默认"), imageEfforts.map(item => h("option", { key: item.id, value: item.id }, item.name || item.id)))) : null)
+                : null,
                 h("section", { className: "dsh-local-section" }, h("h3", null, "功能"),
                     features.mvuCard ? toggle("variables", "变量结算", "关闭后变量和状态栏不再更新。", tasks.variables, checked => ({ backgroundTasks: { variables: checked } })) : null,
                     toggle("posture", "人物姿势", "每轮总结人物的位置、动作和姿势，供前台保持一致。", tasks.posture, checked => ({ backgroundTasks: { posture: checked } })),

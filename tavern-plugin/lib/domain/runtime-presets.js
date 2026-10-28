@@ -355,12 +355,12 @@ export function createRuntimePresetModule(options = {}) {
     }
   }
 
-  async function buildFullSnapshot(activePath, current) {
+  async function buildFullSnapshot(activePath, current, options = {}) {
     if (activePath === '') return null
     try {
       const available = new Set(await listPaths())
       if (!available.has(activePath)) throw new Error('预设已不存在：' + activePath)
-      const preset = await readPreset(activePath)
+      const preset = await readPreset(activePath, { ...(Number.isSafeInteger(options.orderGroupIndex) ? { orderGroupIndex: options.orderGroupIndex } : {}), ...(typeof options.sourceText === 'string' ? { sourceText: options.sourceText } : {}) })
       if (!preset || preset.valid !== true || preset.recognized !== true) throw new Error('预设无法读取：' + activePath)
       const draft = preset.dshPreset && typeof preset.dshPreset === 'object' ? preset.dshPreset : null
       const entries = Array.isArray(preset.entries) ? preset.entries : []
@@ -383,8 +383,23 @@ export function createRuntimePresetModule(options = {}) {
         phaseEntries[phase].push(projected)
         sources.push(Object.assign({ phase }, projected.source))
       }
-      const document = await readPresetDocument(activePath)
-      const regexScripts = runtimeRegexScripts(preset, document).filter(function (script) {
+      let document = typeof options.sourceText === 'string' ? JSON.parse(options.sourceText) : await readPresetDocument(activePath)
+      let compatibilityPreset = preset
+      if (options.staticOnly === true) {
+        // The phone snapshot records effective static prompt text only. Source regex
+        // definitions remain in the library file but never enter execution or backup.
+        // Only static prompt structure is portable. Do not copy arbitrary source
+        // metadata (which may include credentials) into a per-game snapshot.
+        const pick = (value, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]))
+        document = {
+          prompts: (document.prompts || []).map(entry => pick(entry, ['identifier','name','content','role','enabled','marker','system_prompt','forbid_overrides','injection_position','injection_depth','injection_order'])),
+          prompt_order: (document.prompt_order || []).map(group => ({ ...pick(group, ['character_id']), order: (group.order || []).map(entry => pick(entry, ['identifier','enabled'])) }))
+        }
+        compatibilityPreset = { ...pick(preset, ['revision','path','title','conversionStatus','warning','error','valid','recognized','promptCount','enabledCount','orderGroupIndex','conversionDiagnostics','entries','rootKeys']),
+          regexScripts: [], regexCount: 0, enabledRegexCount: 0,
+          dshPreset: preset.dshPreset ? { ...preset.dshPreset, regex: [] } : null }
+      }
+      const regexScripts = options.staticOnly === true ? [] : runtimeRegexScripts(preset, document).filter(function (script) {
         return script.enabled !== false && String(script.findRegex || '') !== ''
       }).map(function (script) { return Object.assign({}, script, { enabled: true }) })
       const front = phaseValue(phaseEntries.front)
@@ -393,7 +408,7 @@ export function createRuntimePresetModule(options = {}) {
       const result = {
         presetPath: activePath,
         presetName: preset.title,
-        compatibilityPreset: preset,
+        compatibilityPreset,
         compatibilityPresetDocument: document,
         front,
         middle,
@@ -404,7 +419,7 @@ export function createRuntimePresetModule(options = {}) {
         regexSources: regexScripts.map(function (script) { return { path: activePath, regexKey: script.regexKey, id: script.id, name: script.name } }),
         createdAt: now()
       }
-      result.digest = createHash('sha256').update(JSON.stringify({ front, middle, back, regexScripts, compatibilityPreset: preset, compatibilityPresetDocument: document })).digest('hex')
+      result.digest = createHash('sha256').update(JSON.stringify({ front, middle, back, regexScripts, compatibilityPreset, compatibilityPresetDocument: document })).digest('hex')
       if (current.lastError !== null) await mutate(function (latest) { latest.lastError = null; return latest })
       return result
     } catch (error) {
@@ -414,14 +429,15 @@ export function createRuntimePresetModule(options = {}) {
     }
   }
 
-  async function fullSnapshot(requestedPath) {
+  async function fullSnapshot(requestedPath, options = {}) {
     const current = await state()
     const activePath = typeof requestedPath === 'string' && requestedPath !== '' ? requestedPath : current.activePreset
-    if (pendingFullSnapshots.has(activePath)) return await pendingFullSnapshots.get(activePath)
-    const operation = buildFullSnapshot(activePath, current)
-    pendingFullSnapshots.set(activePath, operation)
+    const cacheKey = JSON.stringify([activePath, Number.isSafeInteger(options.orderGroupIndex) ? options.orderGroupIndex : null, options.staticOnly === true, typeof options.sourceText === 'string' ? createHash('sha256').update(options.sourceText).digest('hex') : null])
+    if (pendingFullSnapshots.has(cacheKey)) return await pendingFullSnapshots.get(cacheKey)
+    const operation = buildFullSnapshot(activePath, current, options)
+    pendingFullSnapshots.set(cacheKey, operation)
     try { return await operation }
-    finally { if (pendingFullSnapshots.get(activePath) === operation) pendingFullSnapshots.delete(activePath) }
+    finally { if (pendingFullSnapshots.get(cacheKey) === operation) pendingFullSnapshots.delete(cacheKey) }
   }
 
   async function prepareFullSnapshot() {

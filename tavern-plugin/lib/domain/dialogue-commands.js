@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { sessionEvents } from './session-events.js'
 
-const KINDS = new Set(['saveBodyEdit','regenBody','rollbackTurn','undoRollbackTurn','replayTurn','compactContext','restoreContext'])
+const KINDS = new Set(['saveBodyEdit','regenBody','rollbackTurn','undoRollbackTurn','replayTurn','compactContext','restoreContext','applyConversationPreset','setConversationGenerationSettings'])
 const TERMINAL = new Set(['completed','failed','interrupted'])
 function assertRequestId(requestId) {
   if(typeof requestId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(requestId) ||
@@ -12,7 +12,8 @@ function assertRequestId(requestId) {
 const COMMITS = {
   saveBodyEdit: ['foreground.body-edit'], regenBody: ['foreground.regen-commit'],
   rollbackTurn: ['rollback','rollback.interrupted'], undoRollbackTurn: ['rollback.undo'],
-  compactContext: ['compaction.mobile'], restoreContext: ['compaction.restore']
+  compactContext: ['compaction.mobile'], restoreContext: ['compaction.restore'],
+  applyConversationPreset: ['preset.apply-conversation'], setConversationGenerationSettings: ['generation-settings.mobile']
 }
 function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -44,11 +45,15 @@ function recordOf(chat,requestId) {
 }
 const publicRecord = record => record && { requestId:record.requestId,kind:record.kind,status:record.status,resultId:record.resultId,error:record.error || '' }
 
+export function dialogueBodyIdentity(last) {
+  return digest(last ? [last.id||'',last.role,last.sourceText??last.text??'',last.swipeId||0] : [])
+}
+
 export function dialogueTarget(chat, session) {
   const last = chat.messages?.at(-1)
   return { chatId:chat.id,sessionId:chat.sessionId,branchId:chat.timeline?.branchId || '',revision:Number(chat.timeline?.revision)||0,
     commandRevision:Number(chat.dialogueRevision)||0,turn:Number(last?.turn)||0,messageCount:chat.messages?.length || 0,
-    body:digest(last ? [last.id||'',last.role,last.sourceText??last.text??'',last.swipeId||0] : []),
+    body:chat.mobileDialogueTargetBody || dialogueBodyIdentity(last),
     nativeSeq:session ? sessionEvents(session).length : 0 }
 }
 

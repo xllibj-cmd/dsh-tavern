@@ -192,6 +192,45 @@ export function createPresetEditor(options = {}) {
     await writeText(loaded.normalized, JSON.stringify(next, null, 2))
   }
 
+  /** Prepare one phone preset edit without publishing it. A copy is written only
+   * after the complete edited document has passed the same static inspection. */
+  async function prepareEdit(path, request = {}) {
+    const loaded = await load(path)
+    const inspected = inspectPreset(loaded.text, loaded.normalized, request)
+    if (!inspected.valid || !inspected.recognized) throw new Error(inspected.error || '预设没有可编辑的 prompts 结构')
+    const next = clone(loaded.document)
+    const changed = []
+    if (request.entryPatch) {
+      changed.push(...applyOperations(next, entryOperations(inspected, request.entryPatch.entryKey, request.entryPatch.patch)))
+    }
+    if (request.move) {
+      const { entryKey, phase, beforeEntryKey } = request.move
+      if (createHash('sha256').update(loaded.text).digest('hex') !== request.revision) throw new Error('预设已变化，请重新打开后再编辑')
+      if (!['front', 'middle', 'back'].includes(phase)) throw new Error('无效的预设分段')
+      const converted = previewPresetConversion(loaded.text, loaded.normalized, request)
+      const entry = inspected.entries.find(item => item.entryKey === entryKey)
+      const sourceIndex = entry?.sourcePromptIndex
+      const phases = converted.phases
+      const row = ['front', 'middle', 'back'].flatMap(key => phases?.[key] || []).find(item => item.sourceIndex === sourceIndex)
+      if (!row || row.type !== 'text') throw new Error('只能移动三段中的提示词条目')
+      const before = beforeEntryKey ? inspected.entries.find(item => item.entryKey === beforeEntryKey) : null
+      if (beforeEntryKey && (!before || !phases[phase].some(item => item.sourceIndex === before.sourcePromptIndex))) throw new Error('目标条目已变化，请重新打开预设')
+      if (beforeEntryKey === entryKey) throw new Error('预设条目不能移动到自己之前')
+      for (const key of ['front', 'middle', 'back']) phases[key] = phases[key].filter(item => item !== row)
+      const index = before ? phases[phase].findIndex(item => item.sourceIndex === before.sourcePromptIndex) : phases[phase].length
+      phases[phase].splice(index, 0, row)
+      const layout = Object.fromEntries(['front', 'middle', 'back'].map(key => [key, phases[key].map(item => ({ sourceIndex: item.sourceIndex, identifier: item.identifier }))]))
+      if (next.dsh_tavern !== undefined && (next.dsh_tavern === null || typeof next.dsh_tavern !== 'object' || Array.isArray(next.dsh_tavern))) throw new Error('预设 dsh_tavern 扩展格式无效')
+      next.dsh_tavern = { ...next.dsh_tavern, promptLayout: layout }
+      changed.push('/dsh_tavern/promptLayout')
+    }
+    if (request.entryPatch && request.move) throw new Error('一次预设编辑只能包含一个条目修改或移动')
+    const text = JSON.stringify(next, null, 2)
+    const nextInspected = inspectPreset(text, loaded.normalized, request)
+    if (!nextInspected.valid) throw new Error(nextInspected.error || '修改后的预设无效')
+    return { path: loaded.normalized, text, changed }
+  }
+
   async function updateRegex(path, regexKey, patch) {
     if (typeof inspectRegexScripts !== 'function') throw new Error('Preset Editor 缺少正则编辑 adapter')
     const input = typeof patch === 'boolean' ? { enabled: patch } : (patch !== null && typeof patch === 'object' && !Array.isArray(patch) ? patch : {})
@@ -217,6 +256,7 @@ export function createPresetEditor(options = {}) {
   }
 
   return Object.freeze({ read,
+    prepareEdit,
     update: (path, operations) => mutate(path, normalized => update(normalized, operations)),
     updateEntry: (path, key, patch) => mutate(path, normalized => updateEntry(normalized, key, patch)),
     updateRegex: (path, key, patch) => mutate(path, normalized => updateRegex(normalized, key, patch)),

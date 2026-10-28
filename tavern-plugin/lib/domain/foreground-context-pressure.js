@@ -1,10 +1,11 @@
+import { applyGenerationConfig } from './mobile-generation-settings.js'
 /** Match the host's next-request route, including defaults before the first header. */
-export async function measureForegroundPressure({ agent, signal, pendingMessages = [], projections, defaultModel, llm, meter }) {
+export async function measureForegroundPressure({ agent, signal, pendingMessages = [], projections, defaultModel, llm, meter, generationOverride }) {
   if (!agent) return null
   const previous = agent.session.requestHeader()
   let state
   try { state = projections?.stateOf(agent.session, 'modelSelection') } catch {}
-  const target = state?.pending ?? previous?.config ?? state?.lastUsed ?? defaultModel?.currentSelection()
+  const target = applyGenerationConfig(state?.pending ?? previous?.config ?? state?.lastUsed ?? defaultModel?.currentSelection() ?? {}, generationOverride)
   if (!target?.provider || !target?.model) return null
   let info
   try { info = await llm.resolveModelInfo(target.provider, target.model, signal) }

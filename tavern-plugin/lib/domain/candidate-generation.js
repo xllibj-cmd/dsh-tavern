@@ -13,6 +13,7 @@ function candidateBaseline(chat) {
   const fields = ['mode', 'requestMode', 'cardPath', 'cardContextRevision', 'backgroundConfigVersion',
     'backgroundModelSelection', 'backgroundModelRevision', 'backgroundTasks', 'webSearchEnabled',
     'guides', 'posture', 'macroState', 'variables', 'runtimePresetPath', 'runtimePresetSnapshot',
+    'mobileGenerationSettings', 'generationConfigRevision',
     'openingWorldbookSnapshot', 'promptTemplateInput', 'promptTemplateInitialVariables', 'worldBookRandomState']
   return JSON.stringify([fields.map(key => chat?.[key]), (chat?.messages || []).map(message =>
     [message.role, message.turn, message.text, message.sourceText, message.projectionText])])
@@ -408,6 +409,7 @@ export function createCandidateGenerator(options) {
       systemPromptText: context.systemPromptText,
       postHistoryText: context.postHistoryText,
       messages,
+      ...(mobileBasic && Number.isSafeInteger(selection?.maxTokens) ? { maxTokens: selection.maxTokens } : {}),
       persistent: !mobileBasic,
       persistentSessionId,
       ...(!mobileBasic ? { rewindTo: participantRequest.rewindTo } : {}),

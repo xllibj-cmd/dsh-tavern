@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { createDurableFilePromotion } from '../durable-file-promotion.js'
 import { createResourceMutationJournal } from './resource-mutation-journal.js'
 import { inspectPreset } from './preset-reading.js'
@@ -179,14 +179,20 @@ export function createFileResourceStore(options = {}) {
     await writeFile(target, data)
   }
 
-  async function writeWorking(relative, data) {
+  async function writeWorking(relative, data, options = {}) {
     const normalized = normalizeResourcePath(relative)
     const target = absolute(normalized)
-    if (!operationScope.getStore()) return durableFiles.write(target, data)
-    return serializeWorldBookMutation(() => mutations.run('edit-resource:' + normalized, async plan => {
-      await plan.write(target, data)
-      await stageOperationReceipt(plan, normalized)
-    }))()
+    return serializeWorldBookMutation(async () => {
+      if (options.expectedDigest !== undefined) {
+        const current = await readFile(target)
+        if (createHash('sha256').update(current).digest('hex') !== options.expectedDigest) throw Object.assign(new Error('预设已变化，拒绝覆盖，请刷新后核对'), { code: 'MOBILE_RESOURCE_STALE' })
+      }
+      if (!operationScope.getStore()) return durableFiles.write(target, data)
+      return mutations.run('edit-resource:' + normalized, async plan => {
+        await plan.write(target, data)
+        await stageOperationReceipt(plan, normalized)
+      })
+    })()
   }
 
   async function originalCardName(normalized) {
@@ -631,6 +637,18 @@ export function createFileResourceStore(options = {}) {
       const stem = path.posix.basename(normalizedCard, path.posix.extname(normalizedCard))
       if (await scriptForCard(normalizedCard)) throw new Error('人物卡已经绑定剧本，请先删除原剧本')
       relative = 'scripts/' + stem + '/' + name
+    }
+    if (operationScope.getStore() && kind === 'preset') {
+      // importText is already exported through serializeWorldBookMutation; an inner
+      // queue would wait for itself. The resource pair and its operation proof are
+      // still one journal transaction.
+      if (await exists(absolute(relative)) || await exists(absolute(relative, true))) throw new Error('文件已存在: ' + relative)
+      await mutations.run('import-preset:' + relative, async plan => {
+        await plan.write(absolute(relative, true), originalData)
+        await plan.write(absolute(relative), text)
+        await stageOperationReceipt(plan, relative)
+      })
+      return relative
     }
     await writeNew(absolute(relative, true), originalData)
     try { await writeNew(absolute(relative), text) } catch (error) { await rm(absolute(relative, true), { force: true }); throw error }

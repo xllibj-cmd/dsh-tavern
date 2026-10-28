@@ -12,6 +12,7 @@ const SECTIONS = Object.freeze([
   Object.freeze({ id: 'guide', title: '本局 Guide' }),
   Object.freeze({ id: 'preference', title: '长期偏好' }),
   Object.freeze({ id: 'worldbook', title: '静态世界书' }),
+  Object.freeze({ id: 'preset', title: '本局预设' }),
   Object.freeze({ id: 'summary', title: '历史摘要/压缩' }),
   Object.freeze({ id: 'retained', title: '保留原文轮数' }),
   Object.freeze({ id: 'unclassified', title: '未分类' })
@@ -21,7 +22,10 @@ const STABLE_SECTION_SOURCES = Object.freeze({
   'tavern:character-card': 'card',
   'tavern:card-system-prompt': 'card',
   'tavern:user-preference': 'preference',
-  'tavern:constant-worldbook': 'worldbook'
+  'tavern:constant-worldbook': 'worldbook',
+  'tavern:runtime-preset-front': 'preset',
+  'tavern:runtime-preset-middle': 'preset',
+  'tavern:runtime-preset-back': 'preset'
 })
 
 function str(value) {

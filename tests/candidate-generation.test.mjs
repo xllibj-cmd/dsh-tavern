@@ -25,7 +25,7 @@ function script() {
   }
 }
 
-function harness({ mode = 'story', outputs, initialCandidates, initialCandidateAgent, initialSettleStatus, messages, initialScriptCursor = 0, initialScriptEnded = false, scriptData, cardData, macroState, waitUntilSettled, writeChatHook, modelSelection, planHook, worldBookContext }) {
+function harness({ mode = 'story', outputs, initialCandidates, initialCandidateAgent, initialSettleStatus, messages, initialScriptCursor = 0, initialScriptEnded = false, scriptData, cardData, macroState, waitUntilSettled, writeChatHook, modelSelection, planHook, worldBookContext, mobileBasic = false }) {
   const continuity = createScriptContinuity()
   const activeScript = scriptData || script()
   let scriptState = mode === 'script' ? continuity.start(activeScript, initialScriptCursor) : null
@@ -51,6 +51,7 @@ function harness({ mode = 'story', outputs, initialCandidates, initialCandidateA
       turnContext: options.turnContext,
       messages: structuredClone(options.messages),
       tools: structuredClone(options.tools || []),
+      selection: structuredClone(options.selection || null),
       maxTokens: options.maxTokens,
       persistent: options.persistent,
       persistentSessionId: options.persistentSessionId,
@@ -109,6 +110,7 @@ function harness({ mode = 'story', outputs, initialCandidates, initialCandidateA
     }
   }
   const candidates = createCandidateGenerator({
+    mobileBasic,
     store, model, planner, prompt, scripts: continuity, worldBookContext,
     characterDesign: { async execute() { return JSON.stringify({ ok: true }) } },
     async stableWorldBookContext(currentChat, currentCard) {
@@ -220,4 +222,31 @@ await assert.rejects(candidate.generate({sessionId:'s',messageId:'old-message'})
 assert.equal(sawContext, undefined)
 assert.equal(saved.candidates, undefined)
 assert.equal(Object.keys(saved.timeline.operations).length, 0)
+})
+
+
+test('手机候选使用本局候选覆盖；生成准备后配置变化使候选作废', async () => {
+  const run = harness({
+    mobileBasic: true,
+    outputs: [JSON.stringify({ choices: storyChoices })],
+    modelSelection(chat) {
+      if (chat?.mobileGenerationSettings?.candidate) return chat.mobileGenerationSettings.candidate
+      return { provider: 'test', model: 'foreground' }
+    }
+  })
+  run.mutateChat(chat => {
+    chat.mobileGenerationSettings = { schema: 1, foreground: { provider: 'test', model: 'foreground' }, candidate: { provider: 'test', model: 'candidate', maxTokens: 321 } }
+    chat.generationConfigRevision = 1
+  })
+  const prepared = await run.candidates.prepare({ sessionId: 'session-1', messageId: 'message-mobile-config', requestId: 'mobile-config' })
+  run.mutateChat(chat => {
+    chat.mobileGenerationSettings.candidate.maxTokens = 222
+    chat.generationConfigRevision = 2
+  })
+  await assert.rejects(prepared.execute(), /剧情或候选配置已变化/)
+  assert.equal(run.modelCalls(), 0)
+  const fresh = await run.candidates.generate({ sessionId: 'session-1', messageId: 'message-mobile-config-2', requestId: 'mobile-config-2' })
+  assert.equal(fresh.choices.length, 5)
+  assert.deepEqual(run.modelRequests.at(-1).selection, { provider: 'test', model: 'candidate', maxTokens: 222 })
+  assert.equal(run.modelRequests.at(-1).maxTokens, 222)
 })

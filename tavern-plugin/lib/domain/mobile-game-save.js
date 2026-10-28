@@ -361,6 +361,10 @@ function nativeTurnMap(value, path) {
 }
 // Pure presentation/context references: never import bodyEdit or request receipts.
 const nativeAnchor = record({ turn: positiveInteger, input: integer, reply: integer }, ['turn', 'input', 'reply'])
+const generationOverride = record({ ...fields('provider model reasoningEffort', string), maxTokens: positiveInteger }, ['provider', 'model'])
+const generationCandidate = (value, path) => value === 'inherit' ? value : generationOverride(value, path)
+const generationSettings = record({ schema: oneOf(1), foreground: nullable(generationOverride),
+  candidate: nullable(generationCandidate), foregroundBase: nullable(generationOverride), updatedAt: number }, ['schema'])
 const state = record({ id: string, sessionId: string, cardPath: string, cardName: string, mode: string,
   _storageRevision: number, title: string,
   guides: list(record({ id: string, text: string, createdAt: number }, ['id','text'])),
@@ -370,6 +374,7 @@ const state = record({ id: string, sessionId: string, cardPath: string, cardName
   ...fields('cardContextSnapshot cardContentDigest worldbookLibraryDigest preparedWorldBookContext', string),
   cardDefinitionSnapshot: nullable(cardSnapshot), openingWorldbookSnapshot: nullable(openingBook),
   runtimePresetSnapshot: nullable(staticPreset), runtimePresetPath: string,
+  mobileGenerationSettings: nullable(generationSettings), generationConfigRevision: integer,
   preparedWorldBook: nullable(preparedBook), lastWorldBookRecall: nullable(preparedBook),
   variables: emptyObject, mvu: record({ enabled: oneOf(false) }, ['enabled']),
   regeneratedDshTurns: nativeTurnMap, suppressedDshTurns: list(positiveInteger),
@@ -594,7 +599,7 @@ export function buildMobileGameSave(input, { integrity = true, ...options } = {}
   const manifest = parseJson(files.get('manifest.json').toString('utf8'), 'manifest')
   // v2 adds local Guide/preference snapshots. Installed v25 rejects this
   // metadata version rather than silently dropping those fields.
-  manifest.mobileProjection = { version: 2, warnings: projected.warnings }
+  manifest.mobileProjection = { version: 3, warnings: projected.warnings }
   if (integrity) manifest.integrity = { algorithm: 'sha256', manifestSha256: sha256(JSON.stringify(manifest)),
     entries: [...files].filter(([path]) => path !== 'manifest.json').map(([path, data]) => ({ path, bytes: data.length, sha256: sha256(data) })) }
   files.set('manifest.json', Buffer.from(JSON.stringify(manifest)))
@@ -736,7 +741,7 @@ export function readMobileGameSave(bytes, { requireIntegrity = false, tavernVers
   const input = readGameSave(bytes, { tavernVersion })
   for (const key of ['plugins', 'script', 'scene']) if (input[key] === null) delete input[key]
   if (manifest.mobileProjection !== undefined) {
-    const metadata = record({ version: oneOf(1, 2), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
+    const metadata = record({ version: oneOf(1, 2, 3), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
     input.warnings = metadata.warnings
   }
   const projected = validateMobileGameSave(input, options)

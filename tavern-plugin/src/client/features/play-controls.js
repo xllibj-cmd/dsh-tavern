@@ -965,18 +965,29 @@
 
         function TavernConversationPreset(props) {
             const h = React.createElement;
+            const askConfirm = useTavernConfirm(props.sessionId);
             const [data, setData] = React.useState(null);
             const [error, setError] = React.useState("");
             const [busy, setBusy] = React.useState(false);
             const [notice, setNotice] = React.useState("");
             async function refresh() {
                 const [catalog, session] = await Promise.all([rpc("listPresets", {}, props.sessionId), rpc("getSession", {}, props.sessionId)]);
-                setData({ presets: catalog.presets || [], current: session.view?.runtimePreset });
+                setData({ presets: catalog.presets || [], current: session.view?.runtimePreset, target: session.view?.dialogueTarget });
             }
             React.useEffect(() => { refresh().catch(err => setError(String(err.message || err))); }, []);
             async function change(path) {
                 setBusy(true); setError(""); setNotice("");
-                try { await rpc("applyConversationPreset", { sessionId: props.sessionId, path }, props.sessionId); await refresh(); setNotice("已保存"); liveTavernView.invalidate(props.sessionId); notifyTavernDataChanged(["presets", "sessions"], "presets"); }
+                try {
+                    if (TAVERN_HARMONY_BASIC) {
+                        const preview = await rpc("previewConversationPreset", { sessionId: props.sessionId, path }, props.sessionId);
+                        const changes = Object.values(preview.preview.phases).flatMap(phase => phase.entries).length;
+                        if (!await askConfirm("应用预设“" + (preview.preview.name || "内置设置") + "”？\n\n" + changes + " 个提示词条目变化；下一轮请求生效，会重建提示词缓存。")) return;
+                        await window.__dshTavernSubmitPhoneDialogueCommand(props.sessionId, "applyConversationPreset", { path, expectedDigest: preview.preview.expectedDigest });
+                    } else {
+                        await rpc("applyConversationPreset", { sessionId: props.sessionId, path }, props.sessionId);
+                    }
+                    await refresh(); setNotice("已保存，下一次请求生效"); liveTavernView.invalidate(props.sessionId); notifyTavernDataChanged(["presets", "sessions"], "presets");
+                }
                 catch (err) { setError(String(err.message || err)); }
                 finally { setBusy(false); }
             }
@@ -1135,6 +1146,7 @@
                         h(TavernConversationPreset, { key: owner + ":preset", sessionId: owner }),
                         h(UserPreferenceProfileTab, { key: owner + ":profile", scope: { sessionId: owner }, conversationOnly: true }),
                         h(TavernStatusBarSetting, { key: owner + ":status", sessionId: owner })),
+                    TAVERN_HARMONY_BASIC ? h(TavernConversationGenerationSettings, { key: owner + ":generation", sessionId: owner }) : null,
                     h(TavernConversationBackgroundModel, { key: owner, sessionId: owner }),
                     h("details", { className: "dsh-local-advanced" }, h("summary", null, "高级"),
                         h(TavernConversationWritingSkills, { key: owner + ":skills", sessionId: owner }),
@@ -1162,6 +1174,95 @@
                     React.createElement("path", { d: "M4 7h3m4 0h9M4 17h9m4 0h3" }),
                     React.createElement("circle", { cx: 9, cy: 7, r: 2 }), React.createElement("circle", { cx: 15, cy: 17, r: 2 })),
                 React.createElement("span", { className: "dsh-tavern-header-action-label" }, "酒馆状态"));
+        }
+
+        function TavernConversationGenerationSettings(props) {
+            const h = React.createElement;
+            const [data, setData] = React.useState(null);
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState("");
+            const [notice, setNotice] = React.useState("");
+            const [foregroundKey, setForegroundKey] = React.useState("");
+            const [foregroundReasoning, setForegroundReasoning] = React.useState("");
+            const [foregroundMaxTokens, setForegroundMaxTokens] = React.useState("");
+            const [candidateMode, setCandidateMode] = React.useState("inherit");
+            const [candidateKey, setCandidateKey] = React.useState("");
+            const [candidateReasoning, setCandidateReasoning] = React.useState("");
+            const [candidateMaxTokens, setCandidateMaxTokens] = React.useState("");
+            async function load() {
+                setError("");
+                try {
+                    const result = await rpc("getConversationGenerationSettings", { sessionId: props.sessionId }, props.sessionId);
+                    setData(result); setForegroundKey(result.settings.foreground.override ? JSON.stringify({ provider: result.settings.foreground.override.provider, model: result.settings.foreground.override.model }) : "");
+                    setForegroundReasoning(result.settings.foreground.override?.reasoningEffort || "");
+                    setForegroundMaxTokens(result.settings.foreground.override?.maxTokens || "");
+                    setCandidateMode(result.settings.candidate.mode === "override" ? "override" : result.settings.candidate.mode === "legacy" ? "legacy" : "inherit");
+                    setCandidateKey(result.settings.candidate.mode === "override" ? JSON.stringify({ provider: result.settings.candidate.override.provider, model: result.settings.candidate.override.model }) : "");
+                    setCandidateReasoning(result.settings.candidate.override?.reasoningEffort || "");
+                    setCandidateMaxTokens(result.settings.candidate.override?.maxTokens || "");
+                } catch (err) { setError(String(err.message || err)); }
+            }
+            React.useEffect(() => { void load(); }, [props.sessionId]);
+            const catalog = data?.modelCatalog || [];
+            const modelOptions = () => catalog.map(group => h("optgroup", { key: group.provider, label: group.providerName || group.provider }, group.models.map(model => h("option", { key: model.id, value: JSON.stringify({ provider: group.provider, model: model.id }) }, model.name || model.id))));
+            const selectionOf = (key, reasoning, maxTokens) => {
+                if (!key) return null;
+                const selection = JSON.parse(key);
+                if (reasoning) selection.reasoningEffort = reasoning;
+                const tokens = Number(maxTokens);
+                if (String(maxTokens).trim() && (!Number.isSafeInteger(tokens) || tokens <= 0)) throw new Error("输出长度必须是正整数");
+                if (String(maxTokens).trim()) selection.maxTokens = tokens;
+                return selection;
+            };
+            async function save() {
+                if (busy || !data) return;
+                if (candidateMode === "override" && !candidateKey) { setError("请选择候选模型，或改为继承前台。"); return; }
+                setBusy(true); setError(""); setNotice("");
+                try {
+                    const payload = {
+                        foreground: foregroundKey ? selectionOf(foregroundKey, foregroundReasoning, foregroundMaxTokens) : null,
+                        candidate: candidateMode === "inherit" ? "inherit" : candidateMode === "legacy" ? null : selectionOf(candidateKey, candidateReasoning, candidateMaxTokens)
+                    };
+                    await window.__dshTavernSubmitPhoneDialogueCommand(props.sessionId, "setConversationGenerationSettings", payload);
+                    await load(); setNotice("已保存，下一次请求生效");
+                    liveTavernView.invalidate(props.sessionId);
+                } catch (err) { setError(String(err.message || err)); }
+                finally { setBusy(false); }
+            }
+            const reasoningOptions = efforts => efforts.map(item => h("option", { key: item.id, value: item.id }, item.name || item.id));
+            function useSelectedModelDetails(key) {
+                const [state, setState] = React.useState(null);
+                React.useEffect(() => {
+                    let active = true;
+                    if (key) rpc("getMobileGenerationModelDetails", JSON.parse(key), props.sessionId).then(result => {
+                        if (active) setState({ key, details: result.details });
+                    }, err => { if (active) setError(String(err.message || err)); });
+                    return () => { active = false; };
+                }, [key, props.sessionId]);
+                return state?.key === key ? state.details : null;
+            }
+            const foregroundDetails = useSelectedModelDetails(foregroundKey);
+            const candidateDetails = useSelectedModelDetails(candidateKey);
+            const foregroundEfforts = foregroundDetails?.reasoning?.efforts || [];
+            const candidateEfforts = candidateDetails?.reasoning?.efforts || [];
+            return h("section", { className: "dsh-local-section" }, h("h3", null, "生成模型"),
+                h("p", { className: "dsh-tavern-settings-desc" }, "仅本局生效。预设自带的模型参数不会自动应用；清除覆盖后恢复本局覆盖前的继承值。"),
+                h("label", null, "前台正文", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局前台模型", value: foregroundKey, disabled: busy, onChange: event => { setForegroundKey(event.target.value); setForegroundReasoning(""); setForegroundMaxTokens(""); } },
+                    h("option", { value: "" }, "跟随当前默认"), modelOptions())),
+                foregroundKey ? h("label", null, "前台推理强度", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局前台推理强度", value: foregroundReasoning, disabled: busy || !foregroundEfforts.length, onChange: event => setForegroundReasoning(event.target.value) },
+                    h("option", { value: "" }, "模型默认"), reasoningOptions(foregroundEfforts))) : null,
+                foregroundKey ? h("label", null, "前台输出长度", h("input", { type: "number", min: 1, step: 1, inputMode: "numeric", placeholder: foregroundDetails?.defaultMaxTokens || "模型默认", value: foregroundMaxTokens, disabled: busy, onChange: event => setForegroundMaxTokens(event.target.value) })) : null,
+                h("label", null, "候选项", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局候选模型模式", value: candidateMode, disabled: busy, onChange: event => { setCandidateMode(event.target.value); setCandidateReasoning(""); setCandidateMaxTokens(""); } },
+                    h("option", { value: "inherit" }, "继承前台"),
+                    data?.settings.candidate.mode === "legacy" ? h("option", { value: "legacy" }, "保留原有后台配置") : null,
+                    h("option", { value: "override" }, "单独指定"))),
+                candidateMode === "override" ? h("label", null, "候选模型", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局候选模型", value: candidateKey, disabled: busy, onChange: event => { setCandidateKey(event.target.value); setCandidateReasoning(""); setCandidateMaxTokens(""); } }, h("option", { value: "" }, "请选择"), modelOptions())) : null,
+                candidateMode === "override" && candidateKey ? h("label", null, "候选推理强度", h("select", { className: "dsh-tavern-settings-select", "aria-label": "本局候选推理强度", value: candidateReasoning, disabled: busy || !candidateEfforts.length, onChange: event => setCandidateReasoning(event.target.value) }, h("option", { value: "" }, "模型默认"), reasoningOptions(candidateEfforts))) : null,
+                candidateMode === "override" && candidateKey ? h("label", null, "候选输出长度", h("input", { type: "number", min: 1, step: 1, inputMode: "numeric", placeholder: candidateDetails?.defaultMaxTokens || "模型默认", value: candidateMaxTokens, disabled: busy, onChange: event => setCandidateMaxTokens(event.target.value) })) : null,
+                h("p", { className: "dsh-tavern-settings-desc" }, "当前生效：前台 " + (data?.settings.foreground.effective?.provider || "未知") + " / " + (data?.settings.foreground.effective?.model || "未知") + "；候选 " + (data?.settings.candidate.effective?.provider || "未知") + " / " + (data?.settings.candidate.effective?.model || "未知") + "。"),
+                h("button", { className: "dsh-tavern-btn primary", disabled: busy || !data, onClick: save }, busy ? "保存中…" : "保存本局生成设置"),
+                error ? h("p", { role: "alert" }, "保存失败：" + error) : null,
+                notice ? h("p", { role: "status" }, notice) : null);
         }
 
         function TavernConversationBackgroundModel(props) {
@@ -1224,7 +1325,7 @@
                 h("span", null, title, h("span", { className: "dsh-tavern-settings-desc" }, description)),
                 h("input", { type: "checkbox", role: "switch", "aria-label": title, checked, disabled: !loaded || busy, onChange: event => save(patch(event.target.checked)) }));
             return h("div", { className: "dsh-local-runtime" },
-                h("section", { className: "dsh-local-section" }, h("h3", null, "模型"),
+                !TAVERN_HARMONY_BASIC ? h("section", { className: "dsh-local-section" }, h("h3", null, "模型"),
                     h("p", { className: "dsh-tavern-settings-desc" }, "下一次后台任务生效。建议 High 推理强度；Max 容易过度思考、增加等待。"),
                     h("label", null, "后台模型", h("select", { "aria-label": "本局后台模型", className: "dsh-tavern-settings-select", value: key, disabled: !loaded || busy, onChange: event => { return save({ backgroundModel: event.target.value ? JSON.parse(event.target.value) : null }); } },
                         h("option", { value: "" }, "跟随前台"),
@@ -1237,7 +1338,8 @@
                         !imageKnown ? h("option", { value: imageKey }, backgroundModelLabel(imageSelection, catalog) + "（当前不可用）") : null,
                         modelOptions())) : null,
                     features.sceneImagesAvailable && imageKey ? h("label", null, "生图推理强度", h("select", { "aria-label": "本局生图 Agent 推理强度", className: "dsh-tavern-settings-select", value: imageSelection?.reasoningEffort || "", disabled: !imageEfforts.length || busy, onChange: event => { const next = { ...imageSelection }; if (event.target.value) next.reasoningEffort = event.target.value; else delete next.reasoningEffort; return save({ imageModel: next }); } },
-                        h("option", { value: "" }, "模型默认"), imageEfforts.map(item => h("option", { key: item.id, value: item.id }, item.name || item.id)))) : null),
+                        h("option", { value: "" }, "模型默认"), imageEfforts.map(item => h("option", { key: item.id, value: item.id }, item.name || item.id)))) : null)
+                : null,
                 h("section", { className: "dsh-local-section" }, h("h3", null, "功能"),
                     features.mvuCard ? toggle("variables", "变量结算", "关闭后变量和状态栏不再更新。", tasks.variables, checked => ({ backgroundTasks: { variables: checked } })) : null,
                     toggle("posture", "人物姿势", "每轮总结人物的位置、动作和姿势，供前台保持一致。", tasks.posture, checked => ({ backgroundTasks: { posture: checked } })),

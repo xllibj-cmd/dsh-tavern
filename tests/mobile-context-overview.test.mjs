@@ -190,6 +190,27 @@ test('未分类：写作规则与本轮世界书快照不冒充已知来源', as
   assert.equal(read.totalBytes > 0, true)
 })
 
+test('本局预设三段归入同一来源，可分段读取', async () => {
+  const presetEvent = seq => ({
+    seq, type: 'user/message', surfaceOp: 'append',
+    data: {
+      id: 'preset-' + seq, role: 'user', content: [], source: { kind: 'plugin', plugin: 'dsh-tavern', form: 'snapshot',
+        sections: [
+          { name: 'tavern:runtime-preset-front', text: '【预设前段】身份与背景' },
+          { name: 'tavern:runtime-preset-middle', text: '【预设中段】本轮文风' },
+          { name: 'tavern:runtime-preset-back', text: '【预设后段】输出要求' }
+        ] }
+    }
+  })
+  const { created } = service({ session: fakeSession([stablePrefixEvent(0), presetEvent(1)], { config: { provider: 'deepseek', model: 'chat' } }) })
+  const listed = await created.sections({ sessionId: 'game' })
+  const preset = listed.sections.find(section => section.id === 'preset')
+  assert.equal(preset.present, true)
+  assert.deepEqual(preset.version, { fragments: 3 })
+  const read = await created.readSection({ sessionId: 'game', sectionId: 'preset', offset: 0 })
+  assert.match(read.text, /【预设前段】[\s\S]*【预设中段】[\s\S]*【预设后段】/)
+})
+
 test('分段读取：单次上限 32KiB、可续读、越界与非法输入被拒绝', async () => {
   const long = '酒馆夜谈。'.repeat(12000)
   const chat = CHAT()

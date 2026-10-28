@@ -726,6 +726,19 @@ test('real startChat and native foreground static defaults are portable without 
   assert.deepEqual(result.chat.runtimePresetSnapshot, expected)
   assert.ok(result.warnings.some(warning=>warning.fieldPath==='$.chat.runtimePresetSnapshot.compatibilityPreset.previewPath'))
   assert.deepEqual(result.chat.preparedWorldBook, captured.input.chat.preparedWorldBook)
+  captured.input.chat.mobileGenerationSettings = {
+    schema: 1,
+    foreground: { provider: 'p', model: 'foreground', reasoningEffort: 'high', maxTokens: 800 },
+    candidate: { provider: 'p', model: 'candidate', maxTokens: 256 },
+    updatedAt: 123
+  }
+  captured.input.chat.generationConfigRevision = 9
+  const withSettings = projectMobileGameSave(captured.input, options)
+  assert.deepEqual(withSettings.chat.mobileGenerationSettings, captured.input.chat.mobileGenerationSettings)
+  assert.equal(withSettings.chat.generationConfigRevision, 9)
+  const restoredSettings = readMobileGameSave(buildMobileGameSave(captured.input, options), options)
+  assert.deepEqual(restoredSettings.chat.mobileGenerationSettings, withSettings.chat.mobileGenerationSettings)
+  assert.equal(restoredSettings.chat.generationConfigRevision, 9)
 })
 
 test('captured ordinary snapshots roundtrip and remap safely; scripts, nonempty variables and pending inbox still fail closed', async () => {
@@ -1392,7 +1405,7 @@ test('local Guide/preference snapshots round-trip all revisions but never includ
  for(const [object,key] of [[input,'guideLibrary'],[input,'userPreferenceProfile'],[input.chat,'rawAnswers'],[historical,'preferenceInterview']])
   Object.defineProperty(object,key,{enumerable:true,get(){assert.fail('global/interview getter must never be read')}})
  const saved=readMobileGameSave(buildMobileGameSave(input,options),options)
- assert.equal(saved.manifest.mobileProjection.version,2,'new Guide/preference snapshots must not be silently accepted by v25')
+ assert.equal(saved.manifest.mobileProjection.version,3,'generation settings must not be silently discarded by older mobile readers')
  const mapped=remapMobileGameSave(saved,{chatId:'imported',sessionId:'imported-session',cardPath:'cards/imported.json'},options)
  assert.deepEqual(mapped.chat.guides,input.chat.guides)
  assert.equal(mapped.chat.userProfileContextSnapshot,input.chat.userProfileContextSnapshot)

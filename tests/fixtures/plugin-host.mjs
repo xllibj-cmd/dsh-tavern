@@ -19,8 +19,8 @@ export async function createPluginHost({ withTools = false, config = {} } = {}) 
     } })
   }
   const services = new Map([
-    ['settings', { describe: () => [] }], ['llm', config.syntheticInterviewLlm === true ? syntheticInterviewLlm : {}],
-    ['agentDefaultModel', config.syntheticInterviewLlm === true ? { currentSelection: () => ({ provider: 'synthetic', model: 'interview' }) } : undefined],
+    ['settings', { describe: () => [] }], ['llm', config.llm || (config.syntheticInterviewLlm === true ? syntheticInterviewLlm : {})],
+    ['agentDefaultModel', config.agentDefaultModel || (config.syntheticInterviewLlm === true ? { currentSelection: () => ({ provider: 'synthetic', model: 'interview' }) } : undefined)],
     ['tokenMeter', { _foldEvent() {} }], ['skills', { registerProvider() {} }],
     ['agentPresets', { resolvedRoots: [] }], ['agents', new Map()], ['sessions', new Map()],
     ['webServer', { register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path) } }]
@@ -33,20 +33,32 @@ export async function createPluginHost({ withTools = false, config = {} } = {}) 
     }
   })
   const dispose = async () => { for (const callback of disposers.splice(0).reverse()) await callback() }
+  const pluginContext = {
+    get: name => services.get(name),
+    inject(names, callback) { if (names.every(name => services.has(name))) return callback(this) },
+    llm: services.get('llm'),
+    effect(callback) { const stop = callback(); if (typeof stop === 'function') disposers.push(stop) },
+    on(name, handler, options) {
+      events.add(name)
+      const handlers = eventHandlers.get(name) || []
+      if (options?.prepend) handlers.unshift(handler); else handlers.push(handler)
+      eventHandlers.set(name, handlers)
+    },
+    provide: (name, value) => services.set(name, value)
+  }
   try {
-    await apply({
-      get: name => services.get(name),
-      inject(names, callback) { if (names.every(name => services.has(name))) return callback(this) },
-      llm: services.get('llm'),
-      effect(callback) { const stop = callback(); if (typeof stop === 'function') disposers.push(stop) },
-      on(name, handler, options) {
-        events.add(name)
-        const handlers = eventHandlers.get(name) || []
-        if (options?.prepend) handlers.unshift(handler); else handlers.push(handler)
-        eventHandlers.set(name, handlers)
-      },
-      provide: (name, value) => services.set(name, value)
-    }, config)
+    if (config.fakeSessionPatch) {
+      // The production patch only hot-swaps a real JSONL backend. This adapter gives
+      // command-only RPC tests the exact readiness shape without touching user data.
+      const { SessionPersistence } = await import('@deepseek-ai/dsh-session-persistence')
+      const persistence = Object.create(SessionPersistence.prototype)
+      persistence.tracker = { openHandles: new Map(), writers: new Map() }
+      persistence.coldLogMemo = new Map()
+      persistence.generationFormat = {}
+      services.set('sessionPersistence', persistence)
+      services.set('sessionQuery', { _observations: { cache: new Map() }, _corpus: {} })
+    }
+    await apply(pluginContext, config)
     await new Promise(resolve => setImmediate(resolve))
   } catch (error) { await dispose(); throw error }
   return {

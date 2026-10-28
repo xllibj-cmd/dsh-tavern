@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createMobileCapabilities } from './mobile-capabilities.js'
 import { updateWorldBookDocument, WORLD_BOOK_PATCH_FIELDS } from './worldbook-resource.js'
+import { inspectMobilePreset } from './mobile-preset-resources.js'
 
 const clone = value => structuredClone(value)
 const error = code => Object.assign(new Error(code), { code })
@@ -38,7 +39,7 @@ function resourcePath(value) {
 const CARD_FIELDS = Object.freeze(['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes','tags'])
 const WORLD_BOOK_UPDATE_FIELDS = Object.freeze(['name','description','scanDepth','tokenBudget','recursiveScanning','operations'])
 const WORLD_BOOK_ENTRY_FIELDS = Object.freeze(WORLD_BOOK_PATCH_FIELDS)
-const KINDS = new Set(['resource.cardSave','resource.worldbookSave','resource.applyToGame'])
+const KINDS = new Set(['resource.cardSave','resource.worldbookSave','resource.presetImport','resource.presetSave','resource.applyToGame'])
 
 
 function cardPatchOf(raw) {
@@ -90,6 +91,31 @@ function worldBookUpdateOf(raw) {
  }
  return update
 }
+function presetUpdateOf(raw) {
+ keys(raw, ['name','entryPatch','move','orderGroupIndex'])
+ const update = {}
+ if (Object.hasOwn(raw, 'orderGroupIndex')) { integer(raw.orderGroupIndex); update.orderGroupIndex = raw.orderGroupIndex }
+ if (Object.hasOwn(raw, 'name')) { const name = text(raw.name, 200).trim(); if (!name) invalid(); update.name = name }
+ if ([raw.entryPatch, raw.move].filter(Boolean).length > 1) invalid()
+ if (raw.entryPatch !== undefined) {
+  keys(raw.entryPatch, ['entryKey','patch'])
+  const patch = raw.entryPatch.patch ?? {}
+  keys(patch, ['name','role','content','enabled'])
+  if (!Object.keys(patch).length) invalid()
+  if (Object.hasOwn(patch, 'name')) { patch.name = text(patch.name, 200).trim(); if (!patch.name) invalid() }
+  if (Object.hasOwn(patch, 'role') && !['system','user','assistant'].includes(patch.role)) invalid()
+  if (Object.hasOwn(patch, 'content')) patch.content = text(patch.content, 200000)
+  if (Object.hasOwn(patch, 'enabled') && typeof patch.enabled !== 'boolean') invalid()
+  update.entryPatch = { entryKey: text(raw.entryPatch.entryKey, 256), patch }
+ }
+ if (raw.move !== undefined) {
+  keys(raw.move, ['entryKey','phase','beforeEntryKey'])
+  if (!['front','middle','back'].includes(raw.move.phase)) invalid()
+  update.move = { entryKey: text(raw.move.entryKey, 256), phase: raw.move.phase,
+   ...(raw.move.beforeEntryKey === undefined ? {} : { beforeEntryKey: text(raw.move.beforeEntryKey, 256) }) }
+ }
+ return update
+}
 function applyTargetOf(raw) {
  keys(raw, ['sessionId','chatId','version','branchId','revision','turn','messageCount','body'])
  identity(raw.sessionId); identity(raw.chatId); integer(raw.version); text(raw.branchId, 128); integer(raw.revision); integer(raw.turn); integer(raw.messageCount); digest(raw.body)
@@ -111,6 +137,17 @@ function requestOf(raw) {
   if (!['copy','original'].includes(payload.mode)) invalid()
   payload.source = locatorOf(payload.source); payload.expectedDigest = digest(payload.expectedDigest)
   payload.update = worldBookUpdateOf(payload.update ?? {})
+ } else if (kind === 'resource.presetImport') {
+  keys(payload, ['uploadId','expectedDigest','name','orderGroupIndex'])
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.uploadId)) invalid()
+  payload.expectedDigest = digest(payload.expectedDigest)
+  if (payload.name !== undefined) { payload.name = text(payload.name, 200).trim(); if (!payload.name) invalid() }
+  if (payload.orderGroupIndex !== undefined) integer(payload.orderGroupIndex)
+ } else if (kind === 'resource.presetSave') {
+  keys(payload, ['mode','sourcePath','expectedDigest','update'])
+  if (!['copy','original'].includes(payload.mode)) invalid()
+  payload.sourcePath = resourcePath(payload.sourcePath); payload.expectedDigest = digest(payload.expectedDigest)
+  payload.update = presetUpdateOf(payload.update ?? {})
  } else {
   // mode 决定 targetPath 或 sources，另一个键可以整体缺省。
   keys(payload, ['sessionId','mode','targetPath','sources','expectedGameDigest','expectedResourceDigest'])
@@ -187,6 +224,7 @@ function bookEntryChanges(before, after) {
  * Digests bind the reviewed resource and the reviewed game target; a stale target
  * never silently merges. No body text is ever globally searched or replaced. */
 export function createMobileResourceEdits({ store, readCard, updateCard, importCard, readWorldBook, updateWorldBook, importWorldBook,
+ readPreset, writePreset, importPreset, preparePresetEdit, readPresetUpload,
  chatForSession, updateChat, libraryEffect = (_plan, work) => work(), recoverLibraryEffect = async () => null, synchronize = async () => {}, exclusive = async (_owner, work) => work(), applyCardReplacement, now = Date.now }) {
  for (const name of ['readJson','writeJson','updateJson']) {
   if (typeof store?.[name] !== 'function') throw Object.assign(new Error('缺少手机资源编辑依赖: store.' + name), { code: 'MOBILE_RESOURCE_DEPS' })
@@ -273,6 +311,55 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
      return { mode, source: { kind: 'standalone', path: candidate }, created: true, idempotent: true, worldBook: existing }
     }
     throw Object.assign(new Error('同名世界书已存在，副本未创建；请换个名称'), { code: 'MOBILE_RESOURCE_NAME_TAKEN', cause })
+   }
+   throw cause
+  }
+ }
+ function requirePresetDeps() {
+  for (const [name, value] of Object.entries({ readPreset, writePreset, importPreset, preparePresetEdit, readPresetUpload })) {
+   if (typeof value !== 'function') throw Object.assign(new Error('手机预设功能不可用: ' + name), { code: 'MOBILE_RESOURCE_DEPS' })
+  }
+ }
+ async function presetImport(plan) {
+  const { uploadId, expectedDigest, name, orderGroupIndex } = plan.request.payload
+  requirePresetDeps()
+  const upload = await readPresetUpload(uploadId)
+  const filename = name || upload.name || '未命名预设.json'
+  const summary = inspectMobilePreset(upload.text, filename, orderGroupIndex === undefined ? {} : { orderGroupIndex })
+  if (summary.digest !== expectedDigest) throw Object.assign(new Error('预设文件已被替换，未导入；请重新选择'), { code: 'MOBILE_RESOURCE_STALE' })
+  try {
+   const imported = await importPreset({ name: filename, text: upload.text })
+   const path = imported?.path || ''
+   if (!path) throw error('MOBILE_RESOURCE_FAILED')
+   await upload.remove().catch(() => {})
+   return { kind: 'preset', mode: 'import', path, name: imported?.title || summary.title, preset: summary, created: true }
+  } catch (cause) {
+   if (/存在|exists|EEXIST/i.test(String(cause?.message || cause))) {
+    throw Object.assign(new Error('同名预设已存在，未导入；请换个名称'), { code: 'MOBILE_RESOURCE_NAME_TAKEN', cause })
+   }
+   throw cause
+  }
+ }
+ async function presetSave(plan) {
+  const { mode, sourcePath, expectedDigest, update } = plan.request.payload
+  requirePresetDeps()
+  const source = await readPreset(sourcePath)
+  if (!source) throw error('MOBILE_RESOURCE_TARGET')
+  if (source.revision !== expectedDigest) throw Object.assign(new Error('预设已被修改，未保存草稿；请刷新后重试'), { code: 'MOBILE_RESOURCE_STALE' })
+  const prepared = await preparePresetEdit(sourcePath, { ...update, revision: expectedDigest })
+  const filename = update.name || (mode === 'copy' ? copyName(source.title) : source.title)
+  const summary = inspectMobilePreset(prepared.text, filename + (filename.toLowerCase().endsWith('.json') ? '' : '.json'), update.orderGroupIndex === undefined ? {} : { orderGroupIndex: update.orderGroupIndex })
+  if (mode === 'original') {
+   if (update.name) throw Object.assign(new Error('修改原件不能重命名预设；请另存副本'), { code: 'MOBILE_RESOURCE_INVALID' })
+   await writePreset(sourcePath, prepared.text, { expectedDigest })
+   return { kind: 'preset', mode, path: sourcePath, name: source.title, preset: summary, created: false, changed: prepared.changed.length > 0 }
+  }
+  try {
+   const imported = await importPreset({ name: filename, text: prepared.text })
+   return { kind: 'preset', mode, path: imported?.path || '', name: imported?.title || filename, preset: summary, created: true }
+  } catch (cause) {
+   if (/存在|exists|EEXIST/i.test(String(cause?.message || cause))) {
+    throw Object.assign(new Error('同名预设已存在，副本未创建；请换个名称'), { code: 'MOBILE_RESOURCE_NAME_TAKEN', cause })
    }
    throw cause
   }
@@ -407,7 +494,12 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
    if (request.kind !== 'resource.applyToGame' && request.target.version !== versionOf(await load(owner))) throw error('MOBILE_RESOURCE_STALE')
    if (request.kind === 'resource.applyToGame') result = await applyToGame({ request, hash })
    else {
-    const effect = await libraryEffect({ request, hash }, () => request.kind === 'resource.cardSave' ? cardSave({ request, hash }) : worldbookSave({ request, hash }))
+    const effect = await libraryEffect({ request, hash }, () => {
+     if (request.kind === 'resource.cardSave') return cardSave({ request, hash })
+     if (request.kind === 'resource.presetImport') return presetImport({ request, hash })
+     if (request.kind === 'resource.presetSave') return presetSave({ request, hash })
+     return worldbookSave({ request, hash })
+    })
     const journalNow = await load(owner)
     if ((journalNow?.plans?.[id]?.hash || hash) !== hash) throw error('MOBILE_RESOURCE_CONFLICT')
     result = response({ request, hash }, effect, versionOf(journalNow) + 1)
@@ -432,13 +524,26 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
     await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'completed', updatedAt: now() } }, receipts: { ...doc.receipts, [id]: recovered } }))
     return clone(recovered.response)
    }
-   const code = typeof cause?.code === 'string' && cause.code.startsWith('MOBILE_RESOURCE_') ? cause.code : 'MOBILE_RESOURCE_FAILED'
+   const code = typeof cause?.code === 'string' && (cause.code.startsWith('MOBILE_RESOURCE_') || cause.code.startsWith('MOBILE_PRESET_')) ? cause.code : 'MOBILE_RESOURCE_FAILED'
    await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [id]: { ...doc.plans[id], status: 'failed', errorCode: code, updatedAt: now() } } })).catch(() => {})
    const failure = error(code)
    if (cause instanceof Error && cause.message && cause.code === code) { failure.message = cause.message }
    if (cause instanceof Error) failure.cause = cause
    throw failure
   }
+ }
+ async function presetVersion(path) {
+  assertOpen(); requirePresetDeps()
+  const preset = await readPreset(resourcePath(path))
+  if (!preset) throw Object.assign(new Error('预设不存在: ' + path), { code: 'MOBILE_RESOURCE_TARGET' })
+  return { kind: 'preset', path: preset.path || String(path), name: preset.title || '', digest: preset.revision, version: versionOf(await load('resources')) }
+ }
+ async function previewPresetUpload({ uploadId, name, orderGroupIndex }) {
+  assertOpen(); requirePresetDeps()
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(uploadId))) throw error('MOBILE_RESOURCE_INVALID')
+  if (orderGroupIndex !== undefined) integer(orderGroupIndex)
+  const upload = await readPresetUpload(uploadId)
+  return { ...inspectMobilePreset(upload.text, name || upload.name || '未命名预设.json', orderGroupIndex === undefined ? {} : { orderGroupIndex }), version: versionOf(await load('resources')) }
  }
  async function cardVersion(path) {
   assertOpen()
@@ -473,7 +578,7 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
    gameDigest: resolution.digest, resourceDigest: resolution.resourceDigest, summary }
  }
  return Object.freeze({
-  cardVersion, worldbookVersion, previewApplyToGame,
+  cardVersion, worldbookVersion, presetVersion, previewPresetUpload, previewApplyToGame,
   query: async (owner, requestId) => {
    assertOpen(); identity(owner); identity(requestId)
    const journal = await load(owner)
