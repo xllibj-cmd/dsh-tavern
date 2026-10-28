@@ -8,7 +8,7 @@
   "sameCertificateChainAsV28": true,
   "bootstrapGate": "passed",
   "nativeIndexBytecodeGate": "passed",
-  "deviceAcceptance": "automatic-startup-passed; manual-feature-and-data-regression-pending",
+  "deviceAcceptance": "P1/P2 scoped startup, manual feature, data, restart and backup regression passed",
   "upgradeFirstReadyMs": 53109.208375,
   "coldStartsMs": [
     17866.563208,
@@ -16,5 +16,7 @@
     17367.975833999997,
     23070.028458999994,
     26455.824582999994
-  ]
+  ],
+  "realProviderRequests": "not sent by agent; provider-specific quality and billing unverified",
+  "historicalMigrationGates": "separate outstanding debt; not claimed complete"
 }
