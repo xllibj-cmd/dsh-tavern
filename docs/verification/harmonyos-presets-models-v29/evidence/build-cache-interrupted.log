@@ -1,0 +1,5 @@
+tavern-plugin/lib/client.js 已是最新
+Pinned OHOS ARM64 runtime and official matching headers prepared; device execution NOT verified.
+Prepared daily runtime 31317 files, tree sha256=55c3854355c40d8193298d002c56ac97a07901fda4411c7c311c06e0006676d4
+Packaged runtime dsh-tavern-runtime-v29-68d9fcd5: 31317 files, archive sha256=68d9fcd599b6b84dbc405514c32c9534f9d1c9aed2b9adf9b64a349f5a4f1d91
+[32minstall completed in 0s 36ms[39m

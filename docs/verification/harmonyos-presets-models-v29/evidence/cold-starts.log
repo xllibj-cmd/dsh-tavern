@@ -1,0 +1,6 @@
+cold-start 1/5: passed 17866.563208ms
+cold-start 2/5: passed 17466.273084000004ms
+cold-start 3/5: passed 17367.975833999997ms
+cold-start 4/5: passed 23070.028458999994ms
+cold-start 5/5: passed 26455.824582999994ms
+Five-start acceptance: PASS

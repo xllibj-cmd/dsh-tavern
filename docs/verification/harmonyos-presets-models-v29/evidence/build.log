@@ -1,0 +1,205 @@
+tavern-plugin/lib/client.js 已是最新
+Pinned OHOS ARM64 runtime and official matching headers prepared; device execution NOT verified.
+Prepared daily runtime 31317 files, tree sha256=55c3854355c40d8193298d002c56ac97a07901fda4411c7c311c06e0006676d4
+Packaged runtime dsh-tavern-runtime-v29-68d9fcd5: 31317 files, archive sha256=68d9fcd599b6b84dbc405514c32c9534f9d1c9aed2b9adf9b64a349f5a4f1d91
+[32minstall completed in 0s 27ms[39m
+> hvigor [32mFinished :entry:clean... after 81 ms [39m
+> hvigor [32mFinished :entry:default@PreBuild... after 70 ms [39m
+> hvigor [32mFinished :entry:default@CreateModuleInfo... after 1 ms [39m
+> hvigor [32mFinished :entry:default@GenerateMetadata... after 2 ms [39m
+> hvigor [32mFinished :entry:default@ConfigureCmake... after 4 s 943 ms [39m
+> hvigor [32mFinished :entry:default@MergeProfile... after 26 ms [39m
+> hvigor [32mFinished :entry:default@CreateBuildProfile... after 1 ms [39m
+> hvigor [32mFinished :entry:default@PreCheckSyscap... after 1 ms [39m
+> hvigor [32mFinished :entry:default@GeneratePkgSdkInfo... after 2 ms [39m
+> hvigor [32mFinished :entry:default@ProcessIntegratedHsp... after 1 ms [39m
+> hvigor [32mFinished :entry:default@MakePackInfo... after 3 ms [39m
+> hvigor [32mFinished :entry:default@SyscapTransform... after 3 ms [39m
+> hvigor [32mFinished :entry:default@BuildNativeWithCmake... after 1 s 356 ms [39m
+> hvigor [32mFinished :entry:default@GeneratePkgContextInfo... after 6 ms [39m
+> hvigor [32mFinished :entry:default@ProcessProfile... after 75 ms [39m
+> hvigor [32mFinished :entry:default@ProcessRouterMap... after 1 ms [39m
+> hvigor [32mFinished :entry:default@ProcessShareConfig... after 1 ms [39m
+> hvigor [32mFinished :entry:default@ProcessStartupConfig... after 1 ms [39m
+> hvigor [32mFinished :entry:default@ProcessResource... after 1 ms [39m
+> hvigor [32mFinished :entry:default@GenerateLoaderJson... after 4 ms [39m
+> hvigor [32mFinished :entry:default@CompileResource... after 496 ms [39m
+> hvigor [32mFinished :entry:default@BuildJS... after 1 ms [39m
+> hvigor [33mWARN: When performing compilation for the arm64-v8a architecture:
+[33mclang++: warning: argument unused during compilation: '--gcc-toolchain=/Users/xlibj/Applications/HarmonyOS/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument][33m[39m
+[33mclang++: warning: argument unused during compilation: '--gcc-toolchain=/Users/xlibj/Applications/HarmonyOS/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument][33m[39m
+[33mclang++: warning: argument unused during compilation: '--gcc-toolchain=/Users/xlibj/Applications/HarmonyOS/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument][33m[39m
+[39m
+> hvigor [32mFinished :entry:default@BuildNativeWithNinja... after 1000 ms [39m
+> hvigor [32mFinished :entry:default@ProcessLibs... after 10 ms [39m
+> hvigor [32mFinished :entry:default@DoNativeStrip... after 571 ms [39m
+> hvigor [32mFinished :entry:default@CacheNativeLibs... after 2 ms [39m
+> hvigor [33mWARN: [33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/entryability/EntryAbility.ets:45:8
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/entryability/EntryAbility.ets:96:35
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/backup/MobileSaveWriter.ets:70:34
+ The system capacity of this api 'createMd' is not supported on all devices
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/backup/MobileSaveWriter.ets:118:32
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/backup/MobileSaveWriter.ets:118:75
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:177:14
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:177:42
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:290:12
+ This API is unavailable to phone.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:442:47
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:449:15
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:449:43
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:450:23
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:452:12
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:457:34
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:461:35
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:471:12
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:472:22
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:473:10
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:480:16
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:480:44
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:481:49
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:500:55
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:510:13
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:510:48
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:515:10
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:534:16
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[33mWARN: [33m[33mArkTS:WARN File: /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/ets/pages/Index.ets:534:42
+ Function may throw exceptions. Special handling is required.
+[39m[39m
+[39m
+> hvigor [32mFinished :entry:default@CompileArkTS... after 2 s 317 ms [39m
+> hvigor [32mFinished :entry:default@GeneratePkgModuleJson... after 1 ms [39m
+> hvigor [32mFinished :entry:default@ProcessCompiledResources... after 1 ms [39m
+> hvigor [32mFinished :entry:default@PackageHap... after 808 ms [39m
+> hvigor [32mFinished :entry:default@PackingCheck... after 3 ms [39m
+> hvigor [32mFinished :entry:default@SignHap... after 1 s 591 ms [39m
+> hvigor [32mFinished :entry:default@CollectDebugSymbol... after 1 ms [39m
+> hvigor [32mFinished :entry:assembleHap... after 1 ms [39m
+> hvigor [32mBUILD SUCCESSFUL in 32 s 710 ms [39m
+
+34 tasks in total: 34 executed, 0 up-to-date
+{
+  "schema": 1,
+  "status": "passed",
+  "hap": "/Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/build/default/outputs/default/entry-default-signed.hap",
+  "files": 13,
+  "bytes": 144502,
+  "entries": [
+    {
+      "path": "boot-server.cjs",
+      "bytes": 26278,
+      "sha256": "fee5b12721389d6ddf664a51caf45a92bd9a83272422bd4fcef1ff955b0ee8a0"
+    },
+    {
+      "path": "host-readiness.cjs",
+      "bytes": 3694,
+      "sha256": "ed04991c483a238b5d34e753da4d6488f25bf7471ac1b3c31a3e501154110ae0"
+    },
+    {
+      "path": "host-readiness/client.js",
+      "bytes": 4076,
+      "sha256": "d5e84f71d0f99325689991ab3ed8d01386167306ccfbe0dc063bfefbb07d8d01"
+    },
+    {
+      "path": "host-readiness/index.mjs",
+      "bytes": 101,
+      "sha256": "c5cfb935cf01c27ed74ce60d6cfdf6cfd6399ff93861aa937512bfccbdf4ea1a"
+    },
+    {
+      "path": "host-readiness/package.json",
+      "bytes": 341,
+      "sha256": "6a8bfae11cdaae6f5338ffd41c8c1534db84d3ac9212672b6a8df59ddd7fe9fe"
+    },
+    {
+      "path": "jitless/fetch-shim.js",
+      "bytes": 50511,
+      "sha256": "a761582aee4673d643315d46ad3f691e3f07ad05245eb61410818a68e2fec383"
+    },
+    {
+      "path": "jitless/http-lazy-undici.js",
+      "bytes": 7403,
+      "sha256": "780d87f4a467f5cff192eab3916e419c25cbdc61c8eba617d2b970cc3d0cee3a"
+    },
+    {
+      "path": "jitless/index.js",
+      "bytes": 5511,
+      "sha256": "3a421b1009188ac4121ea6845283fed5372afa32865426ffb767c8c3f29f3f2b"
+    },
+    {
+      "path": "jitless/NOTICE.md",
+      "bytes": 388,
+      "sha256": "203d4cfcfdf9cf352489c00d3d2eecb4557c65618b8042c1b1b108e59cd8afcd"
+    },
+    {
+      "path": "jitless/selfcheck.js",
+      "bytes": 10584,
+      "sha256": "85c3d8a2d7146cc50ccfda0f28f5e52e645a0286d4df954fcf69ed3499d82898"
+    },
+    {
+      "path": "runtime-installer.cjs",
+      "bytes": 15452,
+      "sha256": "d0e991a33dc935fc96c9daf0ed1cc2144c2e314c598e1af0eecdb49b831b7eba"
+    },
+    {
+      "path": "runtime-integrity.cjs",
+      "bytes": 5018,
+      "sha256": "ea4b5de10058d49248f3919fea2623521befada97f2ba3256b88cede0650f9ff"
+    },
+    {
+      "path": "runtime-transactions.cjs",
+      "bytes": 15145,
+      "sha256": "426ee0ad6b8ab397c5398b2dd77d379227925e701cf143d204bd27d9c998b134"
+    }
+  ]
+}
+{"status":"passed","requiredFunctions":["aboutToAppear","initialRender","startHost"]}
+HAP assembly and full bootstrap content verification finished. This does NOT prove signing, installation or device runtime compatibility.
