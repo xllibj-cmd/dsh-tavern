@@ -1,0 +1,48 @@
+✔ real RPC imports ordinary JSON/PNG cards, static worldbooks and starts a plain game (3838.949792ms)
+✔ complex cards remain lossless in storage but direct opening and execution RPC fail closed (550.484667ms)
+✔ old cards and subsequently changed bound/global worldbooks cannot bypass startChat (604.70025ms)
+✔ native request/continue rechecks persisted chats before reaching next middleware (653.624666ms)
+✔ default desktop keeps imports unrestricted and does not add mobile view restrictions (543.665084ms)
+✔ mobile backend refuses a second storage owner; disposed backend reopens the same saved library (631.135209ms)
+✔ phone owner also refuses a second backend with default configuration (523.930917ms)
+✔ shutdown drains fileResources RPC before releasing ownership and rejects new requests (596.287792ms)
+✔ full apply constructs the phone backend without updater sub-stores and permits opening reads (573.785208ms)
+✔ phone dialogue allowlist retains the native patch gate and keeps unknown execution RPC closed (452.368333ms)
+✔ real native Agent contracts check pre-step messages and request/continue persisted ownership (564.225083ms)
+✔ phone foreground completion persists prose and explicitly skips dynamic background settlement (558.454417ms)
+✔ phone durable command RPC persists identity and rejects mismatched retries without enabling legacy writes (558.952708ms)
+✔ real mobile guidance RPC persists Guide and profile writes with stable identities (646.937709ms)
+✔ real restricted preference interview RPC never offers tools and saves only after confirmation (798.101833ms)
+✔ real restricted Guide interview follows the guide draft schema and saves to the library (906.115ms)
+✔ real phone resource RPC prepares edited copy before publication and preserves source (678.609ms)
+✔ real phone preset import and durable per-game generation settings (2767.325ms)
+✔ 300轮分页有界并完整保留中文emoji，游标不可跨会话或复用旧版本 (9.712959ms)
+✔ 搜索逐批续读、纯文本匹配、版本变化拒绝结果 (0.486667ms)
+✔ 阅读位置独立存储且验证消息身份，不写剧情版本 (0.454458ms)
+✔ 超长正文按JSON字节上限分块，转义和emoji无截断丢失 (2.468125ms)
+✔ 搜索游标绑定查询；阅读位置拒绝拆开emoji的偏移 (0.426083ms)
+✔ 读取过程中会话重新绑定即拒绝旧结果，即使旧Chat版本未变 (0.111958ms)
+✔ phone history HTTP routes bind session/version and persist positions outside Chat (4202.32825ms)
+✔ 真实分页存储：搜索/位置持久化不改Chat，拒绝串局和过期游标 (3500.426333ms)
+✔ 适配器禁止旧格式隐式全量回退、不读取未展示扩展或旧swipe (0.427667ms)
+✔ 冷读取正文不加载大变量、旧swipe或隐藏执行数据 (367.612042ms)
+✔ 旧格式在读取正文之前即拒绝，不触发readSlice兼容全量路径 (0.462917ms)
+✔ process death during a buffered flush cannot publish half a variable transaction (890.051042ms)
+✔ cold selected reads skip historical variables and return the same session projection (808.734833ms)
+✔ fresh native gameplay writes pages, recovers variables and preserves historical revisions (1644.752792ms)
+✔ scalar variable writes do not read unrelated large values and corrupt heads never fall back (554.069ms)
+✔ rollback across page boundaries and undo keep old immutable snapshots readable (1304.755084ms)
+✔ new-format option does not convert existing journals or card chats; stale merges remain isolated (404.977ms)
+✔ legacy Helper reads keep the complete context and range fallback (15.792375ms)
+✔ a cold native point patch reads only its target and keeps current world and revisions atomic (485.158459ms)
+✔ cold native patches match warm JSON semantics and reject invalid or cancelled writes (1635.466625ms)
+✔ Helper hydration is pinned to the view revision across concurrent edits and rollback (259.438542ms)
+✔ scoped mailbox commit preserves story, world and historical revisions (278.26425ms)
+ℹ tests 40
+ℹ suites 0
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13881.526709

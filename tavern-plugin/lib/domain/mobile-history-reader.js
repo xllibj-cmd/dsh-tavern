@@ -41,7 +41,10 @@ export function createMobileHistoryReader({resolve,version,count,rows,positions}
   if(value.stamp!==chat.stamp)fail('MOBILE_HISTORY_STALE')
   return value
  }
- async function check(chat) {if(await version(chat.chatId)!==chat.stamp)fail('MOBILE_HISTORY_STALE')}
+ async function check(chat) {
+  const current=await resolve(chat.sessionId)
+  if(current?.chatId!==chat.chatId||current?.sessionId!==chat.sessionId||await version(chat.chatId)!==chat.stamp)fail('MOBILE_HISTORY_STALE')
+ }
  async function total(chat) {const value=await count(chat.chatId);if(!integer(value))fail('MOBILE_HISTORY_STORAGE');return value}
  function visible(row) {return row && ['user','assistant'].includes(row.role) && row.hidden!==true}
  return Object.freeze({
@@ -92,13 +95,15 @@ export function createMobileHistoryReader({resolve,version,count,rows,positions}
    await check(chat)
    return {sessionId,chatId:chat.chatId,revision:chat.stamp,matches,next:index<length?remember({...chat,kind:'search',query:needle,index,offset:0}):null}
   },
-  async savePosition({sessionId,index,messageId,offset}) {
+  async savePosition({sessionId,index,messageId,offset,revision}) {
    if(!integer(index)||!integer(offset)||typeof messageId!=='string'||messageId.length>512)fail('MOBILE_HISTORY_POSITION')
-   const chat=await owner(sessionId), [row]=await rows(chat.chatId,index,1)
+   const chat=await owner(sessionId)
+   if(revision!==undefined && revision!==chat.stamp)fail('MOBILE_HISTORY_STALE')
+   const [row]=await rows(chat.chatId,index,1)
    if(!visible(row)||identity(row)!==messageId||offset>body(row).length)fail('MOBILE_HISTORY_POSITION')
    if(offset>0&&offset<body(row).length&&/[\uD800-\uDBFF]/.test(body(row)[offset-1]))fail('MOBILE_HISTORY_POSITION')
    await check(chat)
-   await positions.write(chat.chatId,{index,messageId,offset})
+   await positions.write(chat.chatId,{index,messageId,offset,bodyDigest:createHash('sha256').update(body(row)).digest('hex')})
    return {saved:true}
   },
   async position({sessionId}) {
@@ -107,7 +112,7 @@ export function createMobileHistoryReader({resolve,version,count,rows,positions}
    if(!integer(saved.index)||!integer(saved.offset)||typeof saved.messageId!=='string')fail('MOBILE_HISTORY_POSITION')
    const [row]=await rows(chat.chatId,saved.index,1)
    await check(chat)
-   return visible(row)&&identity(row)===saved.messageId?{...saved,offset:Math.min(saved.offset,body(row).length),status:'found'}:{index:saved.index,status:'missing'}
+   return visible(row)&&identity(row)===saved.messageId&&(!saved.bodyDigest||saved.bodyDigest===createHash('sha256').update(body(row)).digest('hex'))?{...saved,offset:Math.min(saved.offset,body(row).length),status:'found'}:{index:saved.index,status:'missing'}
   }
  })
 }

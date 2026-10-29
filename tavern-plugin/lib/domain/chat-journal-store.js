@@ -528,6 +528,7 @@ export function createChatJournalStore(options = {}) {
     return state ? copyJsonTree(state.chat) : undefined
   }
   // Native-only opt-in. Null keeps legacy readers on their complete contract.
+  async function readHistoryTextSlice(chatId,indices) { return native.readHistoryTextSlice(chatId,indices) }
   async function readWindow(chatId,options) { return native.readWindow(chatId,options) }
   async function readHelperContext(chatId, range) {
     const selected = await native.readHelperContext(chatId, range)
@@ -1082,5 +1083,5 @@ export function createChatJournalStore(options = {}) {
     })
   }
 
-  return Object.freeze({ compact, readRetentionHeader, removeLegacyFiles, detachedUpdate: true, migrateNative, migrateCompatibility, restoreLegacy, read, readWindow, readHelperContext, readSessionState, readSceneImageState, readSettlementCheckpoint, readBackgroundConfig, readDisplayRuntimeState, flushMaintenance, prepareSnapshot, readSlice, readSettlementBase, readChangedSlice, readChangedIndices, readViewDelta, patch, readRevision, update, version, remove })
+  return Object.freeze({ compact, readRetentionHeader, removeLegacyFiles, detachedUpdate: true, migrateNative, migrateCompatibility, restoreLegacy, read, readWindow, readHistoryTextSlice, readHelperContext, readSessionState, readSceneImageState, readSettlementCheckpoint, readBackgroundConfig, readDisplayRuntimeState, flushMaintenance, prepareSnapshot, readSlice, readSettlementBase, readChangedSlice, readChangedIndices, readViewDelta, patch, readRevision, update, version, remove })
 }

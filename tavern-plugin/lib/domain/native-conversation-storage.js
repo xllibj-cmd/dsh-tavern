@@ -163,6 +163,25 @@ export function createNativeConversationStorage({dataRoot,onIO}){
   for(const row of page.messages)chat.messages.push(await t.get(row.message.runtimeRef))
   return {chat,messageCount:view.messageCount,from,to:end-1,revision:view.state.chatRevision,worldMessage:view.state.worldMessage??null}
  }
+ // Plain-text mobile history never materializes per-turn variables, old swipes,
+ // display runtimes or provider metadata. The field list is server-owned.
+ async function readHistoryTextSlice(id,indices=[]){
+  if(!Array.isArray(indices)||indices.length>30||indices.some(index=>!Number.isSafeInteger(index)||index<0))throw Error('Invalid text window')
+  const view=await head(id)
+  if(!view)return null
+  if(indices.some(index=>index>=view.messageCount))return null
+  const chat=await selectedHeader(id,view,['id','sessionId','mode']),t=tree(id)
+  chat.messages=[]
+  for(const index of indices){
+   const page=await pages.readHistoryPage(id,{cursor:{snapshotId:view.snapshotCursor.snapshotId,before:index+1},limit:1})
+   const ref=page.messages[0].message.runtimeRef,row={}
+   for(const key of ['id','role','turn','hidden','incomplete'])row[key]=await t.get(ref,'/'+key)
+   const source=await t.get(ref,'/sourceText')
+   row.text=typeof source==='string'?source:await t.get(ref,'/text')
+   chat.messages.push(row)
+  }
+  return {chat,messageCount:view.messageCount,denseMessages:true}
+ }
  async function readSlice(id,indices=[],fields,pinned){
   const view=pinned||await head(id)
   if(!view)return null
@@ -673,5 +692,5 @@ export function createNativeConversationStorage({dataRoot,onIO}){
   const result=await pages.sweep(id,{graceMs,dryRun,retainEntry:needed})
   return {...result,indexKeysRemoved:pruned.removed}
  }
- return Object.freeze({compact,readRetentionHeader,patch,read,readWindow,readSettlementBase,readChangedSlice,readRevisionMetadata,readHelperContext,readSlice,readSessionState,readDisplayRuntimeState,readSceneImageState,version,create,write})
+ return Object.freeze({compact,readRetentionHeader,patch,read,readWindow,readHistoryTextSlice,readSettlementBase,readChangedSlice,readRevisionMetadata,readHelperContext,readSlice,readSessionState,readDisplayRuntimeState,readSceneImageState,version,create,write})
 }

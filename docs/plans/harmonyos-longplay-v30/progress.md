@@ -17,3 +17,14 @@
 - 固定原生300轮性能夹具、历史故障矩阵执行、最终HAP/签名/安装/冷启动及人工回归。
 
 未构建或安装v30；手机仍保留v29。未读取密钥、操作正常库、修改未知归档或推送。
+
+## 生产存储/RPC增量
+- 已接真实原生分页存储与readMobileHistory/searchMobileHistory/getMobileReadingPosition/saveMobileReadingPosition受限RPC。
+- 新增固定字段readHistoryTextSlice，只读取身份、轮次、当前正文和可见性字段，避免readSlice物化大变量、旧swipe、provider数据。冷读取大字段反例验证IO块小于64KiB。
+- 旧格式先检查native版本标识，在兼容全量读取之前拒绝并返回MOBILE_HISTORY_MIGRATION_REQUIRED；没有静默迁移或清理旧库。
+- 仅这4个纯文本/位置接口使用有界会话头授权，普通游玩和剧情写操作仍保留完整静态能力检查。所有入口继续受认证、导入发布可见性和手机RPC白名单约束。
+- 补充结束时再次核对session→chat绑定，阅读位置携带来源版本并记录正文摘要，防止同消息身份编辑后错用旧偏移。
+- 已有相关38项通过；新增大字段IO等后组合结果见后续测试日志。真实HTTP先因通用卡片检查全量读缺失cardPath失败，定位后改为上述限定的有界授权，并保留普通写入口检查。
+- 手机UI、会话管理/分支事务及设备验收仍未完成，未构建或安装v30。
+
+- 本增量最终相关回归40/40通过，证据位于docs/verification/harmonyos-longplay-v30；尚未手机UI/设备验证。

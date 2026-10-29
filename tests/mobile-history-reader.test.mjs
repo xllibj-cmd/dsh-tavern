@@ -45,3 +45,8 @@ test('搜索游标绑定查询；阅读位置拒绝拆开emoji的偏移',async()
  h.rows[0].text='😀'
  await assert.rejects(h.reader.savePosition({sessionId:'session',index:0,messageId:'message-0',offset:1}),{code:'MOBILE_HISTORY_POSITION'})
 })
+test('读取过程中会话重新绑定即拒绝旧结果，即使旧Chat版本未变',async()=>{
+ let moved=false
+ const reader=createMobileHistoryReader({resolve:async sessionId=>({chatId:moved?'new-chat':'chat',sessionId}),version:async()=> 'v1',count:async()=>1,rows:async()=>{moved=true;return [{id:'m',role:'assistant',text:'旧局'}]},positions:{}})
+ await assert.rejects(reader.page({sessionId:'s'}),{code:'MOBILE_HISTORY_STALE'})
+})

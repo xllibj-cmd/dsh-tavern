@@ -1,3 +1,4 @@
+import { createMobileHistoryStorage, validateMobileHistoryRequest } from './domain/mobile-history-storage.js'
 import { mergeWorldBooks } from './domain/worldbook-merge.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createDialogueCommands, dialogueTarget } from './domain/dialogue-commands.js'
@@ -1171,6 +1172,7 @@ export async function apply(ctx, config = {}) {
     const first = selected.messageCount === 1 ? (await chatSliceForSession(sessionId, [0], ['_storageRevision']))?.chat.messages[0] : undefined
     return { chat: selected.chat, messageCount: selected.messageCount, firstGreeting: first?.greeting === true }
   }
+  const mobileHistory = mobileBasic ? createMobileHistoryStorage({ links: readSessionMap, persistence: chatPersistence, store: profileData }) : null
   const taskStateReader = createTaskStateReader({
     readSlice: chatPersistence.readSlice, readState: chatPersistence.readSessionState,
     headerForSession: chatHeaderForSession, stateForSession: sessionStateForSession
@@ -4884,6 +4886,7 @@ export async function apply(ctx, config = {}) {
 
   async function dispatchMethod(method, args, serverTemplate = false, dialogueAccepted = false) {
     if (mobileBasic) {
+      const boundedHistoryRead = validateMobileHistoryRequest(method, args)
       await mobileImportReady
       if (mobileImportPublishing || mobileImportInFlight) throw new Error('正在提交新存档，请稍后再操作')
       if (typeof args?.sessionId === 'string' && args.sessionId && !await isMobileSaveSessionVisible(args.sessionId)) {
@@ -4907,6 +4910,7 @@ export async function apply(ctx, config = {}) {
         'getResourceWorkspace', 'getUserPreferenceProfile', 'getConversationBackgroundConfig',
         'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview',
         'getMobileContextOverview', 'listMobileContextSections', 'readMobileContextSection',
+        'readMobileHistory', 'searchMobileHistory', 'getMobileReadingPosition', 'saveMobileReadingPosition',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
         'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit',
@@ -4945,7 +4949,11 @@ export async function apply(ctx, config = {}) {
       if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn','compactContext','restoreContext','applyConversationPreset','setConversationGenerationSettings'].includes(method)) {
         throw new Error('手机写操作必须使用持久请求协议 submitDialogueCommand')
       }
-      if (args?.sessionId && !['importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
+      // These routes only return inert text/anchors and verify membership through
+      // bounded storage headers. The general card/template guard materializes the
+      // complete Chat and must not run for long-history reads. No execution path
+      // is exempted: ordinary play and all story writes retain assertMobileChat.
+      if (args?.sessionId && !boundedHistoryRead && !['importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
       // The phone owns one chat per native session. A desktop caller may pass a
       // chatId, but it must name exactly that session's chat, never another game.
       if (str(args?.chatId) !== '' && (await chatForSession(str(args?.sessionId)))?.id !== str(args.chatId)) {
@@ -4971,6 +4979,16 @@ export async function apply(ctx, config = {}) {
       case 'getDialogueCommand': {
         if (!dialogueCommands) throw new Error('该入口仅用于手机持久对话操作')
         return await dialogueCommands.query(str(args?.sessionId), str(args?.requestId)) || { command: null }
+      }
+      case 'readMobileHistory':
+      case 'searchMobileHistory':
+      case 'getMobileReadingPosition':
+      case 'saveMobileReadingPosition': {
+        if (!mobileHistory) throw new Error('该入口仅用于手机历史阅读')
+        if (method === 'readMobileHistory') return mobileHistory.page(args)
+        if (method === 'searchMobileHistory') return mobileHistory.search(args)
+        if (method === 'getMobileReadingPosition') return { position: await mobileHistory.position(args) }
+        return mobileHistory.savePosition(args)
       }
       case 'getMobileCapabilities': return { capabilities: mobileCapabilities.declaration }
       case 'getStorageMigration':
