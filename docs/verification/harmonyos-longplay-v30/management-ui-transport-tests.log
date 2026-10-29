@@ -1,0 +1,14 @@
+✔ HTTP snapshots retain only slow request categories, and remove finished or aborted responses (1.138083ms)
+✔ HTTP diagnostics bound tracking and samples and detach pending response listeners on disposal (4.913083ms)
+✔ 性能摘要限制容量、过滤任意字段，并区分快慢请求 (0.924292ms)
+✔ 开场计时只保存固定字段并限制记录数量 (0.222917ms)
+✔ 浏览器分段计时只接受关联 ID 和固定数字字段，导出深拷贝 (0.365291ms)
+✔ 并发请求独立计时，错误保留计时，容量有界且不保留输入 (3.181333ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 170.429042

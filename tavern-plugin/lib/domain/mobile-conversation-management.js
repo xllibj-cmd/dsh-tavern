@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 
 const error = code => Object.assign(new Error(code), { code })
 const fail = code => { throw error(code) }
-const publicRecord = record => ({requestId:record.requestId,kind:record.kind,status:record.status,resultId:record.resultId})
+const publicRecord = record => ({requestId:record.requestId,kind:record.kind,status:record.status,resultId:record.resultId,...(record.status==='failed'?{error:'MOBILE_CONVERSATION_ABANDONED'}:{})})
 const kinds = new Set(['rename','archive','restore'])
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) && [Object.prototype,null].includes(Object.getPrototypeOf(value))
 const canonical = value => Array.isArray(value) ? '['+value.map(canonical).join(',')+']' : object(value) ? '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}' : JSON.stringify(value)
@@ -11,7 +11,8 @@ function keys(value, allowed) {if(!object(value)||Object.keys(value).some(key=>!
 const RPC_FIELDS = Object.freeze({
  getMobileConversationManagement: ['sessionId'],
  submitMobileConversationManagement: ['sessionId','request'],
- queryMobileConversationManagement: ['sessionId','requestId']
+ queryMobileConversationManagement: ['sessionId','requestId'],
+ cancelMobileConversationManagement: ['sessionId','request']
 })
 export function validateMobileConversationManagementRequest(method, args) {
  if (!Object.hasOwn(RPC_FIELDS,method)) return false
@@ -25,7 +26,7 @@ function journal(chat) {
  if(!object(value)||value.schema!==1||!Number.isSafeInteger(value.version)||value.version<0||!object(value.requests))fail('MOBILE_CONVERSATION_JOURNAL_INVALID')
  for(const [key,record] of Object.entries(value.requests)){
   requestId(key)
-  if(!object(record)||record.requestId!==key||!kinds.has(record.kind)||!['committed','completed'].includes(record.status)||typeof record.hash!=='string'||!/^[a-f0-9]{64}$/.test(record.hash)||record.resultId!=='conversation:'+key)fail('MOBILE_CONVERSATION_JOURNAL_INVALID')
+  if(!object(record)||record.requestId!==key||!kinds.has(record.kind)||!['committed','completed','failed'].includes(record.status)||typeof record.hash!=='string'||!/^[a-f0-9]{64}$/.test(record.hash)||record.resultId!=='conversation:'+key||record.status==='failed'&&record.error!=='MOBILE_CONVERSATION_ABANDONED')fail('MOBILE_CONVERSATION_JOURNAL_INVALID')
  }
  return value
 }
@@ -49,7 +50,7 @@ export function createMobileConversationManagement({forSession,read,update,proje
   let chat=await read(chatId)
   if(!chat||!Object.hasOwn(journal(chat).requests,id))fail('MOBILE_CONVERSATION_JOURNAL_INVALID')
   let record=journal(chat).requests[id]
-  if(record.status!=='completed'){
+  if(record.status==='committed'){
    try {await project(chat)}catch {return {command:{...publicRecord(record),error:'MOBILE_CONVERSATION_PROJECTION_PENDING'},target:mobileConversationTarget(chat)}}
    await update(chatId,current=>{
     const state=journal(current),existing=Object.hasOwn(state.requests,id)?state.requests[id]:undefined
@@ -74,25 +75,27 @@ export function createMobileConversationManagement({forSession,read,update,proje
   })).finally(()=>{if(active.get(sessionId)?.promise===promise)active.delete(sessionId)})
   active.set(sessionId,{id,promise});return promise
  }
- async function execute(sessionId,request,digest){
+ async function execute(sessionId,request,digest,abandon){
   const chat=await chatFor(sessionId), state=journal(chat), old=Object.hasOwn(state.requests,request.requestId)?state.requests[request.requestId]:undefined
   if(old){if(old.hash!==digest)fail('MOBILE_CONVERSATION_CONFLICT');return finish(chat.id,request.requestId)}
   if(await isBusy(sessionId))fail('MOBILE_CONVERSATION_BUSY')
-  if(Object.values(state.requests).some(record=>record.status!=='completed'))fail('MOBILE_CONVERSATION_PROJECTION_PENDING')
+  if(Object.values(state.requests).some(record=>record.status==='committed'))fail('MOBILE_CONVERSATION_PROJECTION_PENDING')
   await update(chat.id,async current=>{
    if(await isBusy(sessionId))fail('MOBILE_CONVERSATION_BUSY')
-   if(current.sessionId!==sessionId||canonical(mobileConversationTarget(current))!==canonical(request.target))fail('MOBILE_CONVERSATION_STALE')
+   if(current.sessionId!==sessionId||request.target.chatId!==current.id||!abandon&&canonical(mobileConversationTarget(current))!==canonical(request.target))fail('MOBILE_CONVERSATION_STALE')
    const latest=journal(current)
-   if(request.kind==='rename')current.title=request.title.trim()
-   else current.mobileArchived=request.kind==='archive'
+   if(!abandon){
+    if(request.kind==='rename')current.title=request.title.trim()
+    else current.mobileArchived=request.kind==='archive'
+   }
    current.mobileConversationManagement={schema:1,version:latest.version+1,requests:{...latest.requests,[request.requestId]:{
-    requestId:request.requestId,kind:request.kind,hash:digest,status:'committed',resultId:'conversation:'+request.requestId
+    requestId:request.requestId,kind:request.kind,hash:digest,status:abandon?'failed':'committed',resultId:'conversation:'+request.requestId,...(abandon?{error:'MOBILE_CONVERSATION_ABANDONED'}:{})
    }}}
    return current
   })
   return finish(chat.id,request.requestId)
  }
- async function run(sessionId,request){
+ async function start(sessionId,request,abandon=false){
    keys(request,['requestId','kind','target','title']);requestId(request.requestId)
    if(!kinds.has(request.kind))fail('MOBILE_CONVERSATION_INVALID')
    keys(request.target,['chatId','sessionId','version','title','archived'])
@@ -101,9 +104,9 @@ export function createMobileConversationManagement({forSession,read,update,proje
     if(typeof request.title!=='string'||!request.title.trim()||[...request.title.trim()].length>80)fail('MOBILE_CONVERSATION_TITLE')
    }else if(request.title!==undefined)fail('MOBILE_CONVERSATION_INVALID')
    const owned=structuredClone(request),digest=hash(owned),inflight=active.get(sessionId)
-   if(inflight){if(inflight.id===owned.requestId){if(inflight.hash===undefined)return inflight.promise.then(()=>run(sessionId,owned));if(inflight.hash===digest)return inflight.promise;fail('MOBILE_CONVERSATION_CONFLICT')}fail('MOBILE_CONVERSATION_BUSY')}
-   const promise=Promise.resolve().then(()=>exclusive(sessionId,()=>execute(sessionId,owned,digest))).finally(()=>{if(active.get(sessionId)?.promise===promise)active.delete(sessionId)})
+   if(inflight){if(inflight.id===owned.requestId){if(inflight.hash===undefined)return inflight.promise.then(()=>start(sessionId,owned,abandon));if(inflight.hash===digest)return inflight.promise;fail('MOBILE_CONVERSATION_CONFLICT')}fail('MOBILE_CONVERSATION_BUSY')}
+   const promise=Promise.resolve().then(()=>exclusive(sessionId,()=>execute(sessionId,owned,digest,abandon))).finally(()=>{if(active.get(sessionId)?.promise===promise)active.delete(sessionId)})
    active.set(sessionId,{id:owned.requestId,hash:digest,promise});return promise
  }
- return Object.freeze({view:async sessionId=>mobileConversationTarget(await chatFor(sessionId)),query,run})
+ return Object.freeze({view:async sessionId=>mobileConversationTarget(await chatFor(sessionId)),query,run:(id,request)=>start(id,request),cancel:(id,request)=>start(id,request,true)})
 }

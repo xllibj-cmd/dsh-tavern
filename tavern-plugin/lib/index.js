@@ -4871,9 +4871,17 @@ export async function apply(ctx, config = {}) {
   function dispatch(method, args) { return phoneWork(() => dispatchAccepted(method, args)) }
   async function dispatchAccepted(method, args) {
     performanceDiagnostics.browser(args?._performance)
+    const traceId = args?._traceId
+    // rawRpc periodically attaches transport telemetry. Consume only the two
+    // reserved fields here; strict domain validators must still reject all other
+    // extras (paths, URLs, chat identities, etc.). Never persist telemetry in a command.
+    if (args && (Object.hasOwn(args, '_performance') || Object.hasOwn(args, '_traceId'))) {
+      const { _performance, _traceId, ...domainArgs } = args
+      args = domainArgs
+    }
     const started = performance.now()
     // A deleted game's card frames may still call in; do not recreate its diagnostics.
-    try { return await requestPerformance.run(method, args?._traceId, () => deletedSessionIds.has(args?.sessionId) ? dispatchMethod(method, args) : apiDiagnostics.observe(method, args, () => dispatchMethod(method, args))) }
+    try { return await requestPerformance.run(method, traceId, () => deletedSessionIds.has(args?.sessionId) ? dispatchMethod(method, args) : apiDiagnostics.observe(method, args, () => dispatchMethod(method, args))) }
     finally { performanceDiagnostics.record(method, performance.now() - started) }
   }
 
@@ -4939,7 +4947,7 @@ export async function apply(ctx, config = {}) {
         'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview',
         'getMobileContextOverview', 'listMobileContextSections', 'readMobileContextSection',
         'readMobileHistory', 'searchMobileHistory', 'getMobileReadingPosition', 'saveMobileReadingPosition',
-        'getMobileConversationManagement', 'submitMobileConversationManagement', 'queryMobileConversationManagement',
+        'getMobileConversationManagement', 'submitMobileConversationManagement', 'queryMobileConversationManagement','cancelMobileConversationManagement',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
         'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit',
@@ -4982,7 +4990,7 @@ export async function apply(ctx, config = {}) {
       // bounded storage headers. The general card/template guard materializes the
       // complete Chat and must not run for long-history reads. No execution path
       // is exempted: ordinary play and all story writes retain assertMobileChat.
-      if (args?.sessionId && !boundedHistoryRead && !['getMobileConversationManagement','submitMobileConversationManagement','queryMobileConversationManagement','importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
+      if (args?.sessionId && !boundedHistoryRead && !['getMobileConversationManagement','submitMobileConversationManagement','queryMobileConversationManagement','cancelMobileConversationManagement','importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
       // The phone owns one chat per native session. A desktop caller may pass a
       // chatId, but it must name exactly that session's chat, never another game.
       if (str(args?.chatId) !== '' && (await chatForSession(str(args?.sessionId)))?.id !== str(args.chatId)) {
@@ -5021,10 +5029,12 @@ export async function apply(ctx, config = {}) {
       }
       case 'getMobileConversationManagement':
       case 'submitMobileConversationManagement':
-      case 'queryMobileConversationManagement': {
+      case 'queryMobileConversationManagement':
+      case 'cancelMobileConversationManagement': {
         if (!mobileConversations) throw new Error('仅用于手机会话管理')
         if (method === 'getMobileConversationManagement') return { target: await mobileConversations.view(args.sessionId) }
         if (method === 'queryMobileConversationManagement') return mobileConversations.query(args.sessionId,args.requestId)
+        if (method === 'cancelMobileConversationManagement') return mobileConversations.cancel(args.sessionId,args.request)
         return mobileConversations.run(args.sessionId,args.request)
       }
       case 'getMobileCapabilities': return { capabilities: mobileCapabilities.declaration }

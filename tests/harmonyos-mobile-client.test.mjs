@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 function client(mode) {
   let descriptor;
-  const window = { __ModuleLoader__: { load(value) { descriptor = value; } } };
+  const window = Object.assign(new EventTarget(), { __ModuleLoader__: { load(value) { descriptor = value; } } });
   const context = { window, console, __DSH_HARMONY_CAPABILITIES__: mode ? { mode } : undefined };
   vm.runInNewContext(readFileSync(new URL('../tavern-plugin/lib/client.js', import.meta.url), 'utf8'), context);
   return descriptor.factory(() => ({}));

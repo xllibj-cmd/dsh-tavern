@@ -1,0 +1,30 @@
+✔ 手机会话库：仅标题筛选、重命名、归档/恢复与丢失响应核对，草稿不变 (1430.252792ms)
+✔ 手机标题预览后目标变化时保留输入；显式终止、核对新目标后才允许再次保存 (800.718ms)
+✖ 归档已提交后关闭组件，迟到成功回执仍核对共享状态而不丢弃完成通知 (597.016792ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3136.371625
+
+✖ failing tests:
+
+test at tests/mobile-conversation-browser.test.mjs:102:1
+✖ 归档已提交后关闭组件，迟到成功回执仍核对共享状态而不丢弃完成通知 (597.016792ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  0 !== 1
+
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-conversation-browser.test.mjs:110:9)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

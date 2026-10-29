@@ -48,9 +48,18 @@ test('phone metadata HTTP: rename/archive/restore are durable and never delete a
  const persistence=createChatPersistence({store:createChatJournalStore({dataRoot:data,newConversations:true})});
  await mkdir(data,{recursive:true});await writeFile(join(data,'sessions.json'),JSON.stringify({'metadata-s':'metadata-chat'}));
  await persistence.write({id:'metadata-chat',sessionId:'metadata-s',mode:'story',cardPath:card.path,requestMode:'dsh',title:'Original',messages:[{id:'m1',role:'assistant',turn:1,text:'Original story'}]});
- const target=(await host.rpc('getMobileConversationManagement',{sessionId:'metadata-s'})).target;
+ // Production rawRpc, forced past the 60s telemetry interval, through actual HTTP dispatch.
+ const vm=await import('node:vm'),client=await readFile('./tavern-plugin/src/client/main.js','utf8');
+ const rawSource=client.slice(client.indexOf('function rawRpc('),client.indexOf('function recordImageInteraction('));
+ let clock=0,telemetryCount=0;
+ const scope=vm.createContext({Date:class extends Date{static now(){return clock+=61000}},performance,
+  window:{},pagePerformance:{},pagePerformanceStarted:0,performanceReportAt:0,performanceRequests:[],
+  readTavernJsonResponse:response=>response.json(),rememberDialogueTarget:()=>{},tavernRuntimeGenerationMonitor:{observe(){}},
+  fetch:async(url,request)=>{const args=JSON.parse(request.body);assert.ok(args._performance);telemetryCount++;return {json:()=>host.rpc(url.split('/').at(-1),args)}}});
+ const productionRpc=vm.runInContext(rawSource+';rawRpc',scope);
+ const target=(await productionRpc('getMobileConversationManagement',{sessionId:'metadata-s',_traceId:'synthetic-management'})).target;
  const request={requestId:'rename-1',kind:'rename',target,title:'Renamed'};
- const saved=await host.rpc('submitMobileConversationManagement',{sessionId:'metadata-s',request});
+ const saved=await productionRpc('submitMobileConversationManagement',{sessionId:'metadata-s',request});
  assert.equal(saved.command.status,'completed',JSON.stringify(saved));assert.equal(saved.target.title,'Renamed');
  assert.equal((await host.rpc('submitMobileConversationManagement',{sessionId:'metadata-s',request})).target.version,1);
  const archived=await host.rpc('submitMobileConversationManagement',{sessionId:'metadata-s',request:{requestId:'archive-1',kind:'archive',target:saved.target}});
@@ -58,11 +67,20 @@ test('phone metadata HTTP: rename/archive/restore are durable and never delete a
  assert.equal((await host.rpc('listSessions')).sessions.some(row=>row.sessionId==='metadata-s'),false);
  assert.equal((await host.rpc('listSessions',{includeArchived:true})).sessions.find(row=>row.sessionId==='metadata-s').mobileArchived,true);
  await assert.rejects(host.rpc('getSession',{sessionId:'metadata-s'}),/已归档/);
- assert.equal((await host.rpc('readMobileHistory',{sessionId:'metadata-s'})).rows[0].text,'Original story');
+ assert.equal((await host.rpc('readMobileHistory',{sessionId:'metadata-s',_performance:{requests:[],observedMs:1},_traceId:'synthetic-history'})).rows[0].text,'Original story');
  const restored=await host.rpc('submitMobileConversationManagement',{sessionId:'metadata-s',request:{requestId:'restore-1',kind:'restore',target:archived.target}});
  assert.equal(restored.command.status,'completed');assert.equal(restored.target.archived,false);
  assert.equal((await host.rpc('listSessions')).sessions.some(row=>row.sessionId==='metadata-s'),true);
+ const cancelledRequest={requestId:'cancel-1',kind:'rename',title:'Must not appear',target:restored.target};
+ const cancelled=await productionRpc('cancelMobileConversationManagement',{sessionId:'metadata-s',request:cancelledRequest});
+ assert.equal(cancelled.command.status,'failed');assert.equal(cancelled.target.title,'Renamed');
+ assert.equal((await host.rpc('submitMobileConversationManagement',{sessionId:'metadata-s',request:cancelledRequest})).command.status,'failed');
+ assert.equal((await productionRpc('queryMobileConversationManagement',{sessionId:'metadata-s',requestId:'cancel-1'})).command.status,'failed');
+ assert.equal(telemetryCount,4);
+ await assert.rejects(host.rpc('cancelMobileConversationManagement',{sessionId:'metadata-s',path:'/outside',_performance:{requests:[]},request:cancelledRequest}),/MOBILE_CONVERSATION_INVALID/);
  const actual=await persistence.read('metadata-chat');assert.equal(actual.messages[0].text,'Original story');
+ assert.ok(!JSON.stringify(actual.mobileConversationManagement).includes('_performance'));
+ assert.ok(!JSON.stringify(actual.mobileConversationManagement).includes('_traceId'));
  assert.equal(actual.dialogueRevision||0,0,'metadata does not increment plot command revision');
  await assert.rejects(host.rpc('submitMobileConversationManagement',{sessionId:'metadata-s',request:{...request,title:'Another title'}}),/MOBILE_CONVERSATION_CONFLICT/);
 `,{mobileCapabilities:'harmonyos-basic'}))

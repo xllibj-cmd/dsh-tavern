@@ -31,3 +31,10 @@ readMobileHistory、searchMobileHistory、getMobileReadingPosition、saveMobileR
 保留新增测试夹具失败日志：management-registry-fixture-failure.log与management-undo-fixture-failure.log。前者修正构造参数store包裹，后者纠正夹具实际正文断言；不是产品故障被跳过或归咎历史问题。
 
 本增量最终相关组合155/155通过，0失败、0跳过，证据management-tests.log；覆盖9个相关文件的领域/HTTP/native存储/对话命令/回退撤销回归。实际前台模型调用仍为测试合成服务，不是手机用户验证或300轮性能证明。
+
+## 2026-10-29：手机会话管理UI与请求恢复
+已接入手机专用会话库、标题筛选、归档列表和持久outbox；前一条“手机入口尚未接入”是早期进度。新增显式终止未登记请求的failed身份、陈旧目标标题保留、周期传输指标消费及卸载后完成通知。
+
+操作/兼容说明见MANAGEMENT-UI.md。手机仍为v29，v30尚未构建或安装；这些本机证据不替代ArkWeb、旧正常库或性能门槛，整阶段保持未完成。
+
+本增量最终本机相关149/149、Chrome组件15/15、传输诊断6/6通过，均0跳过；生成包--check与diff检查通过。失败、同条件基线、审查修复及日志索引见MANAGEMENT-UI-REVIEW.md。全部v30真机门槛仍待验，未安装。

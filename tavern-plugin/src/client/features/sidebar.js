@@ -1,5 +1,9 @@
 		function createTavernShellFeatureModule() {
 		// @include modules/host-compatibility.js
+        const mobileConversationCall = (method, args) => rpc(method, args);
+        const MobileConversationLibrary = TAVERN_HARMONY_BASIC ? createMobileConversationLibraryComponent(React, mobileConversationCall,
+            createMobileConversationClient({ storage: window.localStorage, call: mobileConversationCall, createOutbox: createDialogueOutbox,
+                id: () => "mobile-conversation-" + tavernRequestId() })) : null;
 		// A game's settings and status tabs open once per page, when the game first becomes ready.
 		// Readiness flickers while the session list refreshes (after the first turn, when the
 		// sidebar remounts); reopening then would cover the tab the player brought forward, such as the stage.
@@ -1203,6 +1207,15 @@
 					h("strong", null, "silly 模式"),
 					h("div", null, "按 SillyTavern 方式组织对话。未选择外部预设时使用内置纯净预设；选择后使用整份外部预设。对话与普通游玩分别保存。")
 				) : null,
+                TAVERN_HARMONY_BASIC ? h(MobileConversationLibrary, {
+                    confirm: askConfirm,
+                    onOpen: openSessionWhenReady,
+                    onChanged: result => reconcileMobileConversation(result, {
+                        current: () => props.sessions.list.getSnapshot().current,
+                        clear: () => props.sessions.clear(),
+                        notify: () => notifyTavernDataChanged(["sessions"], "mobile-conversation")
+                    })
+                }) : h(React.Fragment, null,
 				h("div", { className: "dsh-tavern-side-title dsh-tavern-history-heading" },
 					h("span", null, uiMode === "play" ? (requestMode === "sillytavern" ? "silly 对话" : "游玩历史") : "卡片历史"),
 					h("button", { className: "dsh-tavern-history-action", disabled: busy, onClick: function () { setManaging(!managing); setSelectedChats([]); setMenuSession(null); setDeleteNotice(""); } }, managing ? "取消" : "管理")),
@@ -1211,7 +1224,7 @@
 					h("span", null, "已选 " + visibleHistory.filter(function (item) { return selectedChats.includes(item.chatId); }).length)) : null,
 				h("div", { className: "dsh-tavern-side-list" }, rows.length ? rows : h("div", { className: "dsh-tavern-side-empty" }, uiMode === "play" ? (requestMode === "sillytavern" ? "还没有silly 对话。\n选择人物卡开始；未选择外部预设时自动使用内置纯净预设。" : "还没有游玩对话。\n选择人物卡开始；绑定剧本的卡会按剧本推进。") : "还没有卡片工作台对话。\n可以空白开始，再按需添加人物卡和剧本。")),
 				managing ? h("button", { className: "dsh-tavern-btn", style: { flexShrink: 0, margin: "8px 12px", color: "#e57373" }, disabled: busy || !visibleHistory.some(function (item) { return selectedChats.includes(item.chatId); }), onClick: deleteSelectedConversations }, busy ? "正在删除…" : "删除所选（" + visibleHistory.filter(function (item) { return selectedChats.includes(item.chatId); }).length + "）") : null,
-				deleteNotice ? h("div", { role: "status", style: { padding: "4px 12px" } }, deleteNotice) : null,
+				deleteNotice ? h("div", { role: "status", style: { padding: "4px 12px" } }, deleteNotice) : null),
 				!picking && error ? h("div", { className: "dsh-tavern-dock-error", role: "alert" }, error) : null,
 				h("div", { className: "dsh-tavern-update" },
 					h("div", { className: "dsh-tavern-update-row" },

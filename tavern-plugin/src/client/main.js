@@ -377,6 +377,7 @@ window.__ModuleLoader__.load({
 
 
         // @include modules/dialogue-outbox.js
+        // @include modules/mobile-conversation-client.js
         // @include modules/mobile-save-upload.js
         const dialogueTargets = new Map();
         const dialogueBoxes = new Map();
@@ -1036,6 +1037,7 @@ window.__ModuleLoader__.load({
 
 // @include features/card-list.js
 
+// @include features/mobile-conversations.js
 // @include features/sidebar.js
 
 // @include features/scene-images.js
