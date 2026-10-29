@@ -3,7 +3,7 @@ import { createMobileHistoryReader } from './mobile-history-reader.js'
 
 const fail = code => { throw Object.assign(new Error(code), { code }) }
 const REQUEST_FIELDS = Object.freeze({
- readMobileHistory: ['sessionId','cursor'], searchMobileHistory: ['sessionId','cursor','query'],
+ readMobileHistory: ['sessionId','cursor','latest'], searchMobileHistory: ['sessionId','cursor','query'],
  getMobileReadingPosition: ['sessionId'], saveMobileReadingPosition: ['sessionId','index','messageId','offset','revision']
 })
 export function validateMobileHistoryRequest(method, args) {

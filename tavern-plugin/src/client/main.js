@@ -1066,6 +1066,7 @@ window.__ModuleLoader__.load({
 
 // @include features/turn-history.js
 
+// @include features/mobile-history.js
 // @include features/play-controls.js
 
 // @include features/request-context.js

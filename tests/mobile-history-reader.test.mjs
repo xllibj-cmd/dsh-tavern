@@ -50,3 +50,22 @@ test('读取过程中会话重新绑定即拒绝旧结果，即使旧Chat版本�
  const reader=createMobileHistoryReader({resolve:async sessionId=>({chatId:moved?'new-chat':'chat',sessionId}),version:async()=> 'v1',count:async()=>1,rows:async()=>{moved=true;return [{id:'m',role:'assistant',text:'旧局'}]},positions:{}})
  await assert.rejects(reader.page({sessionId:'s'}),{code:'MOBILE_HISTORY_STALE'})
 })
+test('最新窗口、较早游标、搜索跳转及保存位置恢复均有版本绑定',async()=>{
+ const h=fixture()
+ const latest=await h.reader.page({sessionId:'session',latest:true})
+ assert.equal(latest.rows[0].index,599)
+ assert.ok(latest.previous)
+ assert.equal((await h.reader.page({sessionId:'session',cursor:latest.previous})).rows[0].index,569)
+ let found=await h.reader.search({sessionId:'session',query:'城门 124'})
+ while(!found.matches.length && found.next)found=await h.reader.search({sessionId:'session',query:'城门 124',cursor:found.next})
+ assert.equal((await h.reader.page({sessionId:'session',cursor:found.matches[0].cursor})).rows[0].index,124)
+ await h.reader.savePosition({sessionId:'session',index:124,messageId:'message-124',offset:1})
+ const saved=await h.reader.position({sessionId:'session'})
+ assert.equal((await h.reader.page({sessionId:'session',cursor:saved.cursor})).rows[0].offset,1)
+})
+test('返回最新避开尾部不可见消息，不把未完成回复当作已保存正文',async()=>{
+ const h=fixture();h.rows[599].hidden=true
+ const page=await h.reader.page({sessionId:'session',latest:true})
+ assert.equal(page.rows[0].index,598)
+ assert.ok(page.rows.every(row=>row.index!==599))
+})

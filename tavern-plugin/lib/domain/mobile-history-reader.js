@@ -48,8 +48,14 @@ export function createMobileHistoryReader({resolve,version,count,rows,positions}
  async function total(chat) {const value=await count(chat.chatId);if(!integer(value))fail('MOBILE_HISTORY_STORAGE');return value}
  function visible(row) {return row && ['user','assistant'].includes(row.role) && row.hidden!==true}
  return Object.freeze({
-  async page({sessionId,cursor}) {
+  async page({sessionId,cursor,latest=false}) {
    const chat=await owner(sessionId), start=resume(cursor,chat,'page'), length=await total(chat)
+   if(typeof latest!=='boolean'||latest&&cursor)fail('MOBILE_HISTORY_INVALID')
+   if(latest && length){
+    const from=Math.max(0,length-30),tail=await rows(chat.chatId,from,Math.min(30,length))
+    const last=tail.findLastIndex(visible)
+    start.index=last>=0?from+last:from
+   }
    let index=start.index, offset=start.offset, budget=CAP-1024
    const result=[]
    const selected=await rows(chat.chatId,index,Math.min(30,length-index))
@@ -73,7 +79,7 @@ export function createMobileHistoryReader({resolve,version,count,rows,positions}
     index++;offset=0
    }
    await check(chat)
-   return {sessionId,chatId:chat.chatId,revision:chat.stamp,rows:result,next:index<length?remember({...chat,kind:'page',index,offset}):null}
+   return {sessionId,chatId:chat.chatId,revision:chat.stamp,rows:result,previous:start.index>0||start.offset>0?remember({...chat,kind:'page',index:start.offset>0?start.index:Math.max(0,start.index-30),offset:0}):null,next:index<length?remember({...chat,kind:'page',index,offset}):null}
   },
   async search({sessionId,query,cursor}) {
    if(typeof query!=='string'||!query.trim()||[...query].length>100)fail('MOBILE_HISTORY_QUERY')
@@ -86,7 +92,7 @@ export function createMobileHistoryReader({resolve,version,count,rows,positions}
     if(!selected.length)fail('MOBILE_HISTORY_STORAGE')
     for(const row of selected) {
      if(visible(row) && body(row).normalize('NFC').toLocaleLowerCase('en-US').includes(needle)) {
-      matches.push({index,messageId:identity(row),turn:Number(row.turn)||0,role:row.role,text:prefix(body(row),0,512)})
+      matches.push({index,messageId:identity(row),turn:Number(row.turn)||0,role:row.role,text:prefix(body(row),0,512),cursor:remember({...chat,kind:'page',index,offset:0})})
      }
      index++;scanned++
      if(matches.length===20)break
@@ -112,7 +118,13 @@ export function createMobileHistoryReader({resolve,version,count,rows,positions}
    if(!integer(saved.index)||!integer(saved.offset)||typeof saved.messageId!=='string')fail('MOBILE_HISTORY_POSITION')
    const [row]=await rows(chat.chatId,saved.index,1)
    await check(chat)
-   return visible(row)&&identity(row)===saved.messageId&&(!saved.bodyDigest||saved.bodyDigest===createHash('sha256').update(body(row)).digest('hex'))?{...saved,offset:Math.min(saved.offset,body(row).length),status:'found'}:{index:saved.index,status:'missing'}
+   if(visible(row)&&identity(row)===saved.messageId&&(!saved.bodyDigest||saved.bodyDigest===createHash('sha256').update(body(row)).digest('hex'))) {
+    const offset=Math.min(saved.offset,body(row).length)
+    return {...saved,offset,status:'found',cursor:remember({...chat,kind:'page',index:saved.index,offset})}
+   }
+   const length=await total(chat),index=Math.max(0,Math.min(saved.index,length-1))
+   await check(chat)
+   return {index,status:'missing',cursor:remember({...chat,kind:'page',index,offset:0})}
   }
  })
 }

@@ -1,5 +1,6 @@
 		function createPlayControlsFeatureModule() {
 			const historyProjection = createTurnHistoryProjection();
+            const MobileHistoryReader = createMobileHistoryReaderComponent(React, (method, args) => rpc(method, args, args.sessionId));
 			function TavernConversationExportAction(props) {
                 // The header only needs session membership. Building a complete
                 // Tavern view here delays the button behind templates and history.
@@ -1146,6 +1147,7 @@
                         h(TavernConversationPreset, { key: owner + ":preset", sessionId: owner }),
                         h(UserPreferenceProfileTab, { key: owner + ":profile", scope: { sessionId: owner }, conversationOnly: true }),
                         h(TavernStatusBarSetting, { key: owner + ":status", sessionId: owner })),
+                    TAVERN_HARMONY_BASIC ? h(MobileHistoryReader, { key: owner + ":history", sessionId: owner }) : null,
                     TAVERN_HARMONY_BASIC ? h(TavernConversationGenerationSettings, { key: owner + ":generation", sessionId: owner }) : null,
                     h(TavernConversationBackgroundModel, { key: owner, sessionId: owner }),
                     h("details", { className: "dsh-local-advanced" }, h("summary", null, "高级"),
