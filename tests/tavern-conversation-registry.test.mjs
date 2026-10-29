@@ -124,3 +124,15 @@ test('共享磁盘索引的并发发布、同步、打开和删除保留各自�
   assert.equal(await store.readChat('removed'), undefined)
   assert.deepEqual(Object.keys(await store.readLinks()).sort(), ['session-a', 'session-b', 'session-c'])
 })
+
+test('可恢复归档标记投影到列表；恢复去除标记且不删除身份或历史',async()=>{
+ const chat={id:'c',sessionId:'s',mode:'story',title:'Title',messages:[{text:'keep'}]}
+ const memory=memoryStore(),registry=createTavernConversationRegistry({store:memory.adapter})
+ await registry.publish(chat)
+ await registry.sync({...chat,mobileArchived:true})
+ assert.equal((await registry.list()).find(row=>row.sessionId==='s').mobileArchived,true)
+ await registry.sync({...chat,mobileArchived:false})
+ assert.equal(Object.hasOwn((await registry.list()).find(row=>row.sessionId==='s'),'mobileArchived'),false)
+ assert.equal(memory.snapshot().links.s,'c')
+ assert.equal(memory.snapshot().chats.c.messages[0].text,'keep')
+})

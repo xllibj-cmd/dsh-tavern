@@ -22,3 +22,12 @@ readMobileHistory、searchMobileHistory、getMobileReadingPosition、saveMobileR
 普通聊天窗口的渲染接管、旧格式显式迁移体验，会话管理、剧情分支和阶段必验门槛仍未完成。未安装v30。
 
 本增量最终相关组合25/25通过、0跳过；包含新阅读组件、真实HTTP/存储及既有资源浏览器回归，证据reading-ui-tests.log。
+
+## 2026-10-29：会话管理后端（非整阶段验收）
+新增rename/archive/restore领域事务与手机RPC，包含幂等、异参/陈旧/并发拒绝、索引失败恢复、原型链身份防护及撤销回退保留。归档和待同步拦截覆盖普通输入、持久对话写及原生队列入口。
+
+这只是后端增量：管理UI/outbox、归档列表、标题筛选尚未接入；原生分支、普通聊天长历史接管与所有v30真机门槛仍待完成。早期条目中的待办是当时状态，不构成当前完成声明。手机仍为v29，未构建/安装v30，不引用v29成绩充当本轮验收。
+
+保留新增测试夹具失败日志：management-registry-fixture-failure.log与management-undo-fixture-failure.log。前者修正构造参数store包裹，后者纠正夹具实际正文断言；不是产品故障被跳过或归咎历史问题。
+
+本增量最终相关组合155/155通过，0失败、0跳过，证据management-tests.log；覆盖9个相关文件的领域/HTTP/native存储/对话命令/回退撤销回归。实际前台模型调用仍为测试合成服务，不是手机用户验证或300轮性能证明。

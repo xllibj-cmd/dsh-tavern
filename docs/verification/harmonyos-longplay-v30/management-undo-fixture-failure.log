@@ -1,0 +1,90 @@
+✔ command effect and committed identity share the actual Chat journal transaction; duplicate never executes twice (72.902042ms)
+✔ committed effect survives lost native flush; restart query only repairs projection (55.982459ms)
+✔ same identity rejects changed arguments and stale or foreign targets do not write (56.256791ms)
+✔ rollback cannot erase prior identities and command receipt writes do not invalidate a ready undo point (47.367125ms)
+✔ durable uncommitted requests become interrupted after restart; no model execution is scheduled (46.116375ms)
+✔ bounded journal patch atomically carries committed receipt without rewriting other floors (48.456417ms)
+✔ real pinned native body edit keeps one command through failed flush and disk restore without a model replay (392.218125ms)
+✔ completed replay does not reject the next foreground commit (update) (76.560584ms)
+✔ completed replay does not reject the next foreground commit (bounded patch) (95.459542ms)
+✔ compensated rollback atomically fails its receipt and keeps prior identities (update) (94.119291ms)
+✔ compensated rollback atomically fails its receipt and keeps prior identities (bounded patch) (86.794792ms)
+✔ changed duplicate is rejected even while an unrelated request is active (126.016417ms)
+✔ reserved requestId constructor fails closed on run and query (28.835417ms)
+✔ reserved requestId __proto__ fails closed on run and query (20.967667ms)
+✔ reserved requestId prototype fails closed on run and query (15.541291ms)
+✔ damaged null journal fails closed without executing, projecting, or overwriting receipts (57.264125ms)
+✔ damaged array journal fails closed without executing, projecting, or overwriting receipts (88.726333ms)
+✔ damaged unknown schema fails closed without executing, projecting, or overwriting receipts (88.472125ms)
+✔ damaged missing entries fails closed without executing, projecting, or overwriting receipts (91.795917ms)
+✔ damaged null entries fails closed without executing, projecting, or overwriting receipts (52.598ms)
+✔ damaged array entries fails closed without executing, projecting, or overwriting receipts (53.691667ms)
+✔ damaged invalid receipt fails closed without executing, projecting, or overwriting receipts (46.263208ms)
+✔ damaged unknown kind fails closed without executing, projecting, or overwriting receipts (47.125584ms)
+✔ damaged unknown status fails closed without executing, projecting, or overwriting receipts (52.912959ms)
+✔ damaged wrong identity fails closed without executing, projecting, or overwriting receipts (43.43675ms)
+✔ damaged wrong session fails closed without executing, projecting, or overwriting receipts (129.246541ms)
+✔ damaged wrong target fails closed without executing, projecting, or overwriting receipts (143.414834ms)
+✔ damaged wrong target session fails closed without executing, projecting, or overwriting receipts (140.029292ms)
+✔ damaged missing completion identity fails closed without executing, projecting, or overwriting receipts (86.691458ms)
+✔ damaged wrong completion identity fails closed without executing, projecting, or overwriting receipts (108.59125ms)
+✔ damaged invalid hash fails closed without executing, projecting, or overwriting receipts (49.969334ms)
+✔ damaged reserved journal identity fails closed without executing, projecting, or overwriting receipts (94.716959ms)
+✔ busy rejection remains durable and never executes after restart (70.226959ms)
+✔ late replay commit remains rejected after interruption (84.698125ms)
+✔ concurrent restart queries coalesce native recovery and projection (61.064791ms)
+✔ prompt reserves synchronously before reading Chat: competing command is durably rejected (70.979125ms)
+✔ command reserves active before persistence: stale clean Chat must not admit a draft (51.719833ms)
+✔ prompt holds reservation through invoke resolution; isRunning protects the later generation (37.55475ms)
+✔ internal regenBody prompt admission uses only the live same-session scope (38.3655ms)
+✔ internal replayTurn prompt admission uses only the live same-session scope (77.746542ms)
+✔ persisted pending receipt rejects a draft before downstream admission after restart (71.140708ms)
+✔ failed input read or invoke releases its reservation without consuming the draft (30.189916ms)
+✔ body-edit scope and interrupted replay scope cannot bypass admission (93.631833ms)
+✔ reserved proto entry from an adapter is rejected without touching persistence or prompt admission (33.899333ms)
+✔ internal prompt admission still reserves the session against a second internal prompt (31.007708ms)
+✔ replayTurn keeps commit-time results when all later receipt writes fail (update) (81.021583ms)
+✔ undoRollbackTurn keeps commit-time results when all later receipt writes fail (update) (75.224958ms)
+✔ rollbackTurn keeps commit-time results when all later receipt writes fail (update) (71.903292ms)
+✔ replayTurn keeps commit-time results when all later receipt writes fail (bounded patch) (76.54075ms)
+✔ undoRollbackTurn keeps commit-time results when all later receipt writes fail (bounded patch) (49.016958ms)
+✔ rollbackTurn keeps commit-time results when all later receipt writes fail (bounded patch) (65.627541ms)
+✔ post-execute result whitelist keeps clearedIncompleteTurns and preserves commit-time cleanup metadata (61.715916ms)
+✔ failed precommit compensation remains pending and blocks new input until original state is recovered (51.03975ms)
+✔ persisted queued regenBody cannot resume a model merely by matching its old source identity (51.199208ms)
+✔ persisted queued replayTurn cannot resume a model merely by matching its old source identity (50.058042ms)
+✔ archive and pending metadata block ordinary admission but preserve explicit resource recovery (38.305542ms)
+✔ pending management and archive also reject durable non-model commands (49.467541ms)
+✔ conversation metadata and completion commits preserve valid undo with or without dialogue receipts (57.129875ms)
+✔ bounded rollback stores the same Chat as the complete rollback without reading the whole history (3904.557583ms)
+✔ bounded rollback falls back to the complete path when the revision moves before its patch (1096.853292ms)
+✔ bounded regeneration stores the same Chat and surface as the complete regeneration (2209.224625ms)
+✔ a failed bounded regeneration restores the same Chat as the complete abort (1745.996792ms)
+✖ metadata rename/archive/restore receipts and title survive actual rollback undo on both storage paths (1545.719833ms)
+ℹ tests 63
+ℹ suites 0
+ℹ pass 62
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 11037.873417
+
+✖ failing tests:
+
+test at tests/round-history-bounded.test.mjs:205:1
+✖ metadata rename/archive/restore receipts and title survive actual rollback undo on both storage paths (1545.719833ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  '新正文' !== '门开了'
+
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:221:10)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '新正文',
+    expected: '门开了',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

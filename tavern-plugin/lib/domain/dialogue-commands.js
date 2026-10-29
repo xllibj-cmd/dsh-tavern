@@ -63,6 +63,10 @@ export function createDialogueCommands({read,forSession,update,session,project,r
   const scope = new AsyncLocalStorage(), active = new Map(), recovering = new Map(), inputReservations = new Map()
   /** Wrap native prompt admission, not the entire generation. invoke must resolve
    * only once the host exposes admission/running state to isRunning(). */
+  function assertConversationWritable(chat) {
+    if(chat.mobileArchived === true) throw new Error('会话已归档，请先恢复')
+    if(Object.values(chat.mobileConversationManagement?.requests || {}).some(r=>r.status==='committed')) throw new Error('会话管理待同步，请先查询原操作')
+  }
   async function admitInput(sessionId,invoke, resourceRecovery = false) {
     if(typeof sessionId!=='string' || !sessionId || typeof invoke!=='function') throw new Error('无效的会话输入入口')
     const owner=scope.getStore()
@@ -72,6 +76,7 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     try {
       const chat=await forSession(sessionId)
       if(!chat || chat.sessionId!==sessionId) throw new Error('会话不存在或不匹配')
+      if(!resourceRecovery) assertConversationWritable(chat)
       if (!resourceRecovery && Object.values(chat.mobileResourceReceipts || {}).some(r => r.response?.status === 'projecting')) throw new Error('资源更新待同步，请先查询原资源操作')
       if (resourceRecovery && isRunning(sessionId)) throw new Error('前台正在生成，请先停止')
       const table=entries(chat),live=active.get(chat.id)
@@ -91,6 +96,10 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     if (!previous) return next
     const old = entries(previous)
     const ownWrite = metadata.source === 'dialogue.command.state'
+    // Receipts and conversation metadata do not alter the rollback story point.
+    if ((ownWrite || metadata.source === 'conversation.mobile-metadata') && next.rollbackUndo?.ready && previous.rollbackUndo?.storageRevision === previous._storageRevision) {
+      next.rollbackUndo={...next.rollbackUndo,storageRevision:previous._storageRevision+1}
+    }
     const table = ownWrite ? structuredClone(entries(next)) : structuredClone(old)
     next.dialogueRevision = Math.max(Number(previous.dialogueRevision)||0,Number(next.dialogueRevision)||0)
     if (!Object.keys(table).length && !previous.dialogueCommands && !next.dialogueCommands) return next
@@ -118,10 +127,6 @@ export function createDialogueCommands({read,forSession,update,session,project,r
         if (record.kind === 'undoRollbackTurn') record.result={...record.result,undoneRollback:true}
         next.dialogueRevision++
       }
-    }
-    // Receipt writes are metadata, not a new story action that invalidates undo.
-    if (ownWrite && next.rollbackUndo?.ready && previous.rollbackUndo?.storageRevision === previous._storageRevision) {
-      next.rollbackUndo={...next.rollbackUndo,storageRevision:previous._storageRevision+1}
     }
     return next
   }
@@ -221,6 +226,7 @@ export function createDialogueCommands({read,forSession,update,session,project,r
       const live=active.get(chat.id)
       return live?.requestId===requestId ? live.promise : query(sessionId,requestId)
     }
+    try { assertConversationWritable(chat) } catch(error) { return rejectBeforeAcceptance(chat,envelope,hash,error) }
     if(Object.values(chat.mobileResourceReceipts || {}).some(r => r.response?.status === 'projecting')) return rejectBeforeAcceptance(chat,envelope,hash,new Error('资源更新待同步，请先查询原资源操作'))
     if(inputReservations.has(sessionId)) return rejectBeforeAcceptance(chat,envelope,hash,new Error('前台输入正在进入队列，请等待完成'))
     let resolve,reject
@@ -231,6 +237,7 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     void scope.run({chatId:chat.id,sessionId,requestId,kind:envelope.kind},async()=>{
       try {
         await update(chat.id,current=>{
+          assertConversationWritable(current)
           if(Object.values(entries(current)).some(r=>!TERMINAL.has(r.status))) throw new Error('当前对话有待恢复操作，请先查询结果')
           if(isRunning(sessionId)) throw new Error('前台正在生成，请先停止')
           if(!isDeepStrictEqual(envelope.target,dialogueTarget(current,session(sessionId)))) throw new Error('操作目标已变化，请刷新核对后重试')
@@ -270,6 +277,7 @@ export function createDialogueCommands({read,forSession,update,session,project,r
     return promise
   }
   function assertInput(chat,message) {
+    if(chat) assertConversationWritable(chat)
     if (Object.values(chat?.mobileResourceReceipts || {}).some(r => r.response?.status === 'projecting')) throw new Error('资源更新待同步，不自动恢复模型请求')
     const records=entries(chat)
     const pending=Object.values(records).find(r=>!TERMINAL.has(r.status))

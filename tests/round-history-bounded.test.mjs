@@ -4,6 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { createDialogueCommands } from '../tavern-plugin/lib/domain/dialogue-commands.js'
+import { createMobileConversationManagement } from '../tavern-plugin/lib/domain/mobile-conversation-management.js'
+import { diffJson } from '../tavern-plugin/lib/domain/json-mutation.js'
 import { createRoundHistory } from '../tavern-plugin/lib/domain/round-history.js'
 import { createStoryTimeline } from '../tavern-plugin/lib/domain/story-timeline.js'
 import { createChatPersistence } from '../tavern-plugin/lib/domain/chat-persistence.js'
@@ -16,10 +19,10 @@ const model = { kind: 'model', provider: 'fixture', model: 'fixture' }
 // A long native save whose latest round was committed and settled through the real
 // timeline: settlement also edited an older floor and the chat variables, which a
 // rollback must restore exactly as the checkpoint revision held them.
-async function fixture(t, bounded) {
+async function fixture(t, bounded, decorateHeader) {
   const root = await mkdtemp(join(tmpdir(), 'rollback-bounded-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const p = createChatPersistence({ store: createChatJournalStore({ dataRoot: root, newConversations: true }) })
+  const p = createChatPersistence({ decorateHeader, store: createChatJournalStore({ dataRoot: root, newConversations: true }) })
   let counter = 0
   const timeline = createStoryTimeline({ id: prefix => prefix + '-' + (++counter), now: () => 1000 })
   const messages = [{ role: 'assistant', greeting: true, text: '开场', turn: 1 }]
@@ -197,4 +200,24 @@ test('a failed bounded regeneration restores the same Chat as the complete abort
     assert.deepEqual(after.variables, before.variables)
   }
   assert.deepEqual(comparable(results[0].after), comparable(results[1].after))
+})
+
+test('metadata rename/archive/restore receipts and title survive actual rollback undo on both storage paths',async t=>{
+ for(const bounded of [false,true]){
+  const h=await fixture(t,bounded,createDialogueCommands({}).decorateHeader)
+  await h.rounds.rollback('session','chat')
+  const api=createMobileConversationManagement({forSession:()=>h.p.read('chat'),read:h.p.read,update:async(id,mutate)=>{const old=await h.p.read(id),next=await mutate(structuredClone(old));return h.p.patch(id,old._storageRevision,diffJson(old,next),{source:'conversation.mobile-metadata',touchUpdatedAt:false})},project:async()=>{},exclusive:async(_id,work)=>work()})
+  for(const [id,kind] of [['rename','rename'],['archive','archive'],['restore','restore']]){
+   const response=await api.run('session',{requestId:id,kind,target:await api.view('session'),...(kind==='rename'?{title:'Preserved title'}:{})})
+   assert.equal(response.command.status,'completed')
+  }
+  const before=await h.p.read('chat')
+  assert.equal(before.rollbackUndo.storageRevision,before._storageRevision)
+  await h.rounds.undoRollback('session','chat')
+  const restored=await h.p.read('chat')
+  assert.equal(restored.title,'Preserved title')
+  assert.equal(restored.mobileArchived,false)
+  assert.deepEqual(restored.mobileConversationManagement,before.mobileConversationManagement)
+  assert.equal(restored.messages.at(-1).text,'新正文')
+ }
 })

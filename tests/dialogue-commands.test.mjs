@@ -467,3 +467,36 @@ for (const kind of ['regenBody','replayTurn']) test(`persisted queued ${kind} ca
  const awaitedChat=await h.db.read('c')
  try {assert.throws(()=>h.commands.assertInput(awaitedChat,message),/恢复|确认|未完成/)} finally {release();await live}
 })
+
+test('archive and pending metadata block ordinary admission but preserve explicit resource recovery',async t=>{
+ const h=await harness(t);let prompts=0
+ await h.db.update('c',c=>{c.mobileArchived=true;return c})
+ await assert.rejects(h.commands.admitInput('s',async()=>prompts++),/已归档/)
+ await h.commands.admitResource('s',async()=>{})
+ await h.db.update('c',c=>{c.mobileArchived=false;c.mobileConversationManagement={schema:1,version:1,requests:{r:{status:'committed'}}};return c})
+ await assert.rejects(h.commands.admitInput('s',async()=>prompts++),/会话管理待同步/)
+ await h.commands.admitResource('s',async()=>{})
+ assert.equal(prompts,0)
+})
+test('pending management and archive also reject durable non-model commands',async t=>{
+ const h=await harness(t);let invoked=0
+ for(const [id,field] of [['pending',{mobileConversationManagement:{schema:1,version:1,requests:{r:{status:'committed'}}}}],['archive',{mobileArchived:true}]]){
+  await h.db.update('c',c=>Object.assign(c,field))
+  const current=await h.db.read('c')
+  assert.throws(()=>h.commands.assertInput(current,{source:{kind:'user'}}),/已归档|会话管理待同步/)
+  const response=await h.commands.run('s',await h.request(id),async()=>invoked++)
+  assert.equal(response.command.status,'failed')
+ }
+ assert.equal(invoked,0)
+ assert.equal((await h.db.read('c')).messages.at(-1).text,'before')
+})
+test('conversation metadata and completion commits preserve valid undo with or without dialogue receipts',async t=>{
+ const h=await harness(t)
+ await h.db.update('c',c=>{c.rollbackUndo={ready:true,storageRevision:c._storageRevision+1};return c})
+ for(const title of ['renamed','completion']){
+  const current=await h.db.read('c')
+  await h.db.patch('c',current._storageRevision,[{op:'set',path:['title'],value:title}],{source:'conversation.mobile-metadata',touchUpdatedAt:false})
+  const saved=await h.db.read('c')
+  assert.equal(saved.rollbackUndo.storageRevision,saved._storageRevision)
+ }
+})

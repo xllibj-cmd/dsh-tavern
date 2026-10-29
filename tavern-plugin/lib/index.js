@@ -1,3 +1,5 @@
+import { createMobileConversationManagement, validateMobileConversationManagementRequest } from './domain/mobile-conversation-management.js'
+import { diffJson } from './domain/json-mutation.js'
 import { createMobileHistoryStorage, validateMobileHistoryRequest } from './domain/mobile-history-storage.js'
 import { mergeWorldBooks } from './domain/worldbook-merge.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -1172,6 +1174,30 @@ export async function apply(ctx, config = {}) {
     const first = selected.messageCount === 1 ? (await chatSliceForSession(sessionId, [0], ['_storageRevision']))?.chat.messages[0] : undefined
     return { chat: selected.chat, messageCount: selected.messageCount, firstGreeting: first?.greeting === true }
   }
+  const managementFields = ['_storageRevision','id','sessionId','mode','title','mobileArchived','mobileConversationManagement']
+  const readManagement = async id => (await chatPersistence.readSlice(id, [], managementFields))?.chat
+  const mobileConversations = mobileBasic ? createMobileConversationManagement({
+    forSession: async sessionId => {
+      const id = (await readSessionMap())[sessionId]
+      return id ? readManagement(id) : null
+    },
+    read: readManagement,
+    update: async (id, mutate) => {
+      const previous = await readManagement(id)
+      if (!previous) throw new Error('MOBILE_CONVERSATION_SESSION')
+      const next = await mutate(structuredClone(previous))
+      const saved = await chatPersistence.patch(id, previous._storageRevision, diffJson(previous, next), { source: 'conversation.mobile-metadata', touchUpdatedAt: false })
+      if (!saved) throw new Error('MOBILE_CONVERSATION_STALE')
+      return saved
+    },
+    project: async chat => {
+      const selected = await chatPersistence.readSlice(chat.id, [], ['id','sessionId','cardName','cardPath','title','mode','requestMode','createdAt','updatedAt','lastOpenedAt','timeline','backgroundHistoryIds','mobileArchived','mobileConversationManagement'])
+      if (!selected) throw new Error('MOBILE_CONVERSATION_SESSION')
+      await conversationRegistry.sync(selected.chat)
+    },
+    exclusive: (sessionId, work) => dialogueCommands.admitResource(sessionId, work),
+    isBusy: async sessionId => (await sessionActivity(sessionId))?.busy === true || agentRegistry.get(sessionId)?.phase?.kind === 'running'
+  }) : null
   const mobileHistory = mobileBasic ? createMobileHistoryStorage({ links: readSessionMap, persistence: chatPersistence, store: profileData }) : null
   const taskStateReader = createTaskStateReader({
     readSlice: chatPersistence.readSlice, readState: chatPersistence.readSessionState,
@@ -2700,6 +2726,7 @@ export async function apply(ctx, config = {}) {
   }
   async function assertMobileChat(chat) {
     if (!mobileBasic || !chat) return
+    if (chat.mobileArchived === true) throw new Error('会话已归档，请先恢复再继续游玩')
     if (chat.mode !== 'story' || chat.requestMode && chat.requestMode !== 'dsh') mobileCapabilities.deny('不支持该存档执行模式')
     // Chat prose is inert data: the browser renders it as escaped text with
     // script-src 'none'. Rejecting HTML/code fragments here would make a normal
@@ -4887,6 +4914,7 @@ export async function apply(ctx, config = {}) {
   async function dispatchMethod(method, args, serverTemplate = false, dialogueAccepted = false) {
     if (mobileBasic) {
       const boundedHistoryRead = validateMobileHistoryRequest(method, args)
+      validateMobileConversationManagementRequest(method, args)
       await mobileImportReady
       if (mobileImportPublishing || mobileImportInFlight) throw new Error('正在提交新存档，请稍后再操作')
       if (typeof args?.sessionId === 'string' && args.sessionId && !await isMobileSaveSessionVisible(args.sessionId)) {
@@ -4911,6 +4939,7 @@ export async function apply(ctx, config = {}) {
         'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview',
         'getMobileContextOverview', 'listMobileContextSections', 'readMobileContextSection',
         'readMobileHistory', 'searchMobileHistory', 'getMobileReadingPosition', 'saveMobileReadingPosition',
+        'getMobileConversationManagement', 'submitMobileConversationManagement', 'queryMobileConversationManagement',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
         'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit',
@@ -4953,7 +4982,7 @@ export async function apply(ctx, config = {}) {
       // bounded storage headers. The general card/template guard materializes the
       // complete Chat and must not run for long-history reads. No execution path
       // is exempted: ordinary play and all story writes retain assertMobileChat.
-      if (args?.sessionId && !boundedHistoryRead && !['importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
+      if (args?.sessionId && !boundedHistoryRead && !['getMobileConversationManagement','submitMobileConversationManagement','queryMobileConversationManagement','importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
       // The phone owns one chat per native session. A desktop caller may pass a
       // chatId, but it must name exactly that session's chat, never another game.
       if (str(args?.chatId) !== '' && (await chatForSession(str(args?.sessionId)))?.id !== str(args.chatId)) {
@@ -4989,6 +5018,14 @@ export async function apply(ctx, config = {}) {
         if (method === 'searchMobileHistory') return mobileHistory.search(args)
         if (method === 'getMobileReadingPosition') return { position: await mobileHistory.position(args) }
         return mobileHistory.savePosition(args)
+      }
+      case 'getMobileConversationManagement':
+      case 'submitMobileConversationManagement':
+      case 'queryMobileConversationManagement': {
+        if (!mobileConversations) throw new Error('仅用于手机会话管理')
+        if (method === 'getMobileConversationManagement') return { target: await mobileConversations.view(args.sessionId) }
+        if (method === 'queryMobileConversationManagement') return mobileConversations.query(args.sessionId,args.requestId)
+        return mobileConversations.run(args.sessionId,args.request)
       }
       case 'getMobileCapabilities': return { capabilities: mobileCapabilities.declaration }
       case 'getStorageMigration':
@@ -5398,7 +5435,8 @@ export async function apply(ctx, config = {}) {
       }
       case 'listSessions': {
         const settings = await readTavernSettings()
-        const rows = (await listTavernSessions()).filter(chat => chat.requestMode !== 'sillytavern')
+        if (mobileBasic && args?.includeArchived !== undefined && typeof args.includeArchived !== 'boolean') throw new Error('MOBILE_CONVERSATION_INVALID')
+        const rows = (await listTavernSessions()).filter(chat => chat.requestMode !== 'sillytavern' && (!mobileBasic || args?.includeArchived === true || chat.mobileArchived !== true))
         return { sessions: mobileBasic ? await mobileVisibility.filterSessions(rows) : rows,
           capabilities: { compatibilityMode: false, trustedCardMode: settings.trustedCardMode } }
       }
