@@ -385,6 +385,22 @@ const state = record({ id: string, sessionId: string, cardPath: string, cardName
   }, ['role', 'text'])),
   timeline: record({ schemaVersion: number, branchId: string, revision: number, updatedAt: number, checkpoints: list(checkpoint) })
 }, ['id', 'sessionId', 'cardPath', 'mode', 'messages'])
+// Structural projection shared by the phone fork preparer. This is NOT a
+// capability grant: that caller must validate live and historical static
+// resources before and after projection, and must never publish from this alone.
+// Unknown fields are not read, so old receipts/queues/credentials stay outside.
+export function projectMobileForkChatState(input) {
+  const result = state(input, '$.chat')
+  const messages = own(input, 'messages')
+  for (const [index,row] of result.messages.entries()) for (const flag of ['hidden','incomplete']) {
+    if (own(messages[index], flag) !== undefined) row[flag] = boolean(own(messages[index], flag), '$.chat.messages['+index+'].'+flag)
+  }
+  if (own(input, 'macroState') !== undefined) result.macroState = record({ userName: string, local: emptyObject, global: emptyObject })(own(input, 'macroState'), '$.chat.macroState')
+  if (own(input, 'disabledWritingSkills') !== undefined) result.disabledWritingSkills = list(string)(own(input, 'disabledWritingSkills'), '$.chat.disabledWritingSkills')
+  if (own(input, 'hiddenDshErrorTurns') !== undefined) result.hiddenDshErrorTurns = list(positiveInteger)(own(input, 'hiddenDshErrorTurns'), '$.chat.hiddenDshErrorTurns')
+  return result
+}
+
 const payload = (value, path) => {
   if (own(value, 'kind') === 'png') return record({ kind: oneOf('png'), name: string, fileB64: pngBase64, b64: cardBase64 }, ['kind', 'fileB64'])(value, path)
   if (value?.kind !== 'text') fail(path, 'only JSON text or PNG card payloads are supported')

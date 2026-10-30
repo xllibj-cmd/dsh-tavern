@@ -1,0 +1,95 @@
+✔ 缺少、变化或未完成的历史状态不使用当前变量冒充 (0.865125ms)
+✔ 原生分叉边界按所选回合确定，不把后续模型历史带入 (0.306917ms)
+✔ 重新生成的轮次映射回剧情轮次，被替换的原回复不再作为目标 (0.75375ms)
+✔ 一轮有多条模型消息时都能找到这一轮，宿主显示的不一定是最后一条 (#234) (0.182ms)
+✔ 分叉只接受没有前台或后台未完成工作的游玩对话 (0.683417ms)
+✔ 分叉只保留分叉点及之前的隐藏轮次记录：分叉后续用的原生轮号不会把新回复整轮隐藏 (3.925125ms)
+✔ 手机分支预览绑定真实历史与原生边界，新局不复制执行身份且正文不全局替换 (6.613583ms)
+✔ 只接受最近50个已完成可见轮次，不按不连续的原生轮号减50 (2.074917ms)
+✔ 版本、正文或原生前缀变化拒绝物化，不静默更新预览目标 (6.020875ms)
+✔ 源局忙碌、待确认写或选中边界仍有排队输入时均拒绝 (1.835417ms)
+✔ 过期、重启、串局和不同新局身份不得复用预览 (3.083666ms)
+✔ 异步读取期间即使适配器返回共享对象也不把变化后的版本冒充原预览 (1.802709ms)
+✖ 物化配方可用于锁定0.1.5-rc.2的真实SessionStore.fork，保留边界上下文且不带后续轮次 (23.63ms)
+✔ projection uses structural allowlists without reading excluded secrets/queues; prose stays exact (1.8875ms)
+✔ every revision card/worldbook is checked by supplied static capabilities, even disabled entries (1.057792ms)
+✔ static snapshots and checkpoint revision links survive; arbitrary nested config does not (1.3835ms)
+✔ native events fail closed for unsupported types, missing fields, non-text blocks and stream payloads (0.43875ms)
+✔ known text-only native lifecycle retains surface intent and strips nested transport credentials (0.310375ms)
+✔ validation rejects identity/revision gaps and non-story or dynamic snapshots, never repairs history silently (0.719458ms)
+✔ mobile adapter retains original dshsave format and checks optional integrity inventory (2.628959ms)
+✔ import rejects active plugin/script/unknown archive members before returning a projection (0.561542ms)
+✔ structured remapping changes only named identity fields; old IDs in every prose surface stay byte-exact (0.746334ms)
+✔ dynamic state in historical messages and native plugin sources is rejected, not hidden by projection (0.4485ms)
+✔ archive checks reject duplicate/alias members, missing inventory rows, metadata tampering and corrupt blobs (2.190459ms)
+✔ bounds and selected accessors fail closed; excluded config remains untouched (0.303541ms)
+✔ missing portable card identity, unknown message roles and unsafe display modes fail closed (0.289959ms)
+✔ the actual static Tavern seed trajectory is accepted without executing an Agent (1.558958ms)
+✔ native plugin-source credentials are excluded structurally without reading their values (0.08425ms)
+✔ PNG card roundtrip preserves original bounded avatar bytes and validates embedded raw card before import (1.223167ms)
+✔ pinned 0.1.5-rc.2 Session restores foreground system/context/history, stream and surface replacements (6.881459ms)
+✔ actual bound worldbook snapshots preserve converted entry semantics, primary source and supplied binding metadata (6.913208ms)
+✔ unknown fields produce persisted path-only warnings and header/model configuration never reads credential values (2.591292ms)
+✔ native prose is inert for all roles; non-text attachments, execution declarations, tool headers and opaque replay stay rejected (2.408583ms)
+✔ forked pinned Session preserves durable inherited cut and replays via actual fromRestore (2.28475ms)
+✔ remapped pinned initialization IDs remain native identities rather than causing duplicate initialization (1.434125ms)
+✔ bounded PNG avatar base64 is handled linearly beyond the ordinary prose limit (202.450583ms)
+✔ native required fields/surface relations and execution declarations fail closed before replay (3.053541ms)
+✔ standard static V3 PNG metadata and default-cover asset survive without following asset URIs (1.005084ms)
+✔ unknown manifest fields are rejected rather than carrying unallowlisted metadata through read (0.261334ms)
+✔ PNG retains exact canonical inert Helper/regex containers and static entry defaults accepted by capabilities (1.169417ms)
+✔ pinned Session survives rpcId omission while old command identities/queues remain excluded (2.18375ms)
+✔ readonly projection does not even evaluate excluded source.rpcId (0.960667ms)
+Static default shapes: {"cleanPreset":"null","selectedPreset":["presetPath","presetName","compatibilityPreset","compatibilityPresetDocument","front","middle","back","text","sources","regexScripts","regexSources","createdAt","digest"],"preparedBook":["schemaVersion","diagnostics","turn","branchId","revision","mode","refs"]}
+✔ real startChat and native foreground static defaults are portable without rejecting static snapshots (2709.712583ms)
+✔ captured ordinary snapshots roundtrip and remap safely; scripts, nonempty variables and pending inbox still fail closed (6.233333ms)
+✔ phone ZIP preflight checks actual CRC even when central/local agree on an incorrect CRC (0.279375ms)
+✔ phone ZIP preflight rejects symlink/special attrs and local/central name, flags or method mismatch (0.316959ms)
+✔ phone ZIP preflight rejects multi-disk, imprecise central size, overlapping/cross-central locals and expanded-size bombs (0.2355ms)
+✔ phone ZIP keeps ordinary unencrypted original saves compatible, including signed/unsigned descriptors and regular Unix attrs (0.637917ms)
+✔ actual pinned abort/failure cleanup, regeneration, rollback and undo restore roundtrip without old transactions or error credentials (17.590541ms)
+✔ recovery support remains closed to arbitrary plugins, executable content, unknown failures and forged replacement provenance (11.667459ms)
+✔ bounded failures exclude diagnostic getters structurally and warn without reading secret values (11.753875ms)
+✔ real pinned Agent aborted/error terminal records and subsequent static regeneration input roundtrip after cleanup (587.522875ms)
+✔ native Tavern preset selection is portable but arbitrary presets and credentials are not (0.588459ms)
+✔ real ordinary request declarations are removed with a persisted warning while native static history remains restorable (3.26475ms)
+✔ known declaration payloads and credential getters are never read, and their removal is explicitly warned (1.452875ms)
+✔ unknown/duplicate tool names, unreviewed envelopes and all tool execution history stay rejected (1.940042ms)
+✔ native empty tools are canonically omitted, not preserved as a V3-invalid empty array (0.659375ms)
+STATIC_TITLE_METADATA [{"type":"session/title","sourceKind":"fallback","fields":["messageSeqs","source","title"],"sourceFields":["kind"]},{"type":"session/title","sourceKind":"provider","fields":["messageSeqs","source","title"],"sourceFields":["kind","model","provider"]},{"type":"session/title","sourceKind":"provider","fields":["messageSeqs","source","title"],"sourceFields":["kind","model","provider"]}]
+✔ projected ordinary native history can continue with fresh host tools rather than restoring archived declarations (234.972833ms)
+✔ actual pinned host title service/provider metadata survives static archive projection without changing native history (3.648625ms)
+✔ title request redaction never reads raw data/getters and preserves native sequence references (3.47025ms)
+✔ title request markers preserve a real seeded inherited cut and never retain request fields (3.16175ms)
+✔ title metadata rejects unknown source/provider tags, malformed model references and dangling seqs (5.876791ms)
+✔ presentation metadata survives archive/remap in current and historical states without old execution identities (0.97275ms)
+✔ logical turn 2 may retain physical turn 3 anchors in current and historical snapshots; broken references reject (2.413667ms)
+✔ local Guide/preference snapshots round-trip all revisions but never include global libraries or interview answers (1.035167ms)
+✔ 手机备份保留有效压缩摘要，排除压缩请求日志与旧执行身份 (0.183792ms)
+ℹ tests 66
+ℹ suites 0
+ℹ pass 65
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4063.7605
+
+✖ failing tests:
+
+test at tests/mobile-conversation-fork-preparation.test.mjs:88:1
+✖ 物化配方可用于锁定0.1.5-rc.2的真实SessionStore.fork，保留边界上下文且不带后续轮次 (23.63ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  undefined !== 4
+
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-conversation-fork-preparation.test.mjs:106:9)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: 4,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

@@ -38,3 +38,10 @@ readMobileHistory、searchMobileHistory、getMobileReadingPosition、saveMobileR
 操作/兼容说明见MANAGEMENT-UI.md。手机仍为v29，v30尚未构建或安装；这些本机证据不替代ArkWeb、旧正常库或性能门槛，整阶段保持未完成。
 
 本增量最终本机相关149/149、Chrome组件15/15、传输诊断6/6通过，均0跳过；生成包--check与diff检查通过。失败、同条件基线、审查修复及日志索引见MANAGEMENT-UI-REVIEW.md。全部v30真机门槛仍待验，未安装。
+
+## 2026-10-30：剧情分支准备层
+实现有界预览票据、真实历史/原生边界绑定与白名单新聚合物化；真实锁定SDK验证内存fork与编辑后上下文一致。详细范围和失败记录见FORK-PREPARATION.md。
+
+这不是持久分支/手机入口完成：写保护、备份兼容、产物所有权、中断恢复与最终发布仍待做。未构建/安装v30，未复查当前手机；不把历史设备成绩或原生内存测试视为本轮验收。
+
+本增量本机相关组合86/86、规定预载入口单文件13/13、宿主补丁3/3通过，均0跳过；日志见FORK-PREPARATION.md。仍不标记分支整项或v30完成。
