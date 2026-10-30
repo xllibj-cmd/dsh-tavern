@@ -1,0 +1,34 @@
+✔ 持久分支一次提交，重复/重启查询返回同一新局，不重新物化或原生分支 (66.611541ms)
+✔ 逐个持久边界模拟进程消失，重启只恢复发布，不重复源分叉 (442.602583ms)
+✔ 发布中断保留完整暂存；恢复只补发布，查询不执行恢复 (59.22625ms)
+✔ 拒绝或陈旧票据仍绑定请求身份；重试不得重新分叉 (24.130125ms)
+✔ 锁定SDK真实原生分支保持detached，临时文件落盘后仍恢复同一上下文 (70.8965ms)
+✔ 并发相同身份只创建一局，不同身份各自独立 (102.916667ms)
+✔ 存储拒绝篡改、额外文件、链接与硬链接，恢复不碰未知或源数据 (192.480583ms)
+✔ 损坏记录不视为不存在，访问器参数不执行，回执不暴露底层错误路径 (24.698292ms)
+✔ 清理后回执写入中断仍可重复清理，只保留所有权墓碑 (55.288125ms)
+✖ journal或staging目录被替换时同请求不得被当作首次执行，重启也拒绝 (52.178375ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 9
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1247.743125
+
+✖ failing tests:
+
+test at tests/mobile-conversation-fork-transaction.test.mjs:144:1
+✖ journal或staging目录被替换时同请求不得被当作首次执行，重启也拒绝 (52.178375ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-conversation-fork-transaction.test.mjs:149:3)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: { code: 'MOBILE_FORK_OWNERSHIP' },
+    operator: 'rejects',
+    diff: 'simple'
+  }

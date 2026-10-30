@@ -1,0 +1,11 @@
+✔ 0.1.5-rc.2 补丁允许替换，未打补丁的读取仍拒绝，官方文件不变 (188.343ms)
+✔ issue #74: patched persistence rewrites dynamic import("koffi") to a file URL (0.213792ms)
+✔ DSHA v0.1.5-rc2 改写的两份宿主文件仍可安装补丁并完成替换 (7088.112166ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7336.897375

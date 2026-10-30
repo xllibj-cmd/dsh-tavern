@@ -1,0 +1,45 @@
+✔ 持久分支一次提交，重复/重启查询返回同一新局，不重新物化或原生分支 (86.263333ms)
+✔ 逐个持久边界模拟进程消失，重启只恢复发布，不重复源分叉 (555.275208ms)
+✔ 发布中断保留完整暂存；恢复只补发布，查询不执行恢复 (73.117166ms)
+✔ 拒绝或陈旧票据仍绑定请求身份；重试不得重新分叉 (38.996917ms)
+✔ 锁定SDK真实原生分支保持detached，临时文件落盘后仍恢复同一上下文 (118.318792ms)
+✔ 并发相同身份只创建一局，不同身份各自独立 (124.633042ms)
+✖ 存储拒绝篡改、额外文件、链接与硬链接，恢复不碰未知或源数据 (200.464625ms)
+✔ 损坏记录不视为不存在，访问器参数不执行，回执不暴露底层错误路径 (30.299458ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 7
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1516.76925
+
+✖ failing tests:
+
+test at tests/mobile-conversation-fork-transaction.test.mjs:102:1
+✖ 存储拒绝篡改、额外文件、链接与硬链接，恢复不碰未知或源数据 (200.464625ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+
+    Comparison {
+  +   code: 'MOBILE_FORK_FAILED'
+  -   code: 'MOBILE_FORK_OWNERSHIP'
+    }
+
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-conversation-fork-transaction.test.mjs:112:3)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: Error: MOBILE_FORK_FAILED
+        at Object.recover (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/mobile-conversation-fork-transaction.js:81:69)
+        at async waitForActual (node:assert:615:5)
+        at async strict.rejects (node:assert:738:25)
+        at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-conversation-fork-transaction.test.mjs:112:3)
+        at async Test.run (node:internal/test_runner/test:1389:7)
+        at async Test.processPendingSubtests (node:internal/test_runner/test:960:7),
+    expected: { code: 'MOBILE_FORK_OWNERSHIP' },
+    operator: 'rejects',
+    diff: 'simple'
+  }
