@@ -1,3 +1,4 @@
+import { mobileForkLatestInherited, mobileForkNativeTurnAllowed } from './mobile-fork-boundary.js'
 import { isCompactionCheckpoint } from './compaction-checkpoint.js'
 import { inputAttachments } from './player-input-content.js'
 import { isRescuedHistoryMessage } from './chat-history-rescue.js'
@@ -583,11 +584,12 @@ function unclearedFailedTail(chat, events, nodes) {
 
 // UI and mutation share the same native target and failed-tail precedence.
 function planRollbackAvailability(chat, { events = [], nodes = [] } = {}) {
-  const unclearedTurns = unclearedFailedTail(chat, events, nodes)
-  const failedTurns = [...new Set([...pendingFailedSurfaceTurns({ events, nodes, suppressed: chat.suppressedDshTurns || [] }), ...unclearedTurns])].sort((a, b) => a - b)
+  const unclearedTurns = unclearedFailedTail(chat, events, nodes).filter(turn=>mobileForkNativeTurnAllowed(chat,events,turn))
+  const failedTurns = [...new Set([...pendingFailedSurfaceTurns({ events, nodes, suppressed: chat.suppressedDshTurns || [] }), ...unclearedTurns])].filter(turn=>mobileForkNativeTurnAllowed(chat,events,turn)).sort((a, b) => a - b)
   if (failedTurns.length) return { canRollback: true, canClearIncompleteReply: true, failedTurns, unclearedTurns, target: null, reason: '' }
   const messages = Array.isArray(chat.messages) ? chat.messages : []
   const latest = messages.findLast(message => message?.role === 'assistant' && message.greeting !== true)
+  if (mobileForkLatestInherited(chat)) return {canRollback:false,canClearIncompleteReply:false,failedTurns,unclearedTurns,target:null,reason:'分支继承历史只读，请先发送新的消息'}
   const target = locateRollbackSurface({ events, nodes, anchor: latest?.nativeAnchor })
   if (isRescuedHistoryMessage(chat, latest)) return { canRollback: false, canClearIncompleteReply: false, failedTurns, target: null, reason: '存档救援导入的历史不可回退，请发送新消息继续' }
   const turn = Number(latest?.turn)

@@ -1,0 +1,64 @@
+✔ 继承前缀在patch、update、write及删除保护标记时都不可改；新轮次仍可写与回退 (576.526792ms)
+✔ 补丁别名、整数组替换、修改边界字段和插入旧楼层均拒绝，元数据/诊断可更新 (478.91775ms)
+✖ 边界必须落在对应的完整assistant，拒绝伪造用户边界和错误轮次 (215.346833ms)
+✔ 继承行整行缓存恢复允许，但夹带正文改动仍拒绝 (495.961417ms)
+✖ 同步read适配器仍支持补丁保存 (0.442917ms)
+✔ bounded rollback stores the same Chat as the complete rollback without reading the whole history (2931.644042ms)
+✔ bounded rollback falls back to the complete path when the revision moves before its patch (780.584458ms)
+✔ bounded regeneration stores the same Chat and surface as the complete regeneration (1994.604042ms)
+✔ a failed bounded regeneration restores the same Chat as the complete abort (1513.925333ms)
+✔ metadata rename/archive/restore receipts and title survive actual rollback undo on both storage paths (2582.626ms)
+✔ 分支继承轮次在真实领域回退/重生成前拒绝，新轮次可回退并撤销且原历史不变 (1140.054334ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 9
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 11449.53775
+
+✖ failing tests:
+
+test at tests/mobile-fork-boundary.test.mjs:42:1
+✖ 边界必须落在对应的完整assistant，拒绝伪造用户边界和错误轮次 (215.346833ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+
+    Comparison {
+  +   code: 'DSH_TAVERN_CHAT_CONFLICT'
+  -   code: 'MOBILE_FORK_BOUNDARY_INVALID'
+    }
+
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-fork-boundary.test.mjs:45:3)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: Error: Tavern Chat 已被另一项操作修改，拒绝覆盖冲突字段：<deleted>
+        at conflict (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/chat-persistence.js:37:17)
+        at file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/chat-persistence.js:214:34
+        at file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/chat-journal-store.js:840:30
+        at async file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/legacy-compatible-storage.js:36:88
+        at async file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/durable-file-promotion.js:250:22
+        at async withWriteLock (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/durable-file-promotion.js:78:14)
+        at async Object.lock (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/legacy-compatible-storage.js:36:3)
+        at async Object.update (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/chat-journal-store.js:836:12)
+        at async Object.write (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/chat-persistence.js:212:19)
+        at async waitForActual (node:assert:615:5),
+    expected: { code: 'MOBILE_FORK_BOUNDARY_INVALID' },
+    operator: 'rejects',
+    diff: 'simple'
+  }
+
+test at tests/mobile-fork-boundary.test.mjs:56:1
+✖ 同步read适配器仍支持补丁保存 (0.442917ms)
+  Error: Chat Persistence 缺少 Chat Store adapter
+      at createChatPersistence (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/chat-persistence.js:163:11)
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-fork-boundary.test.mjs:59:11)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1382:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:960:18)
+      at Test.postRun (node:internal/test_runner/test:1522:19)
+      at Test.run (node:internal/test_runner/test:1447:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7)

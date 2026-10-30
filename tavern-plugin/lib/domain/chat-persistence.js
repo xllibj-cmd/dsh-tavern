@@ -1,3 +1,4 @@
+import { captureMobileForkGuard, assertMobileForkTransition, assertMobileForkPatch, mobileForkBoundary } from './mobile-fork-boundary.js'
 import { diffJson, applyJsonChanges } from './json-mutation.js'
 import { projectSceneImageState, projectDisplayRuntimeState, projectChatBackgroundConfig } from './chat-session-state.js'
 import { isDeepStrictEqual } from 'node:util'
@@ -213,6 +214,7 @@ export function createChatPersistence(options = {}) {
         if (basedOn !== 0) throw conflict(chatId, '<deleted>')
         desired[STORAGE_REVISION] = 1
         desired.updatedAt = touchUpdatedAt ? Math.max(Number(desired.updatedAt) || 0, now()) : Math.max(0, Number(desired.updatedAt) || 0)
+        assertMobileForkTransition(null, desired)
         return decorate(undefined, desired, metadata)
       }
       const latest = normalize(updateValue(stored))
@@ -233,6 +235,7 @@ export function createChatPersistence(options = {}) {
       next.updatedAt = touchUpdatedAt
         ? Math.max(Number(latest.updatedAt) || 0, Number(desired.updatedAt) || 0, now())
         : Math.max(Number(latest.updatedAt) || 0, Number(desired.updatedAt) || 0)
+      assertMobileForkTransition(captureMobileForkGuard(latest), next)
       return decorate(captureChatHeader(latest), next, metadata)
     }, metadata)
     const normalized = remember(normalize(updateValue(saved)))
@@ -303,11 +306,13 @@ export function createChatPersistence(options = {}) {
       const latest = normalize(updateValue(stored))
       const currentRevision = Math.max(0, Number(latest[STORAGE_REVISION]) || 0)
       const previous = decorateHeader ? captureChatHeader(latest) : undefined
+      const forkGuard = captureMobileForkGuard(latest)
       const result = await mutation(latest)
       if (result === undefined) return undefined
       const next = result === latest ? latest : normalize(result)
       next[STORAGE_REVISION] = currentRevision + 1
       next.updatedAt = touchUpdatedAt ? Math.max(Number(next.updatedAt) || 0, now()) : Math.max(0, Number(next.updatedAt) || 0)
+      assertMobileForkTransition(forkGuard, next)
       return decorate(previous, next, metadata)
     }, metadata)
     return saved === undefined ? undefined : remember(normalize(updateValue(saved)))
@@ -372,9 +377,21 @@ export function createChatPersistence(options = {}) {
     if(!records.patch)return undefined
     if(changes.length===0)return records.patch(chatId,revision,[],metadata)
     if(changes.some(c=>['_storageRevision','updatedAt','id'].includes(c.path?.[0])))throw new Error('Reserved journal patch field')
+    let selected
+    if(typeof records.readSlice==='function') selected=await records.readSlice(chatId,[],decorateHeader?undefined:['_storageRevision','mobileForkBoundary'])
+    else {const chat=await records.read(chatId);selected=chat?{chat,messageCount:chat.messages.length}:null}
+    if (!selected || selected.chat._storageRevision !== revision) return undefined
+    const boundary=mobileForkBoundary(selected.chat,selected.messageCount,true),rows=new Map()
+    if(boundary){
+      const indices=[...new Set([boundary.messageCount-1,...changes.filter(change=>change.path?.[0]==='messages'&&change.path.length===2&&Number.isSafeInteger(Number(change.path[1]))&&Number(change.path[1])>=0&&Number(change.path[1])<boundary.messageCount).map(change=>Number(change.path[1]))])].sort((a,b)=>a-b)
+      if(records.readSlice){
+        const proof=await records.readSlice(chatId,indices,['_storageRevision','mobileForkBoundary'])
+        if(!proof||proof.chat._storageRevision!==revision)return undefined
+        indices.forEach((index,offset)=>rows.set(index,proof.chat.messages[proof.denseMessages?offset:index]))
+      }else indices.forEach(index=>rows.set(index,selected.chat.messages[index]))
+    }
+    assertMobileForkPatch(selected.chat,changes,selected.messageCount,rows)
     if (decorateHeader) {
-      const selected = await records.readSlice(chatId, [])
-      if (!selected || selected.chat._storageRevision !== revision) return undefined
       const previous = captureChatHeader(selected.chat)
       const headerChanges = changes.filter(change => change.path?.[0] !== 'messages')
       const proposed = applyJsonChanges(previous, headerChanges)

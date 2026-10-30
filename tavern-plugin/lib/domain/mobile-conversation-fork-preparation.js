@@ -148,6 +148,7 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
    const chat = forkConversationChat(selected.state,{...ownedTargets,id:()=>ownedTargets.branchId,now:()=>plan.createdAt,lastNativeTurn:selected.nativeTurn})
    chat.forkedFrom = { ...chat.forkedFrom,chatId:source.id,sessionId:source.sessionId,storageRevision:source._storageRevision,
     stateChatId:selected.stateChatId,stateRevision:selected.stateRevision,turn:plan.target.turn,atSeq:selected.atSeq }
+   chat.mobileForkBoundary={schema:1,messageCount:chat.messages.length,turn:plan.target.turn,atSeq:selected.atSeq}
    chat.backgroundConfigVersion=1;chat.conversationFeaturesVersion=1;chat.requestMode='dsh';chat.settleStatus='done'
    return { chat, native: { sourceSessionId:sessionId,atSeq:selected.atSeq,targetSessionId:ownedTargets.sessionId },
     inheritedHistory: { messageCount:chat.messages.length,turn:plan.target.turn,atSeq:selected.atSeq,requiresMutationGuards:true } }

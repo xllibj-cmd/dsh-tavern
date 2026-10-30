@@ -1,3 +1,4 @@
+import { assertMobileForkLatestEditable } from './mobile-fork-boundary.js'
 import { replaceSessionSurface } from './session-surface-mutations.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { editableReplyParts } from './reply-presentation.js'
@@ -69,6 +70,7 @@ export function createBodyEditor({ chats, sessions, timeline, activity, project,
     refuseClosedPatch()
     let chat = await chats.forSession(sessionId)
     if (!chat) throw new Error('会话不存在')
+    assertMobileForkLatestEditable(chat)
     const agent = sessions.get(sessionId)
     if (!agent?.session) throw new Error('无法访问原生会话')
     idle(chat, agent)
@@ -164,6 +166,7 @@ export function createBodyEditor({ chats, sessions, timeline, activity, project,
       if (patched) return patched
       const saved = await chats.update(chat.id, current => {
         idle(current, agent)
+        assertMobileForkLatestEditable(current)
         if (token(current, latest(current)) !== input.token) throw new Error('正文或会话已变化，请重新打开编辑')
         if (target && !agent.session.surface?.nodes.includes(target.assistantSeq)) throw new Error('模型上下文已变化，请重新打开编辑')
         return timeline.apply({ chat: current, intent: { kind: 'body.edit', turn: message.turn, patch } }).chat

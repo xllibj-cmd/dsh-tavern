@@ -1447,3 +1447,34 @@ test('手机备份保留有效压缩摘要，排除压缩请求日志与旧执�
   assert.equal(saved.session.events[4].data.source.plugin, 'compact')
   validateMobileGameSave(saved, options)
 })
+
+test('分支继承边界经真实V3 dshsave往返和结构化新身份重映射仍保留，坏边界拒绝',async()=>{
+ const {input,native}=await pinnedNativeFixture()
+ input.chat.messages.unshift({role:'assistant',turn:1,text:'hidden inherited text',hidden:true,incomplete:true})
+ const last=input.chat.messages.findLast(row=>row.role==='assistant')
+ const ended=input.session.events.findLast(event=>event.type==='turn/end'&&event.data.turn===last.turn)
+ input.chat.mobileForkBoundary={schema:1,messageCount:input.chat.messages.length,turn:last.turn,atSeq:ended.seq}
+ const archive=buildMobileGameSave(input,options)
+ assert.equal(JSON.parse(readZipEntries(archive).get('manifest.json')).mobileProjection.version,4)
+ const saved=readMobileGameSave(archive,options)
+ assert.deepEqual(saved.chat.mobileForkBoundary,input.chat.mobileForkBoundary)
+ const mapped=remapMobileGameSave(saved,{chatId:'chat-new',sessionId:'session-new',cardPath:'cards/new.json',branchId:'branch-new'},options)
+ assert.deepEqual(mapped.chat.mobileForkBoundary,input.chat.mobileForkBoundary)
+ assert.equal(mapped.chat.id,'chat-new')
+ assert.equal(mapped.chat.messages[0].hidden,true);assert.equal(mapped.chat.messages[0].incomplete,true)
+ for(const bad of [{...input.chat.mobileForkBoundary,messageCount:999},{...input.chat.mobileForkBoundary,atSeq:999999},{...input.chat.mobileForkBoundary,turn:999}]){
+  const broken=structuredClone(input);broken.chat.mobileForkBoundary=bad
+  assert.throws(()=>buildMobileGameSave(broken,options),{code:'TAVERN_MOBILE_SAVE_UNSUPPORTED'})
+ }
+})
+
+test('备份入口拒绝隐藏或未完成的继承终端',async()=>{
+ const {input}=await pinnedNativeFixture()
+ const last=input.chat.messages.findLast(row=>row.role==='assistant')
+ const ended=input.session.events.findLast(event=>event.type==='turn/end'&&event.data.turn===last.turn)
+ input.chat.mobileForkBoundary={schema:1,messageCount:input.chat.messages.length,turn:last.turn,atSeq:ended.seq}
+ for(const flag of ['hidden','incomplete']){
+  const broken=structuredClone(input);broken.chat.messages.at(-1)[flag]=true
+  assert.throws(()=>buildMobileGameSave(broken,options),{code:'TAVERN_MOBILE_SAVE_UNSUPPORTED'})
+ }
+})

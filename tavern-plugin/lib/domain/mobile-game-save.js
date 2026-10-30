@@ -1,3 +1,4 @@
+import { mobileForkBoundary } from './mobile-fork-boundary.js'
 import { createHash } from 'node:crypto'
 import { isTavernSurfaceEdit } from './session-surface-mutations.js'
 import { nativeOpeningMessageId } from './native-opening.js'
@@ -365,7 +366,7 @@ const generationOverride = record({ ...fields('provider model reasoningEffort', 
 const generationCandidate = (value, path) => value === 'inherit' ? value : generationOverride(value, path)
 const generationSettings = record({ schema: oneOf(1), foreground: nullable(generationOverride),
   candidate: nullable(generationCandidate), foregroundBase: nullable(generationOverride), updatedAt: number }, ['schema'])
-const state = record({ id: string, sessionId: string, cardPath: string, cardName: string, mode: string,
+const state = record({ mobileForkBoundary: record({schema:oneOf(1),messageCount:positiveInteger,turn:positiveInteger,atSeq:integer},['schema','messageCount','turn','atSeq']), id: string, sessionId: string, cardPath: string, cardName: string, mode: string,
   _storageRevision: number, title: string,
   guides: list(record({ id: string, text: string, createdAt: number }, ['id','text'])),
   userProfileEnabled: boolean, userProfileId: string, userProfileRevision: integer,
@@ -381,7 +382,7 @@ const state = record({ id: string, sessionId: string, cardPath: string, cardName
   messages: list(record({ role: string, turn: number, text: string,
     nativeAnchor, mobileBodyProjection: oneOf(true),
     ...fields('sourceText projectionText sessionText displayText displayMode name', string),
-    ...fields('ts swipeId', number), ...fields('native greeting', boolean), swipes: list(string), variables: list(emptyObject), displayParts: list(record({kind:oneOf('markdown','html'),text:string},['kind','text']))
+    ...fields('ts swipeId', number), ...fields('native greeting hidden incomplete', boolean), swipes: list(string), variables: list(emptyObject), displayParts: list(record({kind:oneOf('markdown','html'),text:string},['kind','text']))
   }, ['role', 'text'])),
   timeline: record({ schemaVersion: number, branchId: string, revision: number, updatedAt: number, checkpoints: list(checkpoint) })
 }, ['id', 'sessionId', 'cardPath', 'mode', 'messages'])
@@ -391,10 +392,6 @@ const state = record({ id: string, sessionId: string, cardPath: string, cardName
 // Unknown fields are not read, so old receipts/queues/credentials stay outside.
 export function projectMobileForkChatState(input) {
   const result = state(input, '$.chat')
-  const messages = own(input, 'messages')
-  for (const [index,row] of result.messages.entries()) for (const flag of ['hidden','incomplete']) {
-    if (own(messages[index], flag) !== undefined) row[flag] = boolean(own(messages[index], flag), '$.chat.messages['+index+'].'+flag)
-  }
   if (own(input, 'macroState') !== undefined) result.macroState = record({ userName: string, local: emptyObject, global: emptyObject })(own(input, 'macroState'), '$.chat.macroState')
   if (own(input, 'disabledWritingSkills') !== undefined) result.disabledWritingSkills = list(string)(own(input, 'disabledWritingSkills'), '$.chat.disabledWritingSkills')
   if (own(input, 'hiddenDshErrorTurns') !== undefined) result.hiddenDshErrorTurns = list(positiveInteger)(own(input, 'hiddenDshErrorTurns'), '$.chat.hiddenDshErrorTurns')
@@ -482,6 +479,15 @@ function validateProjection(save, original, capabilities) {
     nativeEventTurns.set(event.seq, nativeTurn)
   }
   for (const [index, value] of [chat, ...revisions.map(row => row.state)].entries()) {
+    if(JSON.stringify(value.mobileForkBoundary)!==JSON.stringify(chat.mobileForkBoundary)) fail('chat.mobileForkBoundary','inconsistent inherited boundary across revisions')
+    try { mobileForkBoundary(value) } catch { fail('chat.mobileForkBoundary','invalid inherited history boundary') }
+    if(value.mobileForkBoundary){
+      const boundary=value.mobileForkBoundary,tail=value.messages[boundary.messageCount-1]
+      const ended=session.events.filter(event=>event.seq<=boundary.atSeq).findLast(event=>event.type==='turn/start'||event.type==='turn/end')
+      if(boundary.messageCount>value.messages.length || tail?.role!=='assistant' || Number(tail.turn)!==boundary.turn ||
+         boundary.atSeq>=session.events.length || ended?.type!=='turn/end' || ended.data?.reason?.kind!=='completed' ||
+         ended.data.turn!==(value.regeneratedDshTurns?.[String(boundary.turn)]||boundary.turn)) fail('chat.mobileForkBoundary','invalid inherited history boundary')
+    }
     if (value.mode !== 'story') fail('chat.mode', 'only static story saves are supported')
     if (value.id !== chat.id || value.sessionId !== chat.sessionId || value.cardPath !== chat.cardPath) fail('revisions', 'state identity mismatch')
     if (value.timeline?.schemaVersion !== undefined && value.timeline.schemaVersion !== 1) fail('timeline.schemaVersion', 'unsupported timeline version')
@@ -613,9 +619,11 @@ export function buildMobileGameSave(input, { integrity = true, ...options } = {}
   const bytes = buildGameSave(projected)
   const files = readZipEntries(bytes)
   const manifest = parseJson(files.get('manifest.json').toString('utf8'), 'manifest')
+  // v4 retains inherited fork guards; older phone readers reject rather than
+  // silently dropping the boundary. Unmarked saves keep their v3 compatibility.
   // v2 adds local Guide/preference snapshots. Installed v25 rejects this
   // metadata version rather than silently dropping those fields.
-  manifest.mobileProjection = { version: 3, warnings: projected.warnings }
+  manifest.mobileProjection = { version: projected.chat.mobileForkBoundary ? 4 : 3, warnings: projected.warnings }
   if (integrity) manifest.integrity = { algorithm: 'sha256', manifestSha256: sha256(JSON.stringify(manifest)),
     entries: [...files].filter(([path]) => path !== 'manifest.json').map(([path, data]) => ({ path, bytes: data.length, sha256: sha256(data) })) }
   files.set('manifest.json', Buffer.from(JSON.stringify(manifest)))
@@ -757,7 +765,7 @@ export function readMobileGameSave(bytes, { requireIntegrity = false, tavernVers
   const input = readGameSave(bytes, { tavernVersion })
   for (const key of ['plugins', 'script', 'scene']) if (input[key] === null) delete input[key]
   if (manifest.mobileProjection !== undefined) {
-    const metadata = record({ version: oneOf(1, 2, 3), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
+    const metadata = record({ version: oneOf(1, 2, 3, 4), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
     input.warnings = metadata.warnings
   }
   const projected = validateMobileGameSave(input, options)

@@ -43,3 +43,20 @@ test('无变量、短历史与旧存档的边界', async t => {
   const capped = createBoundedHistory({ links: async () => ({ s: 'c' }), readWindow: none.p.readWindow, pageSize: 10, maxRows: 40 })
   assert.equal(await capped.forSession('s', { storyRows: 150 }), undefined)
 })
+
+test('分支有界读取只额外取同版本的继承边界行，损坏边界明确拒绝',async t=>{
+ const fixture=await store(t,{messages:history(100),mobileForkBoundary:{schema:1,messageCount:11,turn:6,atSeq:99}})
+ const selected=await fixture.bounded.forSession('s',{storyRows:2,lastAssistant:true})
+ assert.ok(selected.from>11)
+ assert.equal(selected.chat.messages[10].turn,6)
+ assert.equal(selected.chat.messages[11],undefined)
+ assert.equal(fixture.windows.length,2)
+ assert.equal(fixture.windows[1].limit,1)
+ assert.equal(fixture.windows[1].before,11)
+ assert.equal(fixture.windows[1].revision,selected.revision)
+ const corrupt=createBoundedHistory({links:async()=>({s:'c'}),readWindow:async(id,options)=>{
+  const page=await fixture.p.readWindow(id,options)
+  return {...page,chat:{...page.chat,mobileForkBoundary:{schema:1,messageCount:11,turn:999,atSeq:99}}}
+ }})
+ await assert.rejects(corrupt.forSession('s',{storyRows:2}),{code:'MOBILE_FORK_BOUNDARY_INVALID'})
+})

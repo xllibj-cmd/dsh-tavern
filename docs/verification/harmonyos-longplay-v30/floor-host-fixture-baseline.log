@@ -1,0 +1,17 @@
+node:internal/modules/cjs/loader:1569
+  const err = new Error(message);
+              ^
+
+Error: Cannot find module '@deepseek-ai/dsh-tools'
+Require stack:
+- /Users/xlibj/Documents/DSH Tavern/tavern-plugin/package.json
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1569:15)
+    at wrapResolveFilename (node:internal/modules/cjs/loader:1123:27)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1174:12)
+    at require.resolve (node:internal/modules/helpers:214:31)
+    at file:///Users/xlibj/Documents/DSH%20Tavern/tests/fixtures/dsh-session-host.mjs:11:49 {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [ '/Users/xlibj/Documents/DSH Tavern/tavern-plugin/package.json' ]
+}
+
+Node.js v26.5.1

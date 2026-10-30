@@ -1,0 +1,25 @@
+✖ 继承前缀在patch、update、write及删除保护标记时都不可改；新轮次仍可写与回退 (186.724791ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 778.790083
+
+✖ failing tests:
+
+test at tests/mobile-fork-boundary.test.mjs:16:1
+✖ 继承前缀在patch、update、write及删除保护标记时都不可改；新轮次仍可写与回退 (186.724791ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-fork-boundary.test.mjs:18:2)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: { code: 'MOBILE_FORK_HISTORY_READ_ONLY' },
+    operator: 'rejects',
+    diff: 'simple'
+  }

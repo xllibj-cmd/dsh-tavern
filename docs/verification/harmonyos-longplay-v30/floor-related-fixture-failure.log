@@ -1,0 +1,106 @@
+node:internal/modules/cjs/loader:1569
+  const err = new Error(message);
+              ^
+
+Error: Cannot find module '@deepseek-ai/dsh-tools'
+Require stack:
+- /Users/xlibj/Documents/DSH Tavern/tavern-plugin/package.json
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1569:15)
+    at wrapResolveFilename (node:internal/modules/cjs/loader:1123:27)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1174:12)
+    at require.resolve (node:internal/modules/helpers:214:31)
+    at file:///Users/xlibj/Documents/DSH%20Tavern/tests/fixtures/dsh-session-host.mjs:11:49 {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [ '/Users/xlibj/Documents/DSH Tavern/tavern-plugin/package.json' ]
+}
+
+Node.js v26.5.1
+✖ /Users/xlibj/Documents/DSH Tavern/tests/body-editor.test.mjs (729.005208ms)
+✔ 手机分支预览绑定真实历史与原生边界，新局不复制执行身份且正文不全局替换 (26.283958ms)
+✔ 只接受最近50个已完成可见轮次，不按不连续的原生轮号减50 (5.221708ms)
+✔ 版本、正文或原生前缀变化拒绝物化，不静默更新预览目标 (18.699708ms)
+✔ 源局忙碌、待确认写或选中边界仍有排队输入时均拒绝 (3.872833ms)
+✔ 过期、重启、串局和不同新局身份不得复用预览 (8.7135ms)
+✔ 异步读取期间即使适配器返回共享对象也不把变化后的版本冒充原预览 (4.167834ms)
+✔ 物化配方可用于锁定0.1.5-rc.2的真实SessionStore.fork，保留边界上下文且不带后续轮次 (46.978333ms)
+✔ 继承历史的hidden/incomplete只读标记不因白名单投影丢失 (7.372916ms)
+✔ 原生身份哈希不执行额外getter或toJSON钩子 (6.706875ms)
+✔ 异步物化中票据过期时再次校验，不能在开始时有效就继续返回 (7.42025ms)
+✔ 已完成回合后的正文编辑纳入原生切点，不能给出Chat新正文加原生旧正文的配方 (0.668917ms)
+✔ 并发物化不能用一个预览绑定两个新局身份，票据缓存有界 (13.134708ms)
+✔ 当前源局去重日志未知版本或未知状态不能作为空闲局放行 (0.214292ms)
+✔ 继承前缀在patch、update、write及删除保护标记时都不可改；新轮次仍可写与回退 (730.606583ms)
+✔ projection uses structural allowlists without reading excluded secrets/queues; prose stays exact (3.440916ms)
+✔ every revision card/worldbook is checked by supplied static capabilities, even disabled entries (1.545208ms)
+✔ static snapshots and checkpoint revision links survive; arbitrary nested config does not (2.022084ms)
+✔ native events fail closed for unsupported types, missing fields, non-text blocks and stream payloads (1.156459ms)
+✔ known text-only native lifecycle retains surface intent and strips nested transport credentials (0.803542ms)
+✔ validation rejects identity/revision gaps and non-story or dynamic snapshots, never repairs history silently (0.847375ms)
+✔ mobile adapter retains original dshsave format and checks optional integrity inventory (4.75875ms)
+✔ import rejects active plugin/script/unknown archive members before returning a projection (2.119667ms)
+✔ structured remapping changes only named identity fields; old IDs in every prose surface stay byte-exact (1.541833ms)
+✔ dynamic state in historical messages and native plugin sources is rejected, not hidden by projection (2.020125ms)
+✔ archive checks reject duplicate/alias members, missing inventory rows, metadata tampering and corrupt blobs (4.859ms)
+✔ bounds and selected accessors fail closed; excluded config remains untouched (0.829875ms)
+✔ missing portable card identity, unknown message roles and unsafe display modes fail closed (1.275125ms)
+✔ the actual static Tavern seed trajectory is accepted without executing an Agent (2.27125ms)
+✔ native plugin-source credentials are excluded structurally without reading their values (0.120125ms)
+✔ PNG card roundtrip preserves original bounded avatar bytes and validates embedded raw card before import (11.172ms)
+✔ pinned 0.1.5-rc.2 Session restores foreground system/context/history, stream and surface replacements (19.636041ms)
+✔ actual bound worldbook snapshots preserve converted entry semantics, primary source and supplied binding metadata (14.871416ms)
+✔ unknown fields produce persisted path-only warnings and header/model configuration never reads credential values (3.95225ms)
+✔ native prose is inert for all roles; non-text attachments, execution declarations, tool headers and opaque replay stay rejected (8.002ms)
+✔ forked pinned Session preserves durable inherited cut and replays via actual fromRestore (3.755958ms)
+✔ remapped pinned initialization IDs remain native identities rather than causing duplicate initialization (3.43325ms)
+✔ bounded PNG avatar base64 is handled linearly beyond the ordinary prose limit (256.580459ms)
+✔ native required fields/surface relations and execution declarations fail closed before replay (3.348625ms)
+✔ standard static V3 PNG metadata and default-cover asset survive without following asset URIs (1.129875ms)
+✔ unknown manifest fields are rejected rather than carrying unallowlisted metadata through read (0.299125ms)
+✔ PNG retains exact canonical inert Helper/regex containers and static entry defaults accepted by capabilities (1.374333ms)
+✔ pinned Session survives rpcId omission while old command identities/queues remain excluded (2.524375ms)
+✔ readonly projection does not even evaluate excluded source.rpcId (1.156958ms)
+Static default shapes: {"cleanPreset":"null","selectedPreset":["presetPath","presetName","compatibilityPreset","compatibilityPresetDocument","front","middle","back","text","sources","regexScripts","regexSources","createdAt","digest"],"preparedBook":["schemaVersion","diagnostics","turn","branchId","revision","mode","refs"]}
+✔ real startChat and native foreground static defaults are portable without rejecting static snapshots (4274.237083ms)
+✔ captured ordinary snapshots roundtrip and remap safely; scripts, nonempty variables and pending inbox still fail closed (7.663041ms)
+✔ phone ZIP preflight checks actual CRC even when central/local agree on an incorrect CRC (0.333ms)
+✔ phone ZIP preflight rejects symlink/special attrs and local/central name, flags or method mismatch (0.447792ms)
+✔ phone ZIP preflight rejects multi-disk, imprecise central size, overlapping/cross-central locals and expanded-size bombs (0.335416ms)
+✔ phone ZIP keeps ordinary unencrypted original saves compatible, including signed/unsigned descriptors and regular Unix attrs (0.871167ms)
+✔ actual pinned abort/failure cleanup, regeneration, rollback and undo restore roundtrip without old transactions or error credentials (27.427417ms)
+✔ recovery support remains closed to arbitrary plugins, executable content, unknown failures and forged replacement provenance (14.749125ms)
+✔ bounded failures exclude diagnostic getters structurally and warn without reading secret values (18.4605ms)
+✔ real pinned Agent aborted/error terminal records and subsequent static regeneration input roundtrip after cleanup (611.874375ms)
+✔ native Tavern preset selection is portable but arbitrary presets and credentials are not (0.6615ms)
+✔ real ordinary request declarations are removed with a persisted warning while native static history remains restorable (3.130125ms)
+✔ known declaration payloads and credential getters are never read, and their removal is explicitly warned (1.49525ms)
+✔ unknown/duplicate tool names, unreviewed envelopes and all tool execution history stay rejected (1.862375ms)
+✔ native empty tools are canonically omitted, not preserved as a V3-invalid empty array (0.654041ms)
+STATIC_TITLE_METADATA [{"type":"session/title","sourceKind":"fallback","fields":["messageSeqs","source","title"],"sourceFields":["kind"]},{"type":"session/title","sourceKind":"provider","fields":["messageSeqs","source","title"],"sourceFields":["kind","model","provider"]},{"type":"session/title","sourceKind":"provider","fields":["messageSeqs","source","title"],"sourceFields":["kind","model","provider"]}]
+✔ projected ordinary native history can continue with fresh host tools rather than restoring archived declarations (246.490791ms)
+✔ actual pinned host title service/provider metadata survives static archive projection without changing native history (4.247959ms)
+✔ title request redaction never reads raw data/getters and preserves native sequence references (3.561791ms)
+✔ title request markers preserve a real seeded inherited cut and never retain request fields (3.53025ms)
+✔ title metadata rejects unknown source/provider tags, malformed model references and dangling seqs (6.823208ms)
+✔ presentation metadata survives archive/remap in current and historical states without old execution identities (1.036458ms)
+✔ logical turn 2 may retain physical turn 3 anchors in current and historical snapshots; broken references reject (2.459833ms)
+✔ local Guide/preference snapshots round-trip all revisions but never include global libraries or interview answers (1.040834ms)
+✔ 手机备份保留有效压缩摘要，排除压缩请求日志与旧执行身份 (0.187666ms)
+✔ bounded rollback stores the same Chat as the complete rollback without reading the whole history (4280.038958ms)
+✔ bounded rollback falls back to the complete path when the revision moves before its patch (807.764334ms)
+✔ bounded regeneration stores the same Chat and surface as the complete regeneration (2069.9825ms)
+✔ a failed bounded regeneration restores the same Chat as the complete abort (1720.596042ms)
+✔ metadata rename/archive/restore receipts and title survive actual rollback undo on both storage paths (3398.294292ms)
+ℹ tests 73
+ℹ suites 0
+ℹ pass 72
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13013.035958
+
+✖ failing tests:
+
+test at tests/body-editor.test.mjs:1:1
+✖ /Users/xlibj/Documents/DSH Tavern/tests/body-editor.test.mjs (729.005208ms)
+  'test failed'

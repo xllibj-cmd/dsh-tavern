@@ -1,3 +1,4 @@
+import { sessionEvents } from '../tavern-plugin/lib/domain/session-events.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -22,7 +23,8 @@ const model = { kind: 'model', provider: 'fixture', model: 'fixture' }
 async function fixture(t, bounded, decorateHeader) {
   const root = await mkdtemp(join(tmpdir(), 'rollback-bounded-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const p = createChatPersistence({ decorateHeader, store: createChatJournalStore({ dataRoot: root, newConversations: true }) })
+  const rawStore=createChatJournalStore({dataRoot:root,newConversations:true})
+  const p = createChatPersistence({ decorateHeader, store: rawStore })
   let counter = 0
   const timeline = createStoryTimeline({ id: prefix => prefix + '-' + (++counter), now: () => 1000 })
   const messages = [{ role: 'assistant', greeting: true, text: '开场', turn: 1 }]
@@ -59,7 +61,7 @@ async function fixture(t, bounded, decorateHeader) {
     return seq
   } }
   // A foreground turn as the real orchestrator stores it: begin, append the round, commit.
-  const agent = { session, phase: { kind: 'idle', lastTurn: 81 }, followup(message) { agent.input = message }, async whenIdle() {
+  const agent = { session, cancel(){hooks.cancelled=(hooks.cancelled||0)+1}, phase: { kind: 'idle', lastTurn: 81 }, followup(message) { agent.input = message }, async whenIdle() {
     if (!agent.input) return
     if (hooks.failGeneration) { agent.input = null; throw new Error('fixture generation failed') }
     const turn = ++agent.phase.lastTurn, userText = agent.input.content[0].text, text = '重写正文' + turn
@@ -81,7 +83,7 @@ async function fixture(t, bounded, decorateHeader) {
   const presented = []
   const rounds = createRoundHistory({
     chats: { read: async id => { calls.push('read'); return p.read(id) }, forSession: async () => { calls.push('read'); return p.read('chat') },
-      readState: async id => (await p.readSlice(id, [], ['id', 'sessionId', 'regenInProgress'])).chat,
+      readState: async id => (await p.readSlice(id, [], ['id', 'sessionId', 'regenInProgress','mobileForkBoundary'])).chat,
       readCard: async () => ({ name: '角色' }), readRevision: async (id, revision) => { calls.push('readRevision'); return p.readRevision(id, revision) },
       write: p.write, update: async (...args) => { calls.push('update:' + args[2]?.source); return p.update(...args) },
       ...(bounded ? {
@@ -95,7 +97,7 @@ async function fixture(t, bounded, decorateHeader) {
     queueSettlement: async () => {}, cancelSettlement: async () => {},
     present: async value => { presented.push(isScopedMessages(value.messages) ? 'window' : 'full'); return { rolled: true } }
   })
-  return { p, rounds, calls, session, dispatched, presented, hooks }
+  return { p, rawStore, rounds, calls, session, agent, dispatched, presented, hooks }
 }
 
 function comparable(chat) {
@@ -220,4 +222,45 @@ test('metadata rename/archive/restore receipts and title survive actual rollback
   assert.deepEqual(restored.mobileConversationManagement,before.mobileConversationManagement)
   assert.equal(restored.messages.at(-1).text,'新正文')
  }
+})
+
+test('分支继承轮次在真实领域回退/重生成前拒绝，新轮次可回退并撤销且原历史不变',async t=>{
+ const h=await fixture(t,true),original=await h.p.read('chat')
+ h.session.append('turn/end',{turn:81,reason:{kind:'completed'}})
+ const events=sessionEvents(h.session),atSeq=events.findLast(event=>event.type==='turn/end').seq
+ await h.p.update('chat',chat=>{chat.mobileForkBoundary={schema:1,messageCount:chat.messages.length,turn:81,atSeq};return chat})
+ const inherited=await h.p.read('chat'),native=JSON.stringify(sessionEvents(h.session))
+ h.hooks.cancelled=0
+ h.agent.phase.kind='running'
+ await assert.rejects(h.rounds.rollback('session','chat'),{code:'MOBILE_FORK_HISTORY_READ_ONLY'})
+ assert.equal(h.hooks.cancelled,0)
+ h.agent.phase.kind='idle'
+ await assert.rejects(h.rounds.regenerate('chat','must not send','session'),{code:'MOBILE_FORK_HISTORY_READ_ONLY'})
+ assert.deepEqual((await h.p.read('chat')).messages,inherited.messages)
+ assert.equal(JSON.stringify(sessionEvents(h.session)),native)
+ const timeline=createStoryTimeline(),begun=timeline.apply({chat:await h.p.read('chat'),intent:{kind:'body.begin',turn:82,userText:'new branch action'}})
+ const prepared=await h.p.write(begun.chat,{source:'foreground.prepare'})
+ await h.p.write(timeline.complete({chat:prepared,operationId:begun.value.operationId,basedOn:begun.value.basedOn,outcome:{status:'success'},apply(chat){
+  chat.messages.push({role:'user',text:'new branch action'},{role:'assistant',turn:82,text:'new branch reply'})
+ }}).chat,{source:'foreground.commit'})
+ h.session.append('turn/start',{turn:82})
+ h.session.append('user/message',{turn:82,id:'branch-user',role:'user',content:[{type:'text',text:'new branch action'}],source:{kind:'user'}},{surfaceOp:'append'})
+ h.session.append('assistant/message',{turn:82,step:1,stream:[],message:{id:'branch-reply',role:'assistant',content:[{type:'text',text:'new branch reply'}],source:model}},{surfaceOp:'append'})
+ h.session.append('turn/end',{turn:82,reason:{kind:'completed'}})
+ await h.rounds.rollback('session','chat')
+ assert.deepEqual((await h.p.read('chat')).messages,inherited.messages)
+ await assert.rejects(h.rounds.rollback('session','chat'),{code:'MOBILE_FORK_HISTORY_READ_ONLY'})
+ await h.rounds.undoRollback('session','chat')
+ const restored=await h.p.read('chat')
+ assert.equal(restored.messages.at(-1).text,'new branch reply')
+ assert.deepEqual(restored.messages.slice(0,inherited.messages.length),original.messages)
+ assert.deepEqual(restored.mobileForkBoundary,inherited.mobileForkBoundary)
+})
+
+test('损坏的空分支标记在取消生成前拒绝',async t=>{
+ const h=await fixture(t,true),chat=await h.p.read('chat')
+ await h.rawStore.patch('chat',chat._storageRevision,[{op:'set',path:['mobileForkBoundary'],value:null},{op:'set',path:['_storageRevision'],value:chat._storageRevision+1}])
+ h.agent.phase.kind='running'
+ await assert.rejects(h.rounds.rollback('session','chat'),{code:'MOBILE_FORK_BOUNDARY_INVALID'})
+ assert.equal(h.hooks.cancelled,undefined)
 })

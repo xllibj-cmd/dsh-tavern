@@ -1,0 +1,137 @@
+✔ 无变量、短历史与旧存档的边界 (2767.635542ms)
+✔ 分支有界读取只额外取同版本的继承边界行，损坏边界明确拒绝 (1820.370584ms)
+✔ 继承前缀在patch、update、write及删除保护标记时都不可改；新轮次仍可写与回退 (632.600417ms)
+✔ 补丁别名、整数组替换、修改边界字段和插入旧楼层均拒绝，元数据/诊断可更新 (688.216708ms)
+✔ 边界必须落在对应的完整assistant，拒绝伪造用户边界和错误轮次 (493.6545ms)
+✔ 继承行整行缓存恢复允许，但夹带正文改动仍拒绝 (815.940709ms)
+✔ 同步read适配器仍支持补丁保存 (0.297291ms)
+✔ projection uses structural allowlists without reading excluded secrets/queues; prose stays exact (1.74575ms)
+✔ every revision card/worldbook is checked by supplied static capabilities, even disabled entries (0.457708ms)
+✔ static snapshots and checkpoint revision links survive; arbitrary nested config does not (0.863ms)
+✔ native events fail closed for unsupported types, missing fields, non-text blocks and stream payloads (0.432083ms)
+✔ known text-only native lifecycle retains surface intent and strips nested transport credentials (0.311583ms)
+✔ validation rejects identity/revision gaps and non-story or dynamic snapshots, never repairs history silently (0.775875ms)
+✔ mobile adapter retains original dshsave format and checks optional integrity inventory (3.178417ms)
+✔ import rejects active plugin/script/unknown archive members before returning a projection (0.649375ms)
+✔ structured remapping changes only named identity fields; old IDs in every prose surface stay byte-exact (1.111583ms)
+✔ dynamic state in historical messages and native plugin sources is rejected, not hidden by projection (0.675458ms)
+✔ archive checks reject duplicate/alias members, missing inventory rows, metadata tampering and corrupt blobs (2.467041ms)
+✔ bounds and selected accessors fail closed; excluded config remains untouched (0.405709ms)
+✔ missing portable card identity, unknown message roles and unsafe display modes fail closed (0.35975ms)
+✔ the actual static Tavern seed trajectory is accepted without executing an Agent (1.288084ms)
+✔ native plugin-source credentials are excluded structurally without reading their values (0.127083ms)
+✔ PNG card roundtrip preserves original bounded avatar bytes and validates embedded raw card before import (1.387167ms)
+✔ pinned 0.1.5-rc.2 Session restores foreground system/context/history, stream and surface replacements (6.946166ms)
+✔ actual bound worldbook snapshots preserve converted entry semantics, primary source and supplied binding metadata (6.67025ms)
+✔ unknown fields produce persisted path-only warnings and header/model configuration never reads credential values (3.713ms)
+✔ native prose is inert for all roles; non-text attachments, execution declarations, tool headers and opaque replay stay rejected (3.671667ms)
+✔ forked pinned Session preserves durable inherited cut and replays via actual fromRestore (8.233416ms)
+✔ remapped pinned initialization IDs remain native identities rather than causing duplicate initialization (1.4255ms)
+✔ bounded PNG avatar base64 is handled linearly beyond the ordinary prose limit (220.521833ms)
+✔ native required fields/surface relations and execution declarations fail closed before replay (2.05775ms)
+✔ standard static V3 PNG metadata and default-cover asset survive without following asset URIs (0.833542ms)
+✔ unknown manifest fields are rejected rather than carrying unallowlisted metadata through read (0.23875ms)
+✔ PNG retains exact canonical inert Helper/regex containers and static entry defaults accepted by capabilities (1.069375ms)
+✔ pinned Session survives rpcId omission while old command identities/queues remain excluded (2.430541ms)
+✔ readonly projection does not even evaluate excluded source.rpcId (0.959084ms)
+Static default shapes: {"cleanPreset":"null","selectedPreset":["presetPath","presetName","compatibilityPreset","compatibilityPresetDocument","front","middle","back","text","sources","regexScripts","regexSources","createdAt","digest"],"preparedBook":["schemaVersion","diagnostics","turn","branchId","revision","mode","refs"]}
+✔ real startChat and native foreground static defaults are portable without rejecting static snapshots (5202.237667ms)
+✔ captured ordinary snapshots roundtrip and remap safely; scripts, nonempty variables and pending inbox still fail closed (7.106ms)
+✔ phone ZIP preflight checks actual CRC even when central/local agree on an incorrect CRC (0.25925ms)
+✔ phone ZIP preflight rejects symlink/special attrs and local/central name, flags or method mismatch (0.330166ms)
+✔ phone ZIP preflight rejects multi-disk, imprecise central size, overlapping/cross-central locals and expanded-size bombs (0.239958ms)
+✔ phone ZIP keeps ordinary unencrypted original saves compatible, including signed/unsigned descriptors and regular Unix attrs (0.658792ms)
+✔ actual pinned abort/failure cleanup, regeneration, rollback and undo restore roundtrip without old transactions or error credentials (17.642167ms)
+✔ recovery support remains closed to arbitrary plugins, executable content, unknown failures and forged replacement provenance (12.514584ms)
+✔ bounded failures exclude diagnostic getters structurally and warn without reading secret values (9.544083ms)
+✔ real pinned Agent aborted/error terminal records and subsequent static regeneration input roundtrip after cleanup (586.959875ms)
+✔ native Tavern preset selection is portable but arbitrary presets and credentials are not (0.662709ms)
+✔ real ordinary request declarations are removed with a persisted warning while native static history remains restorable (3.329541ms)
+✔ known declaration payloads and credential getters are never read, and their removal is explicitly warned (1.60925ms)
+✔ unknown/duplicate tool names, unreviewed envelopes and all tool execution history stay rejected (2.0455ms)
+✔ native empty tools are canonically omitted, not preserved as a V3-invalid empty array (0.691709ms)
+STATIC_TITLE_METADATA [{"type":"session/title","sourceKind":"fallback","fields":["messageSeqs","source","title"],"sourceFields":["kind"]},{"type":"session/title","sourceKind":"provider","fields":["messageSeqs","source","title"],"sourceFields":["kind","model","provider"]},{"type":"session/title","sourceKind":"provider","fields":["messageSeqs","source","title"],"sourceFields":["kind","model","provider"]}]
+✔ projected ordinary native history can continue with fresh host tools rather than restoring archived declarations (239.399416ms)
+✔ actual pinned host title service/provider metadata survives static archive projection without changing native history (3.565375ms)
+✔ title request redaction never reads raw data/getters and preserves native sequence references (3.316583ms)
+✔ title request markers preserve a real seeded inherited cut and never retain request fields (3.10025ms)
+✔ title metadata rejects unknown source/provider tags, malformed model references and dangling seqs (5.540917ms)
+✔ presentation metadata survives archive/remap in current and historical states without old execution identities (0.924375ms)
+✔ logical turn 2 may retain physical turn 3 anchors in current and historical snapshots; broken references reject (2.351667ms)
+✔ local Guide/preference snapshots round-trip all revisions but never include global libraries or interview answers (0.996875ms)
+✔ 手机备份保留有效压缩摘要，排除压缩请求日志与旧执行身份 (0.184542ms)
+✔ 分支继承边界经真实V3 dshsave往返和结构化新身份重映射仍保留，坏边界拒绝 (2.261875ms)
+✔ 备份入口拒绝隐藏或未完成的继承终端 (0.779541ms)
+✖ bounded rollback stores the same Chat as the complete rollback without reading the whole history (2746.156333ms)
+✖ bounded rollback falls back to the complete path when the revision moves before its patch (2298.987542ms)
+✖ bounded regeneration stores the same Chat and surface as the complete regeneration (711.794542ms)
+✖ a failed bounded regeneration restores the same Chat as the complete abort (593.139083ms)
+✖ metadata rename/archive/restore receipts and title survive actual rollback undo on both storage paths (607.876625ms)
+✖ 分支继承轮次在真实领域回退/重生成前拒绝，新轮次可回退并撤销且原历史不变 (575.126209ms)
+✖ 损坏的空分支标记在取消生成前拒绝 (579.347208ms)
+ℹ tests 69
+ℹ suites 0
+ℹ pass 62
+ℹ fail 7
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8455.737833
+
+✖ failing tests:
+
+test at tests/round-history-bounded.test.mjs:108:1
+✖ bounded rollback stores the same Chat as the complete rollback without reading the whole history (2746.156333ms)
+  ReferenceError: rawStore is not defined
+      at fixture (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:99:15)
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:111:15)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
+
+test at tests/round-history-bounded.test.mjs:148:1
+✖ bounded rollback falls back to the complete path when the revision moves before its patch (2298.987542ms)
+  ReferenceError: rawStore is not defined
+      at fixture (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:99:15)
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:149:13)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7)
+
+test at tests/round-history-bounded.test.mjs:159:1
+✖ bounded regeneration stores the same Chat and surface as the complete regeneration (711.794542ms)
+  ReferenceError: rawStore is not defined
+      at fixture (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:99:15)
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:162:15)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7)
+
+test at tests/round-history-bounded.test.mjs:189:1
+✖ a failed bounded regeneration restores the same Chat as the complete abort (593.139083ms)
+  ReferenceError: rawStore is not defined
+      at fixture (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:99:15)
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:192:15)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7)
+
+test at tests/round-history-bounded.test.mjs:206:1
+✖ metadata rename/archive/restore receipts and title survive actual rollback undo on both storage paths (607.876625ms)
+  ReferenceError: rawStore is not defined
+      at fixture (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:99:15)
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:208:11)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7)
+
+test at tests/round-history-bounded.test.mjs:226:1
+✖ 分支继承轮次在真实领域回退/重生成前拒绝，新轮次可回退并撤销且原历史不变 (575.126209ms)
+  ReferenceError: rawStore is not defined
+      at fixture (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:99:15)
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:227:10)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7)
+
+test at tests/round-history-bounded.test.mjs:259:1
+✖ 损坏的空分支标记在取消生成前拒绝 (579.347208ms)
+  ReferenceError: rawStore is not defined
+      at fixture (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:99:15)
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:260:10)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7)

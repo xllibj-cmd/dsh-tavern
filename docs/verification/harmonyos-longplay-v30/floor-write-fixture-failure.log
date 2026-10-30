@@ -1,0 +1,48 @@
+✔ 正文提交消费最新模板输入且拒绝剧情版本变化：stale=false (3.477ms)
+✔ 正文提交消费最新模板输入且拒绝剧情版本变化：stale=true (0.782417ms)
+✔ 真实 MVU 草稿结算与显示捕获并发保存：空操作 (1.6035ms)
+✔ 真实 MVU 草稿结算与显示捕获并发保存：变量更新 (0.698917ms)
+✔ 显示捕获与业务写入独立合并，保存顺序 captureFirst=true (0.348167ms)
+✔ 显示捕获与业务写入独立合并，保存顺序 captureFirst=false (0.206333ms)
+✔ 显示捕获不能掩盖真正的消息冲突：text (0.212792ms)
+✔ 显示捕获不能掩盖真正的消息冲突：variables (0.163875ms)
+✔ 显示捕获不能掩盖真正的消息冲突：append (0.182042ms)
+✔ 显示捕获不能掩盖真正的消息冲突：delete (0.196417ms)
+✔ 显示捕获不能掩盖真正的消息冲突：reorder (0.161167ms)
+✔ 过期显示捕获不附着到已替换的正文：true (0.147458ms)
+✔ 过期显示捕获不附着到已替换的正文：false (0.122833ms)
+✔ 真实 journal 重开后仍保留并发结算与捕获结果，原历史 revision 不变 (43.892208ms)
+✔ 并发写入互不相交的聊天字段时保留双方结果 (0.2685ms)
+✔ 并发改写同一路径时明确拒绝旧快照覆盖 (0.150834ms)
+✔ 时间线同一条目被并发改成不同状态时仍然拒绝 (0.19825ms)
+✔ 对象字段顺序变化不应让等价的预设条目数组产生假冲突 (0.248208ms)
+✔ 删除与修改同一个字段仍按任意保存顺序拒绝冲突，失败不改存档 (0.370417ms)
+✔ journal 的过期写入按需读取持久版本，不长期保留每轮完整副本 (120.691667ms)
+✔ 复用已合并的草稿不会撤销隐藏状态或产生伪冲突：false (0.280334ms)
+✔ 复用已合并的草稿不会撤销隐藏状态或产生伪冲突：true (0.195875ms)
+✔ 批量隐藏与单条恢复并发时按顺序保留最新选择及剧情 (0.338792ms)
+✔ 前后台并发召回分别冷却且不覆盖彼此记录或剧情 (1.58675ms)
+✔ bounded rollback stores the same Chat as the complete rollback without reading the whole history (2737.873709ms)
+✔ bounded rollback falls back to the complete path when the revision moves before its patch (866.878916ms)
+✔ bounded regeneration stores the same Chat and surface as the complete regeneration (2172.5405ms)
+✔ a failed bounded regeneration restores the same Chat as the complete abort (1704.916833ms)
+✔ metadata rename/archive/restore receipts and title survive actual rollback undo on both storage paths (2730.665125ms)
+✖ 分支继承轮次在真实领域回退/重生成前拒绝，新轮次可回退并撤销且原历史不变 (626.983833ms)
+✔ task reads never materialize rollback snapshots (0.842166ms)
+ℹ tests 31
+ℹ suites 0
+ℹ pass 30
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 11343.061333
+
+✖ failing tests:
+
+test at tests/round-history-bounded.test.mjs:226:1
+✖ 分支继承轮次在真实领域回退/重生成前拒绝，新轮次可回退并撤销且原历史不变 (626.983833ms)
+  TypeError: Cannot read properties of undefined (reading 'seq')
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/round-history-bounded.test.mjs:228:93)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7)

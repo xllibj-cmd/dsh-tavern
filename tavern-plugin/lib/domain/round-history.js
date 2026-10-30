@@ -1,3 +1,4 @@
+import { assertMobileForkLatestEditable, mobileForkBoundary, mobileForkLatestInherited, mobileForkNativeTurnAllowed } from './mobile-fork-boundary.js'
 import { projectPlayerContent } from './player-input-content.js'
 import { assertRescueHistoryEditable } from './chat-history-rescue.js'
 import { replaceSessionSurface } from './session-surface-mutations.js'
@@ -136,6 +137,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
     let chat = str(chatId) === '' ? await chatForSession(sessionId) : await readChat(chatId)
     if (chat === undefined) throw new Error('聊天不存在: ' + chatId)
     assertRescueHistoryEditable(chat)
+    assertMobileForkLatestEditable(chat)
     const activeRound = Object.values(storyTimeline.inspect({ chat }).operations || {}).find(function (operation) {
       return operation && operation.kind === 'body' && operation.status === 'completed' &&
         operation.background && ['pending', 'running'].includes(str(operation.background.phase))
@@ -322,6 +324,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
     let chat = await chats.readRecent(chatId)
     if (!chat || !isScopedMessages(chat.messages)) return undefined
     assertRescueHistoryEditable(chat)
+    assertMobileForkLatestEditable(chat)
     const { messages: _rows, ...originalHeader } = chat
     const target = storyTimeline.rollbackTarget({ chat: { ...originalHeader, messages: [] } })
     if (target === null) return undefined
@@ -522,6 +525,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
     const replay = failedTurnReplayAvailability({ events, nodes: session.surface?.nodes || [], cleared: chat.suppressedDshTurns || [] })
     const target = replay.target
     if (target === null) throw new Error(replay.reason)
+    if (!mobileForkNativeTurnAllowed(chat,events,target.turn)) throw Object.assign(new Error('分支继承历史只读'),{code:'MOBILE_FORK_HISTORY_READ_ONLY'})
     // Read the card before spending a generation: a broken card must fail here,
     // not after the new turn has already committed.
     pendingReplays.add(chat.id)
@@ -602,6 +606,12 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
 
   async function rollbackChat(chat, requestedTurn, restoredAgent) {
     if (sessionPatch && !sessionPatch.replacementAllowed()) throw new Error(sessionPatch.blockReason())
+    if(Object.hasOwn(chat,'mobileForkBoundary')){
+      const checked=await chats.readRecent?.(chat.id)||await readChat(chat.id)
+      const native=sessions.get(chat.sessionId)?.session||sessions.getSession?.(chat.sessionId)
+      const allowed=native&&rollbackAvailability(checked,{events:sessionEvents(native),nodes:native.surface?.nodes||[]})
+      if(!allowed?.canRollback && mobileForkLatestInherited(checked)) assertMobileForkLatestEditable(checked)
+    }
     await stopRollbackGeneration(chat)
     const bounded = await rollbackRecent(chat, requestedTurn, restoredAgent)
     if (bounded !== undefined) return bounded
@@ -614,6 +624,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
     const session = agent?.session || sessions.getSession?.(chat.sessionId)
     if (!session) throw new Error('无法访问 DSH 会话: ' + chat.sessionId)
     let availability = rollbackAvailability(chat, { events: sessionEvents(session), nodes: session.surface?.nodes || [] })
+    if (!availability.canRollback && mobileForkBoundary(chat) && mobileForkLatestInherited(chat)) assertMobileForkLatestEditable(chat)
     if (!availability.failedTurns.length && !surfaceShowsLatest(chat, availability)) {
       await repairSurface(chat.sessionId, session)
       availability = rollbackAvailability(chat, { events: sessionEvents(session), nodes: session.surface?.nodes || [] })

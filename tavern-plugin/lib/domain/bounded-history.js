@@ -1,3 +1,4 @@
+import { mobileForkBoundary } from './mobile-fork-boundary.js'
 import { createScopedMessages } from './scoped-messages.js'
 import { lastTavernHelperVariables } from './tavern-helper-context.js'
 
@@ -52,7 +53,8 @@ export function createBoundedHistory({ links, readWindow, pageSize = 48, maxRows
       }
     }
     // Named floors outside the window, read on the same revision.
-    for (const position of new Set(include)) {
+    const forkBoundary=mobileForkBoundary(head,first.messageCount,true)
+    for (const position of new Set([...include,...(forkBoundary?[forkBoundary.messageCount-1]:[])])) {
       if (!Number.isSafeInteger(position) || position < 0 || position >= first.messageCount) return undefined
       if (position >= from || entries.some(([at]) => at === position)) continue
       const page = await readWindow(chatId, { limit: 1, before: position + 1, revision: first.revision, fields: ['_storageRevision'] })
@@ -60,8 +62,10 @@ export function createBoundedHistory({ links, readWindow, pageSize = 48, maxRows
       entries.unshift([position, page.chat.messages[0]])
     }
     const { messages: _rows, ...header } = head
+    const chat={...header,messages:createScopedMessages(first.messageCount,entries)}
+    mobileForkBoundary(chat)
     return {
-      chat: { ...header, messages: createScopedMessages(first.messageCount, entries) },
+      chat,
       messageCount: first.messageCount, from, revision: first.revision
     }
   }
