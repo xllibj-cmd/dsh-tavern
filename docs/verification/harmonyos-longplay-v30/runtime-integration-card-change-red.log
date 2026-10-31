@@ -1,0 +1,49 @@
+✔ 真实SDK发布与重启重复保持固定身份、源及用户标记，不发布Agent (84.965208ms)
+✔ 完成后正常Chat编辑和原生日志追加不使query/visibility失效，廉价检查不读SDK (95.263958ms)
+✔ pending Chat正文被改不能只凭owner与登记完成；没有Chat归属的既有link不采纳 (127.485875ms)
+✔ 真实持久Chat附加revision不阻断发布，index不必包含sessionId (52.5775ms)
+✔ 每个真实SDK/Chat/link/index边界前后失败可重启复用，完整原生不再创建 (970.792208ms)
+✔ 有inode回执的部分Native可按同一快照修复，未回执部分保留，完整未回执可复用 (195.223041ms)
+✔ 无bundle的isPublished仍核对原始Native快照，不采纳写入中的错误回执 (62.879083ms)
+✔ hasReservation只用四字段owner切片，不读取完整Chat/SDK/index/link (79.613958ms)
+✔ 固定UUID、请求nonce、bundle摘要和可信locate路径严格绑定 (148.868042ms)
+✔ 任何预存非本事务Chat/Native/link/index/别名冲突均保留拒绝 (156.322833ms)
+✔ 发布中断后的目录/marker/lock/Native替换、额外文件与软硬链接均保留 (390.673416ms)
+✔ 活跃目标、未回执目录和完成后丢失Native均不重建或删除 (94.0065ms)
+✔ 回执与目录确认后的并发重复仅发布一局，Chat写后异常不删除Chat (114.396667ms)
+✔ 伴随回执五个写入边界前后中断：可证明则恢复，不可证明则原样保留 (584.739584ms)
+✔ SDK压缩JSONL同样生成真实完整证明且可重启查询 (51.800667ms)
+✔ 完整行后有撕裂尾部不能当作完整证明，仅修复有回执inode (84.729791ms)
+✔ 300轮完成会话的visibility只读取owner，正常日志和正文增长不做快照重放 (51.695167ms)
+✔ 实际事务store+detached SDK+发布适配器：索引失败重启后才completed，不重新源fork (135.1075ms)
+✔ 登记后异常的恢复若直接isPublished成功，也必须封存证明以允许后续正常修改 (58.494834ms)
+✔ 坏伴随owner记录不会被当作首次发布；参数访问器不执行 (65.83375ms)
+✔ 默认zstd下生成和手动压缩形状的真实SDK追加保持Native inode及completed可见性 (113.22875ms)
+✖ 完成后的正常换卡不改变稳定归属或隐藏分支 (85.741958ms)
+ℹ tests 22
+ℹ suites 0
+ℹ pass 21
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4102.816167
+
+✖ failing tests:
+
+test at tests/mobile-conversation-fork-publication.test.mjs:363:1
+✖ 完成后的正常换卡不改变稳定归属或隐藏分支 (85.741958ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  false !== true
+
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-conversation-fork-publication.test.mjs:367:9)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

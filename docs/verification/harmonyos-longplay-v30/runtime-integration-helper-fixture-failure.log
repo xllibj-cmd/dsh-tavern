@@ -1,0 +1,39 @@
+✖ 真实HTTP与JSONL原生存储：分支提交、可见性、重复身份及重启回执 (1373.130667ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1514.964791
+
+✖ failing tests:
+
+test at tests/mobile-fork-rpc.test.mjs:50:1
+✖ 真实HTTP与JSONL原生存储：分支提交、可见性、重复身份及重启回执 (1373.130667ms)
+  AssertionError [ERR_ASSERTION]: [rpc-stage] importing host
+  [rpc-stage] creating host
+  [rpc-stage] executing body
+  file:///Users/xlibj/Documents/DSH%20Tavern/[eval1]:48
+   assert.equal(long.view.tavernHelper.messages.length,40);assert.equal(long.view.tavernHelper.messages[0].message_id,560);
+                                       ^
+
+  TypeError: Cannot read properties of null (reading 'messages')
+      at file:///Users/xlibj/Documents/DSH%20Tavern/[eval1]:48:38
+
+  Node.js v26.5.1
+
+
+  1 !== 0
+
+      at profile (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-fork-rpc.test.mjs:46:12)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

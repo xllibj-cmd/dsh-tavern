@@ -1,0 +1,45 @@
+✖ phone metadata HTTP: rename/archive/restore are durable and never delete a game (706.400375ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 908.008875
+
+✖ failing tests:
+
+test at tests/mobile-conversation-management-rpc.test.mjs:46:1
+✖ phone metadata HTTP: rename/archive/restore are durable and never delete a game (706.400375ms)
+  AssertionError [ERR_ASSERTION]: [rpc-stage] importing host
+  [rpc-stage] creating host
+  dsh-tavern: 会话补丁未安装，正文编辑、回退和重新生成不可用：宿主没有 JSONL 会话存储，不能安装补丁
+  file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/mobile-conversation-fork-record.js:2
+  export const forkError=code=>Object.assign(new Error('MOBILE_FORK_'+code),{code:'MOBILE_FORK_'+code})
+                                             ^
+
+  Error: MOBILE_FORK_ADAPTER
+      at forkError (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/mobile-conversation-fork-record.js:2:44)
+      at createMobileForkPublication (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/domain/mobile-conversation-fork-publication.js:46:258)
+      at apply (file:///Users/xlibj/Documents/DSH%20Tavern/tavern-plugin/lib/index.js:2124:45)
+      at async createPluginHost (file:///Users/xlibj/Documents/DSH%20Tavern/tests/fixtures/plugin-host.mjs:61:5)
+      at async file:///Users/xlibj/Documents/DSH%20Tavern/[eval1]:23:20 {
+    code: 'MOBILE_FORK_ADAPTER'
+  }
+
+  Node.js v26.5.1
+
+
+  1 !== 0
+
+      at profile (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-conversation-management-rpc.test.mjs:42:12)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

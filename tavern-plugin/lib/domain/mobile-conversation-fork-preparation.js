@@ -115,6 +115,15 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
    nativeTurn: Number(eventsPrefix.findLast(event => event.type === 'turn/end')?.data.turn) }
  }
  return Object.freeze({
+  async list(sessionId) {
+   const source=await sourceFor(sessionId),expected=head(source),session=await native(sessionId),events=sessionEvents(session)
+   digest(events);assertEmptyInbox(events)
+   const completed=new Set(events.filter(row=>row.type==='turn/end'&&row.data?.reason?.kind==='completed').map(row=>Number(row.data.turn)))
+   const turns=source.messages.flatMap((row,index)=>row.role==='assistant'&&!row.hidden&&!row.incomplete&&completed.has(Number(source.regeneratedDshTurns?.[row.turn]||row.turn))?[{turn:Number(row.turn),messageCount:index+1}]:[]).slice(-50)
+   if(new Set(turns.map(row=>row.turn)).size!==turns.length)fail('AMBIGUOUS')
+   if(digest(head(await sourceFor(sessionId)))!==digest(expected))fail('STALE')
+   return {turns,requiresInheritedHistoryReadOnly:true}
+  },
   async prepare(sessionId,turn) {
    const source = await sourceFor(sessionId), expected = head(source), selected = await select(source,turn)
    // A preview may span async snapshot/static-resource reads. Never bless a

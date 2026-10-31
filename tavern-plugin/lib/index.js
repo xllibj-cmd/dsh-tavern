@@ -1,3 +1,12 @@
+import { installMobileChatWindowClientModules } from './domain/mobile-chat-window-client.js'
+import { createMobileChatOpeningWindow } from './domain/mobile-chat-opening-window.js'
+import { createMobileForkPreparation } from './domain/mobile-conversation-fork-preparation.js'
+import { createMobileForkTransaction } from './domain/mobile-conversation-fork-transaction.js'
+import { createMobileForkStore } from './domain/mobile-conversation-fork-store.js'
+import { createDetachedMobileFork } from './domain/mobile-conversation-fork-native.js'
+import { createMobileForkApi, validateMobileForkRpc, recoverMobileForksIsolated } from './domain/mobile-conversation-fork-api.js'
+import { createMobileForkVisibility } from './domain/mobile-conversation-fork-visibility.js'
+import { createMobileForkPublication } from './domain/mobile-conversation-fork-publication.js'
 import { createMobileConversationManagement, validateMobileConversationManagementRequest } from './domain/mobile-conversation-management.js'
 import { diffJson } from './domain/json-mutation.js'
 import { createMobileHistoryStorage, validateMobileHistoryRequest } from './domain/mobile-history-storage.js'
@@ -367,6 +376,7 @@ export async function apply(ctx, config = {}) {
     effect(() => installDialogueAdmission(scope.get('sessionController'),
       (sessionId, invoke) => dialogueCommands.admitInput(sessionId, invoke)), 'dsh-tavern: foreground dialogue admission')
   })
+  if(mobileBasic)ctx.inject(['clientModules'], child=>{ effect(()=>installMobileChatWindowClientModules(child.get('clientModules')),'dsh-tavern: mobile bounded chat mounting') })
   let autoCompaction = null
   const compactionTimers = new Map()
   const compactionAbort = new AbortController()
@@ -1198,6 +1208,7 @@ export async function apply(ctx, config = {}) {
     exclusive: (sessionId, work) => dialogueCommands.admitResource(sessionId, work),
     isBusy: async sessionId => (await sessionActivity(sessionId))?.busy === true || agentRegistry.get(sessionId)?.phase?.kind === 'running'
   }) : null
+  const mobileOpeningWindow=mobileBasic?createMobileChatOpeningWindow({links:readSessionMap,persistence:chatPersistence}):null
   const mobileHistory = mobileBasic ? createMobileHistoryStorage({ links: readSessionMap, persistence: chatPersistence, store: profileData }) : null
   const taskStateReader = createTaskStateReader({
     readSlice: chatPersistence.readSlice, readState: chatPersistence.readSessionState,
@@ -1964,7 +1975,7 @@ export async function apply(ctx, config = {}) {
   const { createMobileSaveVisibility } = mobileBasic ? await import('./domain/mobile-save-visibility.js') : {}
   // Closure is evaluated only by readers after startup. It waits for recovery,
   // never the active import tail/query lock; snapshots remain readable mid-commit.
-  const mobileVisibility = mobileBasic ? createMobileSaveVisibility({
+  const mobileImportVisibility = mobileBasic ? createMobileSaveVisibility({
     store: mobileImportStore,
     hasReservation: (...args) => mobileSaveOwnership.hasReservation(...args),
     awaitReady: () => mobileImportReady
@@ -2093,6 +2104,43 @@ export async function apply(ctx, config = {}) {
     }
   })() : Promise.resolve()
   mobileImportReady.catch(()=>{})
+  // Private fork snapshots never enter the live SessionStore before the
+  // durable publication journal commits. Recovery only repairs owned targets.
+  const mobileForkAvailable=mobileBasic&&typeof persistence?.create==='function'&&typeof persistence?.open==='function'&&typeof persistence?.locate==='function'
+  const mobileForkStore = mobileBasic ? await createMobileForkStore({root:path.join(dataRoot,'mobile-conversation-forks')}) : null
+  async function observeForkNative(sessionId) {
+    const live=sessionStore.get(sessionId)
+    if(live){await sessionStore.flush(live);return live}
+    const handle=await persistence.open(sessionId,'read')
+    try{return mobileNativeSession.Session.fromRestore(sessionId,(await handle.read(0)).events,handle.header,handle.inheritedEventCount,'detached')}
+    finally{await handle.close()}
+  }
+  const mobileForkAdmission=(sessionId,work)=>dialogueCommands.admitResource(sessionId,work)
+  const mobileForkPreparation=mobileForkAvailable ? createMobileForkPreparation({
+    read:async sessionId=>{const id=(await readSessionMap())[sessionId];return id?readChat(id):null},readRevision:readChatRevision,
+    native:observeForkNative,isBusy:async id=>(await sessionActivity(id))?.busy===true||agentRegistry.get(id)?.phase?.kind==='running',
+    assertStatic:async chat=>{
+      await assertMobileChat(chat)
+      for(const field of ['cardDefinitionSnapshot','openingWorldbookSnapshot','preparedWorldBook','runtimePresetSnapshot','cardContextSnapshot','preparedWorldBookContext']){
+        if(chat[field]!=null)mobileCapabilities.assertContent(chat[field])
+      }
+    }
+  }) : null
+  const mobileForkPublication=mobileForkAvailable ? createMobileForkPublication({
+    store:{read:id=>profileData.readJson('mobile-fork-owners/'+id+'.json'),write:(id,value)=>profileData.writeJson('mobile-fork-owners/'+id+'.json',value)},
+    paths:targets=>{const nativeFile=persistence.locate({id:targets.sessionId,cwd:mobileSaveCwd}).path;return {nativeDirectory:path.dirname(nativeFile),nativeFile}},
+    persistence,cwd:mobileSaveCwd,readChat,writeChat:rawWriteChat,
+    readChatOwner:async id=>(await chatPersistence.readSlice(id,[],['id','sessionId','cardPath','mobileForkOwner']))?.chat,
+    readLinks:readSessionMap,readIndex,updateLinks:fn=>profileData.updateJson('sessions.json',fn),syncIndex:chat=>conversationRegistry.sync(chat),
+    isActive:id=>!!agentRegistry.get(id)||!!sessionStore.get(id)
+  }) : null
+  const mobileForkTransactions=mobileForkAvailable ? createMobileForkTransaction({store:mobileForkStore,preparation:mobileForkPreparation,withSource:mobileForkAdmission,
+    forkNative:createDetachedMobileFork({Session:mobileNativeSession.Session,version:mobileNativeSession.SESSION_FORMAT_VERSION,read:observeForkNative,cwd:mobileSaveCwd}),
+    publish:(...args)=>mobileForkPublication.publish(...args),isPublished:record=>mobileForkPublication.isPublished(record)}) : null
+  const mobileForkReady=mobileForkTransactions ? recoverMobileForksIsolated({store:mobileForkStore,transactions:mobileForkTransactions,report:code=>console.warn('dsh-tavern: 分支恢复待人工核对',code)}) : Promise.resolve()
+  mobileForkReady.catch(()=>{})
+  const mobileVisibility=mobileBasic ? createMobileForkVisibility({base:mobileImportVisibility,store:mobileForkStore,hasReservation:record=>mobileForkPublication?mobileForkPublication.hasReservation(record):false,awaitReady:()=>mobileForkReady}) : null
+  const mobileForkApi=mobileForkAvailable ? createMobileForkApi({preparation:mobileForkPreparation,transactions:mobileForkTransactions,withSource:mobileForkAdmission}) : null
   async function prepareMobileSaveExport(sessionId) {
     // Read authoritative story data only: the legacy session reader may adopt
     // image configuration and resolve credentials, which export must never do.
@@ -2878,6 +2926,7 @@ export async function apply(ctx, config = {}) {
   // `historyFrom`: the oldest floor the browser has scrolled to; the window grows
   // to cover it instead of switching the whole session to a complete view.
   async function readOpeningWindow(sessionId, historyFrom) {
+    if(mobileBasic)return mobileOpeningWindow(sessionId)
     const chatId = (await readSessionMap())[str(sessionId)]
     if (!chatId) return null
     const window = await readRecentWindow(chatPersistence.readWindow,chatId,{limit:HELPER_MESSAGE_COLD_WINDOW,from:historyFrom,requirePartial:true})
@@ -2899,9 +2948,12 @@ export async function apply(ctx, config = {}) {
     // Disable revision caches for this partial input. It must never replace a
     // full history projection or be used as an editable Chat baseline.
     // The undo point still compares against the window's real revision.
-    const chat={...window.chat,_storageRevision:undefined,windowRevision:window.revision}
+    const {mobileForkBoundary:inheritedBoundary,...windowHeader}=window.chat
+    const chat={...windowHeader,_storageRevision:undefined,windowRevision:window.revision}
     const card=await readChatCard(chat)
     const result=await view(chat,card,false,{openingWindow:true,deferResources:options.deferResources,resourceRevision:window.revision})
+    if(inheritedBoundary){const last=window.chat.messages.findLastIndex(row=>row.role==='assistant');result.inheritedHistoryReadOnly=window.from+last<inheritedBoundary.messageCount;if(result.inheritedHistoryReadOnly){result.canRollback=false;result.canEditBody=false;result.canRegenerate=false;if(result.rollback)result.rollback={...result.rollback,canRollback:false,reason:'分支继承历史只读'};}}
+    if(result.dialogueTarget)result.dialogueTarget={...result.dialogueTarget,messageCount:window.messageCount}
     result.historyWindow={onDemand:true,from:window.from,to:window.to,messageCount:window.messageCount,revision:window.revision}
     if(result.tavernHelper){
       const helper=result.tavernHelper
@@ -4923,7 +4975,11 @@ export async function apply(ctx, config = {}) {
     if (mobileBasic) {
       const boundedHistoryRead = validateMobileHistoryRequest(method, args)
       validateMobileConversationManagementRequest(method, args)
+      const forkRpc=validateMobileForkRpc(method,args)
+      const phoneHeaderRead=['getSession','getSessionActivity','markConversationOpened','syncSession'].includes(method)
+      const phoneMigration=['getStorageMigration','migrateStorage'].includes(method)
       await mobileImportReady
+      await mobileForkReady
       if (mobileImportPublishing || mobileImportInFlight) throw new Error('正在提交新存档，请稍后再操作')
       if (typeof args?.sessionId === 'string' && args.sessionId && !await isMobileSaveSessionVisible(args.sessionId)) {
         throw Object.assign(new Error('该导入尚未发布，请查询原导入结果'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
@@ -4948,6 +5004,7 @@ export async function apply(ctx, config = {}) {
         'getMobileContextOverview', 'listMobileContextSections', 'readMobileContextSection',
         'readMobileHistory', 'searchMobileHistory', 'getMobileReadingPosition', 'saveMobileReadingPosition',
         'getMobileConversationManagement', 'submitMobileConversationManagement', 'queryMobileConversationManagement','cancelMobileConversationManagement',
+        'listMobileForkTargets','prepareMobileFork','commitMobileFork','queryMobileFork','recoverMobileFork',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
         'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit',
@@ -4990,10 +5047,19 @@ export async function apply(ctx, config = {}) {
       // bounded storage headers. The general card/template guard materializes the
       // complete Chat and must not run for long-history reads. No execution path
       // is exempted: ordinary play and all story writes retain assertMobileChat.
-      if (args?.sessionId && !boundedHistoryRead && !['getMobileConversationManagement','submitMobileConversationManagement','queryMobileConversationManagement','cancelMobileConversationManagement','importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
+      if(args?.sessionId&&phoneHeaderRead){
+        const id=(await readSessionMap())[args.sessionId]
+        if(id){
+          if(!(await chatPersistence.version(id)).startsWith('native:'))throw Object.assign(new Error('旧格式需要显式迁移后再打开'),{code:'MOBILE_HISTORY_MIGRATION_REQUIRED'})
+          const selected=await chatPersistence.readSlice(id,[],['id','sessionId','mode','requestMode','cardPath','mobileArchived'])
+          if(selected?.chat.sessionId!==args.sessionId)throw new Error('MOBILE_CHAT_WINDOW_SESSION')
+          await assertMobileChat(selected.chat)
+        }
+      }
+      if (args?.sessionId && !boundedHistoryRead && !forkRpc && !phoneHeaderRead && !phoneMigration && !['getMobileConversationManagement','submitMobileConversationManagement','queryMobileConversationManagement','cancelMobileConversationManagement','importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
       // The phone owns one chat per native session. A desktop caller may pass a
       // chatId, but it must name exactly that session's chat, never another game.
-      if (str(args?.chatId) !== '' && (await chatForSession(str(args?.sessionId)))?.id !== str(args.chatId)) {
+      if (str(args?.chatId) !== '' && (await readSessionMap())[str(args?.sessionId)] !== str(args.chatId)) {
         mobileCapabilities.deny('chatId 与当前会话不匹配')
       }
       if (method === 'createOpeningPreparation') await assertMobilePlay(args?.path)
@@ -5037,6 +5103,11 @@ export async function apply(ctx, config = {}) {
         if (method === 'cancelMobileConversationManagement') return mobileConversations.cancel(args.sessionId,args.request)
         return mobileConversations.run(args.sessionId,args.request)
       }
+      case 'listMobileForkTargets':
+      case 'prepareMobileFork':
+      case 'commitMobileFork':
+      case 'queryMobileFork':
+      case 'recoverMobileFork': {if(!mobileForkApi)throw Object.assign(new Error('当前宿主缺少原生分支存储'),{code:'MOBILE_FORK_ADAPTER'});return mobileForkApi.call(method,args)}
       case 'getMobileCapabilities': return { capabilities: mobileCapabilities.declaration }
       case 'getStorageMigration':
       case 'migrateStorage': {
@@ -5663,6 +5734,15 @@ export async function apply(ctx, config = {}) {
       }
       case 'getFullTemplateRuntimeInfo': throw new Error('提示词模板已迁移到服务端，请刷新页面');
       case 'getSession': {
+        if(mobileBasic){
+          const id=(await readSessionMap())[str(args?.sessionId)]
+          if(!id)return {view:null}
+          const state=(await chatPersistence.readSlice(id,[],['id','sessionId','timeline.operations','regenRecovery','regenInProgress','dialogueCommands']))?.chat
+          // Stable views stay bounded. Known unfinished commits retain the
+          // original recovery path; a viewer never starts a model request.
+          if(state?.regenRecovery||state?.regenInProgress||Object.values(state?.timeline?.operations||{}).some(op=>op.kind==='body'&&['running','foreground-completed'].includes(op.status)))await reconcileWhenIdle(args.sessionId,{once:true})
+          return sessionViews.response({...args,openingWindow:1,viewSync:1,fullView:false,historyFrom:undefined})
+        }
         // A save opened for the first time in this process is checked once, while nothing runs.
         await reconcileWhenIdle(args && args.sessionId, { once: true })
         if(args?.fullView === true)templateHistoryFrom.set(args.sessionId,0)

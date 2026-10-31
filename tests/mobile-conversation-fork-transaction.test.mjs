@@ -88,7 +88,7 @@ test('锁定SDK真实原生分支保持detached，临时文件落盘后仍恢复
  assert.equal(child.deriveMessages().at(-1).content[0].text,'native answer')
  assert.equal(bundle.chat.messages.at(-1).text,'native answer')
  assert.equal(bundle.chat.messages[0].text,'original source ID')
- assert.equal(child.header.parentSession,'source');assert.equal(child.inheritedEventCount,6)
+ assert.equal(child.header.agentPreset,'tavern');assert.equal(child.header.parentSession,'source');assert.equal(child.inheritedEventCount,6)
  assert.equal(JSON.stringify(source.snapshotEvents()),before)
  assert.equal(f.calls.native,1)
 })

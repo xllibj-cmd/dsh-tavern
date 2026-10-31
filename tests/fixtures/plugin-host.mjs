@@ -3,7 +3,7 @@ import { Readable } from 'node:stream'
 
 // Host adapters only: apply(), HTTP dispatch, storage, and projections stay real.
 // Call from an isolated child process with its own DSH_HOME.
-export async function createPluginHost({ withTools = false, config = {} } = {}) {
+export async function createPluginHost({ withTools = false, config = {}, hostServices = {} } = {}) {
   globalThis.fetch = async () => new Response('/* test asset */', { headers: { 'content-type': 'text/css' } })
   const { apply } = await import('../../tavern-plugin/lib/index.js')
   const routes = new Map(), events = new Set(), disposers = []
@@ -25,6 +25,8 @@ export async function createPluginHost({ withTools = false, config = {} } = {}) 
     ['agentPresets', { resolvedRoots: [] }], ['agents', new Map()], ['sessions', new Map()],
     ['webServer', { register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path) } }]
   ])
+  // Explicit test host adapters only; never merge RPC/config input into services.
+  for (const [name,service] of Object.entries(hostServices)) services.set(name,service)
   const registeredTools = new Map()
   if (withTools) services.set('tools', {
     register(tool) {

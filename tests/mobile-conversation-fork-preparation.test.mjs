@@ -184,3 +184,11 @@ test('当前源局去重日志未知版本或未知状态不能作为空闲局�
   await assert.rejects(f.api.prepare('session-source',6),{code:'MOBILE_FORK_JOURNAL'})
  }
 })
+
+test('目标列表只返回最近50个完成可见轮次的惰性预览目标，不含正文或执行身份',async()=>{
+ const f=fixture(),list=await f.api.list('session-source')
+ assert.equal(list.turns.length,50);assert.equal(list.turns.at(-1).turn,110)
+ assert.equal(list.turns[0].turn,12)
+ assert.equal(list.requiresInheritedHistoryReadOnly,true)
+ assert.ok(list.turns.every(row=>Object.keys(row).sort().join()==='messageCount,turn'))
+})

@@ -1,0 +1,140 @@
+✔ host project stays isolated and keeps only the embedded Node bridge (1.207542ms)
+✔ boot server uses the public app-boot API and a deterministic phone profile (0.40025ms)
+✔ boot server installs audited filesystem compatibility fallbacks (0.130084ms)
+✔ boot server proves authenticated readiness without leaking the token in output (0.17075ms)
+✔ ArkTS page extracts the compat layer, redacts tokens, and fences ArkWeb (0.213584ms)
+✔ runtime installer is self-contained and rejects dynamic execution (0.176292ms)
+✔ embedded Node remains jitless and reports the final node status (0.134542ms)
+✖ boot server starts the pinned DSH web profile end to end (57.114375ms)
+✖ phone runtime hook boots DSH without symlinks and preserves restartable data (53.211958ms)
+✖ phone host rejects a 200 HTML shell with an empty client graph (47.452292ms)
+✔ ArkTS reports a stopped embedded host instead of leaving stale polling state (0.500959ms)
+✔ ArkWeb验收调试仅在DEBUG且固定隔离命名空间，正常库始终关闭 (4.046334ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 9
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 362.800583
+
+✖ failing tests:
+
+test at tests/harmonyos-host.test.mjs:108:1
+✖ boot server starts the pinned DSH web profile end to end (57.114375ms)
+  Error: Command failed: /Users/xlibj/.hermes/node/bin/node --expose-internals /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs --self
+  [jitless] WASM 可用：兼容层不安装（jit 形态零改动）
+  [jitless] selfcheck fetch-available: ok — fetch 可用
+  [jitless] selfcheck server: failed — listen EPERM: operation not permitted 127.0.0.1
+  [jitless] selfcheck http-lazy-sealed: ok — maxHeaderSize=16384 httpsAgentProtocol=https:
+  [jitless] selfcheck failed：2/3 通过（6ms）
+  BOOT_FAILED stage=compat NETWORK_SELF_CHECK_FAILED
+
+      at genericNodeError (node:internal/errors:999:15)
+      at wrappedFn (node:internal/errors:544:14)
+      at ChildProcess.exithandler (node:child_process:417:12)
+      at ChildProcess.emit (node:events:509:20)
+      at maybeClose (node:internal/child_process:1125:16)
+      at ChildProcess._handle.onexit (node:internal/child_process:305:5) {
+    code: 1,
+    killed: false,
+    signal: null,
+    cmd: '/Users/xlibj/.hermes/node/bin/node --expose-internals /Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs --self',
+    stdout: '',
+    stderr: '[jitless] WASM 可用：兼容层不安装（jit 形态零改动）\n[jitless] selfcheck fetch-available: ok — fetch 可用\n[jitless] selfcheck server: failed — listen EPERM: operation not permitted 127.0.0.1\n[jitless] selfcheck http-lazy-sealed: ok — maxHeaderSize=16384 httpsAgentProtocol=https:\n[jitless] selfcheck failed：2/3 通过（6ms）\nBOOT_FAILED stage=compat NETWORK_SELF_CHECK_FAILED\n'
+  }
+
+test at tests/harmonyos-host.test.mjs:123:1
+✖ phone runtime hook boots DSH without symlinks and preserves restartable data (53.211958ms)
+  Error: Command failed: /Users/xlibj/.hermes/node/bin/node --jitless --expose-internals -e
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const parent = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dsh-no-links-'));
+      for (const name of ['symlinkSync', 'symlink', 'linkSync', 'link']) fs[name] = () => { throw new Error('NO_OS_LINKS'); };
+      for (const name of ['symlink', 'link']) fs.promises[name] = () => { throw new Error('NO_OS_LINKS'); };
+      const { startHost } = require("/Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs");
+      (async () => {
+        for (let index = 0; index < 2; index++) {
+          const root = path.join(parent, 'run-' + index);
+          const statusPath = path.join(root, 'node-status.json');
+          const host = await startHost({ root, statusPath, runtimeRoot: "/Users/xlibj/Documents/DSH Tavern/output/harmonyos-toolchain/dsh-runtime-device", mode: 'web', moduleResolution: 'runtime-hook' });
+          const report = JSON.parse(fs.readFileSync(statusPath));
+          if (report.status !== 'passed' || report.clientGraph.entries < 1 || report.authentication.bootstrapAssets < 1 || report.authentication.remoteReady !== true || report.authentication.sessionListRpc !== true || report.moduleResolution !== 'scoped-runtime-hook') throw new Error('NOT_READY');
+          if (fs.existsSync(path.join(report.homeRoot, 'profiles/node_modules'))) throw new Error('COPIED_MODULES');
+          const marker = path.join(report.homeRoot, 'restart-marker');
+          if (index === 0) fs.writeFileSync(marker, 'keep');
+          else if (fs.readFileSync(marker, 'utf8') !== 'keep') throw new Error('DATA_LOST');
+          await host.close(0);
+        }
+        console.log('PHONE_HOOK_RESTART_PASSED');
+        fs.rmSync(parent, { recursive: true, force: true });
+        process.exit(0);
+      })().catch(error => { console.error(error.stack); process.exit(1); });
+
+  [jitless] node:http 的惰性 getter 已封印：maxHeaderSize(value), globalAgent(agent), WebSocket(empty), CloseEvent(empty), MessageEvent(empty)
+  [jitless] node:https 上没有任何惰性 getter，跳过
+  [jitless] 兼容层安装完成：httpLazy=installed（maxHeaderSize, globalAgent, WebSocket, CloseEvent, MessageEvent） fetch=installed globals=Headers:installed, Request:installed, Response:installed, FormData:installed, Blob:installed, File:installed
+  [jitless] selfcheck fetch-available: ok — fetch 可用
+  [jitless] selfcheck server: failed — listen EPERM: operation not permitted 127.0.0.1
+  [jitless] selfcheck http-lazy-sealed: ok — maxHeaderSize=16384 httpsAgentProtocol=https:
+  [jitless] selfcheck failed：2/3 通过（5ms）
+  Error: NETWORK_SELF_CHECK_FAILED
+      at settleFailure (/Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs:328:25)
+      at startHost (/Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs:544:5)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async [eval]:12:22
+
+      at genericNodeError (node:internal/errors:999:15)
+      at wrappedFn (node:internal/errors:544:14)
+      at ChildProcess.exithandler (node:child_process:417:12)
+      at ChildProcess.emit (node:events:509:20)
+      at maybeClose (node:internal/child_process:1125:16)
+      at ChildProcess._handle.onexit (node:internal/child_process:305:5) {
+    code: 1,
+    killed: false,
+    signal: null,
+    cmd: `/Users/xlibj/.hermes/node/bin/node --jitless --expose-internals -e \n    const fs = require('node:fs');\n    const path = require('node:path');\n    const parent = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dsh-no-links-'));\n    for (const name of ['symlinkSync', 'symlink', 'linkSync', 'link']) fs[name] = () => { throw new Error('NO_OS_LINKS'); };\n    for (const name of ['symlink', 'link']) fs.promises[name] = () => { throw new Error('NO_OS_LINKS'); };\n    const { startHost } = require("/Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs");\n    (async () => {\n      for (let index = 0; index < 2; index++) {\n        const root = path.join(parent, 'run-' + index);\n        const statusPath = path.join(root, 'node-status.json');\n        const host = await startHost({ root, statusPath, runtimeRoot: "/Users/xlibj/Documents/DSH Tavern/output/harmonyos-toolchain/dsh-runtime-device", mode: 'web', moduleResolution: 'runtime-hook' });\n        const report = JSON.parse(fs.readFileSync(statusPath));\n        if (report.status !== 'passed' || report.clientGraph.entries < 1 || report.authentication.bootstrapAssets < 1 || report.authentication.remoteReady !== true || report.authentication.sessionListRpc !== true || report.moduleResolution !== 'scoped-runtime-hook') throw new Error('NOT_READY');\n        if (fs.existsSync(path.join(report.homeRoot, 'profiles/node_modules'))) throw new Error('COPIED_MODULES');\n        const marker = path.join(report.homeRoot, 'restart-marker');\n        if (index === 0) fs.writeFileSync(marker, 'keep');\n        else if (fs.readFileSync(marker, 'utf8') !== 'keep') throw new Error('DATA_LOST');\n        await host.close(0);\n      }\n      console.log('PHONE_HOOK_RESTART_PASSED');\n      fs.rmSync(parent, { recursive: true, force: true });\n      process.exit(0);\n    })().catch(error => { console.error(error.stack); process.exit(1); });\n  `,
+    stdout: '',
+    stderr: '[jitless] node:http 的惰性 getter 已封印：maxHeaderSize(value), globalAgent(agent), WebSocket(empty), CloseEvent(empty), MessageEvent(empty)\n[jitless] node:https 上没有任何惰性 getter，跳过\n[jitless] 兼容层安装完成：httpLazy=installed（maxHeaderSize, globalAgent, WebSocket, CloseEvent, MessageEvent） fetch=installed globals=Headers:installed, Request:installed, Response:installed, FormData:installed, Blob:installed, File:installed\n[jitless] selfcheck fetch-available: ok — fetch 可用\n[jitless] selfcheck server: failed — listen EPERM: operation not permitted 127.0.0.1\n[jitless] selfcheck http-lazy-sealed: ok — maxHeaderSize=16384 httpsAgentProtocol=https:\n[jitless] selfcheck failed：2/3 通过（5ms）\nError: NETWORK_SELF_CHECK_FAILED\n    at settleFailure (/Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs:328:25)\n    at startHost (/Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs:544:5)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async [eval]:12:22\n'
+  }
+
+test at tests/harmonyos-host.test.mjs:155:1
+✖ phone host rejects a 200 HTML shell with an empty client graph (47.452292ms)
+  Error: Command failed: /Users/xlibj/.hermes/node/bin/node --jitless -e
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const parent = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dsh-empty-graph-'));
+      const root = path.join(parent, 'run');
+      const { startHost } = require("/Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs");
+      startHost({ root, statusPath: path.join(root, 'node-status.json'), runtimeRoot: "/Users/xlibj/Documents/DSH Tavern/output/harmonyos-toolchain/dsh-runtime-device", mode: 'web', moduleResolution: 'runtime-hook' })
+        .then(() => { console.error('FALSE_READY'); process.exit(1); })
+        .catch(error => {
+          const report = JSON.parse(fs.readFileSync(path.join(root, 'node-status.json')));
+          if (error.message !== 'CLIENT_GRAPH_EMPTY' || report.status !== 'failed') process.exit(1);
+          console.log('EMPTY_GRAPH_REJECTED');
+          fs.rmSync(parent, { recursive: true, force: true });
+          process.exit(0);
+        });
+
+  [jitless] node:http 的惰性 getter 已封印：maxHeaderSize(value), globalAgent(agent), WebSocket(empty), CloseEvent(empty), MessageEvent(empty)
+  [jitless] node:https 上没有任何惰性 getter，跳过
+  [jitless] 兼容层安装完成：httpLazy=installed（maxHeaderSize, globalAgent, WebSocket, CloseEvent, MessageEvent） fetch=installed globals=Headers:installed, Request:installed, Response:installed, FormData:installed, Blob:installed, File:installed
+  [jitless] selfcheck fetch-available: ok — fetch 可用
+  [jitless] selfcheck server: failed — listen EPERM: operation not permitted 127.0.0.1
+  [jitless] selfcheck http-lazy-sealed: ok — maxHeaderSize=16384 httpsAgentProtocol=https:
+  [jitless] selfcheck failed：2/3 通过（5ms）
+
+      at genericNodeError (node:internal/errors:999:15)
+      at wrappedFn (node:internal/errors:544:14)
+      at ChildProcess.exithandler (node:child_process:417:12)
+      at ChildProcess.emit (node:events:509:20)
+      at maybeClose (node:internal/child_process:1125:16)
+      at ChildProcess._handle.onexit (node:internal/child_process:305:5) {
+    code: 1,
+    killed: false,
+    signal: null,
+    cmd: `/Users/xlibj/.hermes/node/bin/node --jitless -e \n    const fs = require('node:fs');\n    const path = require('node:path');\n    const parent = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dsh-empty-graph-'));\n    const root = path.join(parent, 'run');\n    const { startHost } = require("/Users/xlibj/Documents/DSH Tavern/harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs");\n    startHost({ root, statusPath: path.join(root, 'node-status.json'), runtimeRoot: "/Users/xlibj/Documents/DSH Tavern/output/harmonyos-toolchain/dsh-runtime-device", mode: 'web', moduleResolution: 'runtime-hook' })\n      .then(() => { console.error('FALSE_READY'); process.exit(1); })\n      .catch(error => {\n        const report = JSON.parse(fs.readFileSync(path.join(root, 'node-status.json')));\n        if (error.message !== 'CLIENT_GRAPH_EMPTY' || report.status !== 'failed') process.exit(1);\n        console.log('EMPTY_GRAPH_REJECTED');\n        fs.rmSync(parent, { recursive: true, force: true });\n        process.exit(0);\n      });\n  `,
+    stdout: '',
+    stderr: '[jitless] node:http 的惰性 getter 已封印：maxHeaderSize(value), globalAgent(agent), WebSocket(empty), CloseEvent(empty), MessageEvent(empty)\n[jitless] node:https 上没有任何惰性 getter，跳过\n[jitless] 兼容层安装完成：httpLazy=installed（maxHeaderSize, globalAgent, WebSocket, CloseEvent, MessageEvent） fetch=installed globals=Headers:installed, Request:installed, Response:installed, FormData:installed, Blob:installed, File:installed\n[jitless] selfcheck fetch-available: ok — fetch 可用\n[jitless] selfcheck server: failed — listen EPERM: operation not permitted 127.0.0.1\n[jitless] selfcheck http-lazy-sealed: ok — maxHeaderSize=16384 httpsAgentProtocol=https:\n[jitless] selfcheck failed：2/3 通过（5ms）\n'
+  }
