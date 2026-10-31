@@ -1,3 +1,4 @@
+import { installMobileComposerClientModules } from './mobile-composer-client.js'
 import { createHash } from 'node:crypto'
 import { selectMobileChatWindow, mobileChatWindowNavigation } from './mobile-chat-window.js'
 
@@ -40,6 +41,7 @@ export function patchMobileChatWindowClient(source) {
  */
 export function installMobileChatWindowClientModules(registry) {
  if(!(registry?.table instanceof Map) || ['compose','notifyGraphChanged','onGraphChanged'].some(key=>typeof registry[key]!=='function')) throw new Error('MOBILE_CHAT_WINDOW_REGISTRY_DRIFT')
+ const stopComposer=installMobileComposerClientModules(registry)
  const id='@deepseek-ai/dsh-client-ui-chat', owned=new Map()
  function publish() { registry.composed=registry.compose(); registry.notifyGraphChanged() }
  function patch() {
@@ -60,7 +62,7 @@ export function installMobileChatWindowClientModules(registry) {
  patch()
  const stop=registry.onGraphChanged(patch)
  return () => {
-  stop();let changed=false
+  stop();stopComposer();let changed=false
   for(const [record,{before,bundle}] of owned)if(registry.table.get(id)===record && record.bundle===bundle){
    record.entry=before.entry;record.bundle=before.bundle
    if(before.sourceMap===undefined)delete record.sourceMap;else record.sourceMap=before.sourceMap

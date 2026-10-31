@@ -561,10 +561,50 @@
 		}
 
 		const candidatePanel = { value: null, listeners: new Set() };
+        // Only identities are persisted at the host's fixed origin, never choices or prose.
+        const consumedCandidateBatches = new Set();
+        const pendingCandidateSends = new Map();
+        const candidateConsumptionPrefix = "dsh-tavern.mobile-candidate-consumed.v1:";
+        function candidateBatchKey(value) {
+            return value && [value.sessionId, value.messageId, value.taskId].every(id => typeof id === "string" && id.length > 0)
+                ? JSON.stringify([value.sessionId, value.messageId, value.taskId]) : null;
+        }
+        function candidateBatchConsumed(key) {
+            if (!TAVERN_HARMONY_BASIC || !key) return false;
+            if (consumedCandidateBatches.has(key)) return true;
+            try { return window.localStorage.getItem(candidateConsumptionPrefix + key) === "1"; }
+            catch (_) { return false; }
+        }
+        function consumeCandidateBatch(key) {
+            consumedCandidateBatches.add(key);
+            try { window.localStorage.setItem(candidateConsumptionPrefix + key, "1"); }
+            catch (_) { /* Keep this page consistent if browser storage is unavailable. */ }
+        }
+        // Module lifetime, not component lifetime: A may finish while B is mounted.
+        if (TAVERN_HARMONY_BASIC && typeof window !== "undefined") {
+            window.addEventListener("dsh-tavern-composer-begin", function (event) {
+                const detail = event.detail;
+                if (!detail || detail.token == null || candidatePanel.value?.sessionId !== detail.sessionId) return;
+                const batch = candidatePanel.value?.phase === "ready" ? candidateBatchKey(candidatePanel.value) : null;
+                const request = JSON.stringify([detail.sessionId, detail.token]);
+                if (batch && !pendingCandidateSends.has(request)) pendingCandidateSends.set(request, batch);
+            });
+            window.addEventListener("dsh-tavern-composer-accepted", function (event) {
+                const detail = event.detail;
+                if (!detail || detail.token == null) return;
+                const request = JSON.stringify([detail.sessionId, detail.token]);
+                const batch = pendingCandidateSends.get(request);
+                if (!batch) return;
+                pendingCandidateSends.delete(request);
+                consumeCandidateBatch(batch);
+                if (candidateBatchKey(candidatePanel.value) === batch) setCandidatePanel(null);
+            });
+        }
 		function setCandidatePanel(value) {
+            if (candidateBatchConsumed(candidateBatchKey(value))) return;
             if (value) {
                 const previous = candidatePanel.value;
-                const sameChoices = previous && previous.sessionId === value.sessionId && previous.messageId === value.messageId && previous.phase === value.phase && JSON.stringify(previous.choices) === JSON.stringify(value.choices);
+                const sameChoices = previous && previous.sessionId === value.sessionId && previous.messageId === value.messageId && previous.taskId === value.taskId && previous.phase === value.phase && JSON.stringify(previous.choices) === JSON.stringify(value.choices);
                 value = Object.assign({}, value, { expanded: value.expanded ?? (sameChoices ? previous.expanded : value.phase === "error") });
             }
 			candidatePanel.value = value;
@@ -578,11 +618,12 @@
 			return function () { candidatePanel.listeners.delete(listener); };
 		}
 		function candidatePanelSnapshot() { return candidatePanel.value; }
-		function readyCandidatePanel(sessionId, messageId, candidates) {
+		function readyCandidatePanel(sessionId, messageId, candidates, taskId) {
 			const value = candidates && typeof candidates === "object" ? candidates : {};
 			return {
 				sessionId: sessionId,
 				messageId: messageId,
+                taskId: typeof taskId === "string" ? taskId : "",
 				phase: "ready",
 				choices: Array.isArray(value.choices) ? value.choices : [],
 				traceSessionId: String(value.traceSessionId || ""),
@@ -703,7 +744,7 @@
 					return;
 				}
 				if (taskForMessage.status === "succeeded" && taskForMessage.result && taskForMessage.result.candidates) {
-					setCandidatePanel(readyCandidatePanel(props.sessionId, props.messageId, taskForMessage.result.candidates));
+					setCandidatePanel(readyCandidatePanel(props.sessionId, props.messageId, taskForMessage.result.candidates, taskForMessage.taskId));
 					setCandidateGuidePanel(null);
 					return;
 				}
@@ -1561,16 +1602,17 @@
             function setExpanded(value) {
                 if (panel) setCandidatePanel(Object.assign({}, panel, { expanded: value }));
             }
-            React.useEffect(() => { if (running && panel?.expanded) setExpanded(false); }, [running, panel]);
+            React.useEffect(() => { if ((!TAVERN_HARMONY_BASIC || dismissMode !== "after-send") && running && panel?.expanded) setExpanded(false); }, [running, panel, dismissMode]);
 			React.useEffect(function () {
 				if (typeof document === "undefined" || !panel?.expanded) return;
 				function onComposerFocus(event) {
 					// 手机开始手动输入就收起候选，给键盘上方的正文留出空间；面板编辑器不受影响。
-					if (window.matchMedia(TAVERN_MOBILE_QUERY + ", (pointer: coarse)").matches && event.target?.matches(inputSelector)) setExpanded(false);
+					if (window.matchMedia(TAVERN_MOBILE_QUERY + ", (pointer: coarse)").matches && (!TAVERN_HARMONY_BASIC || dismissMode !== "after-send") && event.target?.matches(inputSelector)) setExpanded(false);
 				}
 				document.addEventListener("focusin", onComposerFocus);
 				return function () { document.removeEventListener("focusin", onComposerFocus); };
-			}, [panel]);
+			}, [panel, dismissMode]);
+
 			React.useEffect(function () {
 				setAdded([]);
 			}, [panel?.choices]);
@@ -1580,7 +1622,7 @@
 					"候选项生成失败：" + (panel.error || "未知错误") + "。请点上方“生成候选项”重试。"
 				);
 			}
-			if (!isPlayMode(sessionMode) || !panel || panel.sessionId !== props.sessionId || panel.messageId !== latestMessageId || running) {
+			if (!isPlayMode(sessionMode) || !panel || panel.sessionId !== props.sessionId || panel.messageId !== latestMessageId || (running && (!TAVERN_HARMONY_BASIC || dismissMode !== "after-send"))) {
 				return null;
 			}
 			const h = React.createElement;
