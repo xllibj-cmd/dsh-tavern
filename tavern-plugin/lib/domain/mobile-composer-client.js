@@ -7,6 +7,7 @@ export function createMobileComposerBridge(env = globalThis) {
   activate(id){if(active!==id){active=id;generation++}return()=>{if(active===id){active='';generation++}}},
   begin(sessionId,text,hasAttachments=false){
    const token=++serial,epoch=generation,input=env.document?.querySelector('[data-composer-card] :is(textarea,[contenteditable="true"])')
+   const originFocus=env.document?.activeElement,composer=input?.closest?.('[data-composer-card]')
    let requestId='',accepted=false,observed=false,done=false
    const usable=Boolean(sessionId&&(String(text).trim()||hasAttachments)&&active===sessionId)
    if(usable)emit('dsh-tavern-composer-begin',{sessionId,token})
@@ -18,7 +19,9 @@ export function createMobileComposerBridge(env = globalThis) {
     // Never blur a replacement composer or a newly typed draft.
     const current=env.document?.querySelector('[data-composer-card] :is(textarea,[contenteditable="true"])')
     const value=current?.value??current?.textContent??''
-    if(current===input&&env.document?.activeElement===input&&input?.isConnected&&(value===''||value===text)){
+    const focused=env.document?.activeElement
+    const ownsFocus=focused===input||(focused===originFocus&&originFocus?.matches?.('button')&&composer?.contains(originFocus))
+    if(current===input&&ownsFocus&&input?.isConnected&&(value===''||value===text)){
      try { input.blur(); env.location.assign('/__harmony_host__/keyboard-hide') } catch { /* Presentation never changes admission outcome. */ }
     }
    }

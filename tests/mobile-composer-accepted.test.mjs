@@ -24,3 +24,5 @@ test('真实SDK sendSession：observed与准入组合、拒绝/附件失败不�
 test('迟到确认不打断其他正文/候选要求编辑器的键盘',()=>{const{bridge,events,env}=setup();const t=bridge.begin('s','draft');t.bind('late');env.document.activeElement={value:'other editor'};t.accept();t.observed({reason:'observed'});assert.ok(!events.includes('blur'));assert.ok(!events.includes('/__harmony_host__/keyboard-hide'));assert.equal(events.filter(e=>e.type==='dsh-tavern-composer-accepted').length,1)})
 
 test('原生呈现桥异常不能把已接受发送变成失败',()=>{const{bridge,events,env}=setup();env.location.assign=()=>{throw Error('presentation unavailable')};const t=bridge.begin('s','draft');t.bind('r');t.accept();assert.doesNotThrow(()=>t.observed({reason:'observed'}));assert.equal(events.filter(e=>e.type==='dsh-tavern-composer-accepted').length,1)})
+
+test('点击发送按钮取得焦点仍可收键盘，切换到其他编辑器则保持',()=>{const{bridge,events,env,input}=setup();const button={matches:s=>s==='button'};const root={contains:n=>n===button};input.closest=()=>root;env.document.activeElement=button;const t=bridge.begin('s','draft');t.bind('button');t.accept();t.observed({reason:'observed'});assert.ok(events.includes('/__harmony_host__/keyboard-hide'))})

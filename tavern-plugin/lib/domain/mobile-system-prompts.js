@@ -7,7 +7,7 @@ function keys(value,names){if(!value||typeof value!=='object'||Array.isArray(val
 function id(value){if(typeof value!=='string'||! /^[a-zA-Z0-9_-]{1,128}$/.test(value))fail('MOBILE_SYSTEM_PROMPTS_INVALID');return value}
 const entry=(doc,id)=>Object.hasOwn(doc?.mobileSystemPromptOperations||{},id)?doc.mobileSystemPromptOperations[id]:undefined
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const runnable=new Set(['system-append','story','candidate-story','story-compaction'])
+const runnable=new Set(['system-append','story','candidate-story','story-compaction','posture-settlement'])
 /** Only this document's updater owns both the mutation and its durable receipt. */
 export function createMobileSystemPrompts({read,update,onDocument=()=>{}}){
  const defaults=Object.fromEntries(SYSTEM_PROMPT_NAMES.map(n=>[n,prompt(n)]))

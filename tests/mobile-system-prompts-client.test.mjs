@@ -59,7 +59,7 @@ test('授权导出仅打开固定JSON保存票据，不误报完成',async()=>{
 test('12项全目录可编辑；手机支持与仅保存提示明确',async()=>{
  const {SYSTEM_PROMPT_DEFINITIONS}=await import('../tavern-plugin/lib/prompt-catalog.js')
  const ui=setup(async()=>({view:{...view,prompts:SYSTEM_PROMPT_DEFINITIONS.map(x=>({...x,text:'original'}))}}));await ui.mount();assert.equal(ui.find(n=>n.type==='textarea').length,12)
- const notes=ui.find(n=>n.props.role==='note').map(n=>n.children.join(''));assert.equal(notes.filter(s=>s.includes('仅保存')).length,8)
+ const notes=ui.find(n=>n.props.role==='note').map(n=>n.children.join(''));assert.equal(notes.filter(s=>s.includes('仅保存')).length,7)
 })
 
 test('超长草稿提交前拒绝，不写outbox且保留草稿',async()=>{
