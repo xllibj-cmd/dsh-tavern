@@ -1,0 +1,55 @@
+{
+  "samePhone": true,
+  "normalLibrary": true,
+  "matchedRuns": 5,
+  "expectedInventory": {
+    "files": 31332,
+    "bytes": 261482366,
+    "treeSha256": "ff9bb8164335a64da6ba85da8b9f000a5d517e52dab3f758a77c336876dd0911",
+    "manifestSha256": "1c400c8fca6b812a840ca0ae3d97095c1d2d70b5308c3fb0b3a23af22c34240d"
+  },
+  "samples": [
+    {
+      "coldStartId": "e4093025-d3e6-40e5-a1ba-00dcdefe5ee5",
+      "bootId": "eb93f525-7517-42e6-b39e-16a0a5d7c3ce",
+      "verifyMs": 6627,
+      "phase": "confirmed",
+      "runtimeDirectory": "dsh-tavern-runtime-v32-31eb5ed0",
+      "matchedBootId": true
+    },
+    {
+      "coldStartId": "344e4a57-11ea-40aa-b2b5-fd938c88b3b1",
+      "bootId": "8e360c38-4e37-4bea-962b-e9bb0d6376fa",
+      "verifyMs": 6933,
+      "phase": "confirmed",
+      "runtimeDirectory": "dsh-tavern-runtime-v32-31eb5ed0",
+      "matchedBootId": true
+    },
+    {
+      "coldStartId": "1db79368-2df1-4213-8c24-046857479646",
+      "bootId": "1cf1320e-71ba-4ee6-b6ab-61efd1be557e",
+      "verifyMs": 3639,
+      "phase": "confirmed",
+      "runtimeDirectory": "dsh-tavern-runtime-v32-31eb5ed0",
+      "matchedBootId": true
+    },
+    {
+      "coldStartId": "642f2082-9ffe-4ded-874c-ae70587f64e8",
+      "bootId": "703483cb-2edd-469c-829b-5c520ada57dd",
+      "verifyMs": 3793,
+      "phase": "confirmed",
+      "runtimeDirectory": "dsh-tavern-runtime-v32-31eb5ed0",
+      "matchedBootId": true
+    },
+    {
+      "coldStartId": "1294f7ab-ef6f-41d1-98fc-578ca8f945ac",
+      "bootId": "c8336dac-9cfa-45bd-8dac-f41feab1d0a0",
+      "verifyMs": 3714,
+      "phase": "confirmed",
+      "runtimeDirectory": "dsh-tavern-runtime-v32-31eb5ed0",
+      "matchedBootId": true
+    }
+  ],
+  "allFiveFullValidationConfirmed": true,
+  "normalInspectorExposed": false
+}

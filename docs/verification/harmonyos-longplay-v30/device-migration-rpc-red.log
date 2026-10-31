@@ -1,0 +1,51 @@
+✖ 真实HTTP与JSONL原生存储：分支提交、可见性、重复身份及重启回执 (1331.899875ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1491.463584
+
+✖ failing tests:
+
+test at tests/mobile-fork-rpc.test.mjs:50:1
+✖ 真实HTTP与JSONL原生存储：分支提交、可见性、重复身份及重启回执 (1331.899875ms)
+  AssertionError [ERR_ASSERTION]: [rpc-stage] importing host
+  [rpc-stage] creating host
+  [rpc-stage] executing body
+  node:internal/modules/run_main:107
+      triggerUncaughtException(
+      ^
+
+  AssertionError [ERR_ASSERTION]: harmonyos-basic 不支持此动态能力：RPC getStorageMigration 未获静态能力许可
+
+  false !== true
+
+      at Object.rpc (file:///Users/xlibj/Documents/DSH%20Tavern/tests/fixtures/plugin-host.mjs:76:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async file:///Users/xlibj/Documents/DSH%20Tavern/[eval1]:51:18 {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+  Node.js v26.5.1
+
+
+  1 !== 0
+
+      at profile (file:///Users/xlibj/Documents/DSH%20Tavern/tests/mobile-fork-rpc.test.mjs:46:12)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

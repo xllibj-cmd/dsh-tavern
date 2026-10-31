@@ -1,0 +1,22 @@
+✔ host project stays isolated and keeps only the embedded Node bridge (1.662708ms)
+✔ boot server uses the public app-boot API and a deterministic phone profile (0.497833ms)
+✔ boot server installs audited filesystem compatibility fallbacks (0.194416ms)
+✔ boot server proves authenticated readiness without leaking the token in output (0.221084ms)
+✔ ArkTS page extracts the compat layer, redacts tokens, and fences ArkWeb (0.502583ms)
+✔ runtime installer is self-contained and rejects dynamic execution (0.518208ms)
+✔ embedded Node remains jitless and reports the final node status (0.319666ms)
+✔ boot server starts the pinned DSH web profile end to end (5456.16075ms)
+✔ phone runtime hook boots DSH without symlinks and preserves restartable data (10429.055792ms)
+✔ phone host rejects a 200 HTML shell with an empty client graph (4648.301917ms)
+✔ ArkTS reports a stopped embedded host instead of leaving stale polling state (3.413917ms)
+✔ OHOS正常库和固定隔离库分别使用稳定且不同的回环端口 (1.490583ms)
+✔ OHOS未知根目录或嵌套伪造隔离命名空间拒绝，不回退随机origin (0.221875ms)
+✔ 启动器使用稳定origin选择且原生实际提取模块 (3.303667ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 20607.082333

@@ -1,0 +1,298 @@
+✖ OHOS正常库和固定隔离库分别使用稳定且不同的回环端口 (1.618541ms)
+✖ OHOS未知根目录或嵌套伪造隔离命名空间拒绝，不回退随机origin (0.174917ms)
+✖ 启动器使用稳定origin选择且原生实际提取模块 (6.466917ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 0
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 82.508708
+
+✖ failing tests:
+
+test at tests/harmonyos-web-origin.test.mjs:8:1
+✖ OHOS正常库和固定隔离库分别使用稳定且不同的回环端口 (1.618541ms)
+  Error: Cannot find module '../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/web-origin.cjs'
+  Require stack:
+  - /Users/xlibj/Documents/DSH Tavern/tests/harmonyos-web-origin.test.mjs
+      at Module._resolveFilename (node:internal/modules/cjs/loader:1569:15)
+      at wrapResolveFilename (node:internal/modules/cjs/loader:1123:27)
+      at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1147:10)
+      at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1174:12)
+      at Module._load (node:internal/modules/cjs/loader:1346:5)
+      at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+      at Module.require (node:internal/modules/cjs/loader:1679:12)
+      at require (node:internal/modules/helpers:196:16)
+      at load (file:///Users/xlibj/Documents/DSH%20Tavern/tests/harmonyos-web-origin.test.mjs:6:16)
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/harmonyos-web-origin.test.mjs:9:29) {
+    code: 'MODULE_NOT_FOUND',
+    requireStack: [ '/Users/xlibj/Documents/DSH Tavern/tests/harmonyos-web-origin.test.mjs' ]
+  }
+
+test at tests/harmonyos-web-origin.test.mjs:15:1
+✖ OHOS未知根目录或嵌套伪造隔离命名空间拒绝，不回退随机origin (0.174917ms)
+  Error: Cannot find module '../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/web-origin.cjs'
+  Require stack:
+  - /Users/xlibj/Documents/DSH Tavern/tests/harmonyos-web-origin.test.mjs
+      at Module._resolveFilename (node:internal/modules/cjs/loader:1569:15)
+      at wrapResolveFilename (node:internal/modules/cjs/loader:1123:27)
+      at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1147:10)
+      at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1174:12)
+      at Module._load (node:internal/modules/cjs/loader:1346:5)
+      at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+      at Module.require (node:internal/modules/cjs/loader:1679:12)
+      at require (node:internal/modules/helpers:196:16)
+      at load (file:///Users/xlibj/Documents/DSH%20Tavern/tests/harmonyos-web-origin.test.mjs:6:16)
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/harmonyos-web-origin.test.mjs:16:29) {
+    code: 'MODULE_NOT_FOUND',
+    requireStack: [ '/Users/xlibj/Documents/DSH Tavern/tests/harmonyos-web-origin.test.mjs' ]
+  }
+
+test at tests/harmonyos-web-origin.test.mjs:20:1
+✖ 启动器使用稳定origin选择且原生实际提取模块 (6.466917ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /String\(resolveHostWebPort\(root\)\)/. Input:
+
+  "'use strict';\n" +
+    '\n' +
+    '// DSH HarmonyOS host boot (P2): runs the pinned DSH runtime in-process through the\n' +
+    '// public dsh-app-boot API. No CLI spawn and no native child process is used.\n' +
+    '\n' +
+    "const fs = require('node:fs');\n" +
+    "const os = require('node:os');\n" +
+    "const path = require('node:path');\n" +
+    "const { createRequire, registerHooks } = require('node:module');\n" +
+    "const { pathToFileURL } = require('node:url');\n" +
+    "const { performance } = require('node:perf_hooks');\n" +
+    "const { installIfNeeded } = require('./jitless/index.js');\n" +
+    "const { runSelfCheck } = require('./jitless/selfcheck.js');\n" +
+    "const { createBootTrace, registerHostReadiness } = require('./host-readiness.cjs');\n" +
+    "const { resolveRuntime, commitRuntimeSelection, markRuntimeInstallFailed } = require('./runtime-installer.cjs');\n" +
+    '\n' +
+    "const ADAPTED_DSH_VERSION = '0.1.5-rc.2';\n" +
+    "const PROFILE_NAME = 'harmony';\n" +
+    'const RUNTIME_SELECTION_PATTERN = /^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?))$/;\n' +
+    'const PROFILE_ROOT_CONFIG = [\n' +
+    "  '# dsh profile root — an empty entry list. The tree is composed as patches:',\n" +
+    `  "# each bundle in package.json's dsh.profile.bundles, then cordis.patch.yml, then any",\n` +
+    "  '# host overlays. Edit cordis.patch.yml, not this file.',\n" +
+    "  '[]',\n" +
+    "  ''\n" +
+    "].join('\\n');\n" +
+    '\n' +
+    'function writeStatus(statusPath, value) {\n' +
+    "  const file = statusPath || '/dev/null';\n" +
+    '  fs.mkdirSync(path.dirname(file), { recursive: true });\n' +
+    "  const temporary = file + '.tmp-' + process.pid;\n" +
+    "  fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\\n');\n" +
+    '  fs.renameSync(temporary, file);\n' +
+    '  if (statusPath) {\n' +
+    '    // A distinct public diagnostic never contains auth URLs, cookies, prompts or keys.\n' +
+    '    const metrics = { schema: 1, status: value.status, stage: value.stage,\n' +
+    '      runtime: value.runtime, profile: value.profile, coldStartId: value.coldStartId, startedAt: value.startedAt, readyAt: value.readyAt,\n' +
+    '      timing: value.timing, clientGraph: value.clientGraph, runtimeSource: value.runtimeSource, runtimeInstall: value.runtimeInstall };\n' +
+    "    const metricsPath = path.join(path.dirname(file), 'boot-metrics.json');\n" +
+    "    fs.writeFileSync(metricsPath + '.tmp', JSON.stringify(metrics, null, 2) + '\\n');\n" +
+    "    fs.renameSync(metricsPath + '.tmp', metricsPath);\n" +
+    '  }\n' +
+    '}\n' +
+    '\n' +
+    "const LINK_DENIED_CODES = new Set(['EACCES', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS']);\n" +
+    '\n' +
+    'function absoluteLinkTarget(target, destination) {\n' +
+    '  return path.isAbsolute(target) ? target : path.resolve(path.dirname(destination), target);\n' +
+    '}\n' +
+    '\n' +
+    '/**\n' +
+    " * OHOS rejects symlink(2). DSH's module fallback materialises package links, so replace\n" +
+    ' * a rejected symlink with a recursive copy. The runtime tree itself stays immutable.\n' +
+    ' */\n' +
+    'function installNoSymlinkFallback() {\n' +
+    '  const copyTarget = (target, destination) => {\n' +
+    '    const absoluteTarget = absoluteLinkTarget(target, destination);\n' +
+    '    fs.cpSync(absoluteTarget, destination, { recursive: true, force: false });\n' +
+    '  };\n' +
+    '  const originalSymlinkSync = fs.symlinkSync;\n' +
+    '  fs.symlinkSync = function symlinkOrCopy(target, destination) {\n' +
+    '    try {\n' +
+    '      return originalSymlinkSync.apply(fs, arguments);\n' +
+    '    } catch (error) {\n' +
+    '      if (!LINK_DENIED_CODES.has(error && error.code)) throw error;\n' +
+    '      try {\n' +
+    '        copyTarget(target, destination);\n' +
+    '      } catch (copyError) {\n' +
+    "        if (copyError && (copyError.code === 'EEXIST' || copyError.code === 'ENOTEMPTY')) {\n" +
+    '          fs.rmSync(destination, { recursive: true, force: true });\n' +
+    '          copyTarget(target, destination);\n' +
+    '        } else throw copyError;\n' +
+    '      }\n' +
+    '      return undefined;\n' +
+    '    }\n' +
+    '  };\n' +
+    '  const originalSymlinkPromise = fs.promises.symlink;\n' +
+    '  fs.promises.symlink = async function symlinkOrCopy(target, destination) {\n' +
+    '    try {\n' +
+    '      return await originalSymlinkPromise.apply(fs.promises, arguments);\n' +
+    '    } catch (error) {\n' +
+    '      if (!LINK_DENIED_CODES.has(error && error.code)) throw error;\n' +
+    '      try {\n' +
+    '        await fs.promises.cp(absoluteLinkTarget(target, destination), destination, { recursive: true, force: false });\n' +
+    '      } catch (copyError) {\n' +
+    "        if (copyError && (copyError.code === 'EEXIST' || copyError.code === 'ENOTEMPTY')) {\n" +
+    '          await fs.promises.rm(destination, { recursive: true, force: true });\n' +
+    '          await fs.promises.cp(absoluteLinkTarget(target, destination), destination, { recursive: true });\n' +
+    '        } else throw copyError;\n' +
+    '      }\n' +
+    '      return undefined;\n' +
+    '    }\n' +
+    '  };\n' +
+    '  const originalSymlink = fs.symlink;\n' +
+    '  fs.symlink = function symlinkOrCopy(target, destination, callback) {\n' +
+    '    originalSymlink.call(fs, target, destination, (error) => {\n' +
+    '      if (!error) return callback(null);\n' +
+    '      if (!LINK_DENIED_CODES.has(error && error.code)) return callback(error);\n' +
+    '      fs.promises.cp(absoluteLinkTarget(target, destination), destination, { recursive: true, force: false })\n' +
+    '        .then(() => callback(null), callback);\n' +
+    '    });\n' +
+    '  };\n' +
+    '}\n' +
+    '\n' +
+    '/**\n' +
+    " * OHOS also rejects hard links. Copy-on-publish preserves link()'s two load-bearing\n" +
+    ' * properties: the source remains intact and an existing target is never overwritten.\n' +
+    ' */\n' +
+    'function installNoHardLinkFallback() {\n' +
+    '  const originalLinkSync = fs.linkSync;\n' +
+    '  fs.linkSync = function linkOrCopy(existingPath, newPath) {\n' +
+    '    try {\n' +
+    '      return originalLinkSync.apply(fs, arguments);\n' +
+    '    } catch (error) {\n' +
+    '      if (!LINK_DENIED_CODES.has(error && error.code)) throw error;\n' +
+    '      fs.copyFileSync(existingPath, newPath, fs.constants.COPYFILE_EXCL);\n' +
+    '      return undefined;\n' +
+    '    }\n' +
+    '  };\n' +
+    '  const originalLinkPromise = fs.promises.link;\n' +
+    '  fs.promises.link = async function linkOrCopy(existingPath, newPath) {\n' +
+    '    try {\n' +
+    '      return await originalLinkPromise.apply(fs.promises, arguments);\n' +
+    '    } catch (error) {\n' +
+    '      if (!LINK_DENIED_CODES.has(error && error.code)) throw error;\n' +
+    '      return await fs.promises.copyFile(existingPath, newPath, fs.constants.COPYFILE_EXCL);\n' +
+    '    }\n' +
+    '  };\n' +
+    '  const originalLink = fs.link;\n' +
+    '  fs.link = function linkOrCopy(existingPath, newPath, callback) {\n' +
+    '    originalLink.call(fs, existingPath, newPath, (error) => {\n' +
+    '      if (!error) return callback(null);\n' +
+    '      if (!LINK_DENIED_CODES.has(error && error.code)) return callback(error);\n' +
+    '      fs.promises.copyFile(existingPath, newPath, fs.constants.COPYFILE_EXCL)\n' +
+    '        .then(() => callback(null), callback);\n' +
+    '    });\n' +
+    '  };\n' +
+    '}\n' +
+    '\n' +
+    '// Rows that require a shell/PTY, an external opener, or a native desktop picker.\n' +
+    '// The phone host reports these as unavailable instead of providing a fake service.\n' +
+    'const PLATFORM_PATCHES = [\n' +
+    "  { id: 'subprocess', disabled: true },\n" +
+    "  { id: 'sandbox', disabled: true },\n" +
+    "  { id: 'bash-sandbox', disabled: true },\n" +
+    "  { id: 'pwsh-sandbox', disabled: true },\n" +
+    "  { id: 'permission', disabled: true },\n" +
+    "  { id: 'ui-permission', disabled: true },\n" +
+    "  { id: 'open-in-app', disabled: true },\n" +
+    "  { id: 'ui-open-in-app', disabled: true },\n" +
+    "  { id: 'directory-picker', disabled: true },\n" +
+    '  {\n' +
+    "    id: 'web-runtime',\n" +
+    '    config: { openBrowser: false, printUrl: false, surfaceContext: true, trustedHosts: [] }\n' +
+    '  }\n' +
+    '];\n' +
+    '\n' +
+    'function summarizeCompat(compat) {\n' +
+    '  return {\n' +
+    '    active: compat.active,\n' +
+    '    webAssembly: compat.webAssembly,\n' +
+    '    httpLazy: compat.httpLazy,\n' +
+    '    fetch: compat.fetch,\n' +
+    '    sealed: [...compat.sealed]\n' +
+    '  };\n' +
+    '}\n' +
+    '\n' +
+    'function summarizeSelfCheck(check) {\n' +
+    '  return {\n' +
+    '    status: check.status,\n' +
+    '    durationMs: check.durationMs,\n' +
+    '    cases: check.cases.map(item => ({ name: item.name, ok: item.ok === true }))\n' +
+    '  };\n' +
+    '}\n' +
+    '\n' +
+    'function cookieHeader(response) {\n' +
+    "  const getter = response.headers && typeof response.headers.getSetCookie === 'function'\n" +
+    '    ? response.headers.getSetCookie() : [];\n' +
+    '  const values = Array.isArray(getter) && getter.length > 0\n' +
+    "    ? getter : String(response.headers && response.headers.get('set-cookie') || '').split(',\\n');\n" +
+    "  return values.filter(value => value !== '').map(value => value.split(';')[0]).join('; ');\n" +
+    '}\n' +
+    '\n' +
+    'async function verifyRemoteReady(origin, cookie, WebSocket) {\n' +
+    '  return await new Promise((resolve, reject) => {\n' +
+    "    const socket = new WebSocket(origin.replace('http:', 'ws:') + '/api/remote.mux', {\n" +
+    '      headers: { cookie, origin }, handshakeTimeout: 8000\n' +
+    '    });\n' +
+    '    let settled = false;\n' +
+    '    const finish = (error) => {\n' +
+    '      if (settled) return;\n' +
+    '      settled = true;\n' +
+    '      clearTimeout(timer);\n' +
+    '      if (error) { socket.terminate(); reject(error); }\n' +
+    '      else { socket.close(); resolve(true); }\n' +
+    '    };\n' +
+    "    const timer = setTimeout(() => finish(new Error('REMOTE_READY_TIMEOUT')), 8000);\n" +
+    "    socket.on('error', () => finish(new Error('REMOTE_UPGRADE_FAILED')));\n" +
+    "    socket.on('close', () => { if (!settled) finish(new Error('REMOTE_CLOSED_BEFORE_READY')); });\n" +
+    "    socket.on('open', () => socket.send(JSON.stringify({\n" +
+    "      type: 'open', streamId: 'host-readiness', endpoint: '$events', payload: { args: {} }\n" +
+    '    })));\n' +
+    "    socket.on('message', bytes => {\n" +
+    '      try {\n' +
+    '        const message = JSON.parse(String(bytes));\n' +
+    "        if (message.type !== 'item' || message.streamId !== 'host-readiness'\n" +
+    "            || message.value?.type !== 'ready' || typeof message.value?.host?.home !== 'string') {\n" +
+    "          finish(new Error('REMOTE_READY_INVALID'));\n" +
+    '        } else finish();\n' +
+    "      } catch { finish(new Error('REMOTE_READY_INVALID')); }\n" +
+    '    });\n' +
+    '  });\n' +
+    '}\n' +
+    '\n' +
+    'async function verifyAuthenticatedEntry(entryUrl, bootstrapUrls = [], WebSocket) {\n' +
+    '  const parsed = new URL(entryUrl);\n' +
+    '  const origin = parsed.origin;\n' +
+    "  const exchange = await fetch(entryUrl, { redirect: 'manual' });\n" +
+    '  if (![301, 302, 303, 307, 308].includes(exchange.status)) {\n' +
+    "    throw new Error('AUTH_EXCHANGE_STATUS:' + exchange.status);\n" +
+    '  }\n' +
+    '  const cookie = cookieHeader(exchange);\n' +
+    "  if (cookie === '') throw new Error('AUTH_COOKIE_MISSING');\n" +
+    "  const authenticated = await fetch(origin + '/', { headers: { cookie }, redirect: 'manual' });\n" +
+    "  if (authenticated.status !== 200) throw new Error('AUTH_PAGE_STATUS:' + authenticated.status);\n" +
+    '  const body = await authenticated.text();\n' +
+    "  if (body === '') throw new Error('AUTH_PAGE_EMPTY');\n" +
+    '  for (const source of bootstrapUrls) {\n' +
+    '    const url = new URL(source, origin);\n' +
+    "    if (url.origin !== origin || !body.replaceAll('&amp;', '&').includes(source)) {\n" +
+    "      throw new Error('BOOTSTRAP_NOT_IN_HTML"... 16276 more characters
+
+      at TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/harmonyos-web-origin.test.mjs:23:9)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: `'use strict';\n\n// DSH HarmonyOS host boot (P2): runs the pinned DSH runtime in-process through the\n// public dsh-app-boot API. No CLI spawn and no native child process is used.\n\nconst fs = require('node:fs');\nconst os = require('node:os');\nconst path = require('node:path');\nconst { createRequire, registerHooks } = require('node:module');\nconst { pathToFileURL } = require('node:url');\nconst { performance } = require('node:perf_hooks');\nconst { installIfNeeded } = require('./jitless/index.js');\nconst { runSelfCheck } = require('./jitless/selfcheck.js');\nconst { createBootTrace, registerHostReadiness } = require('./host-readiness.cjs');\nconst { resolveRuntime, commitRuntimeSelection, markRuntimeInstallFailed } = require('./runtime-installer.cjs');\n\nconst ADAPTED_DSH_VERSION = '0.1.5-rc.2';\nconst PROFILE_NAME = 'harmony';\nconst RUNTIME_SELECTION_PATTERN = /^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?))$/;\nconst PROFILE_ROOT_CONFIG = [\n  '# dsh profile root — an empty entry list. The tree is composed as patches:',\n  "# each bundle in package.json's dsh.profile.bundles, then cordis.patch.yml, then any",\n  '# host overlays. Edit cordis.patch.yml, not this file.',\n  '[]',\n  ''\n].join('\\n');\n\nfunction writeStatus(statusPath, value) {\n  const file = statusPath || '/dev/null';\n  fs.mkdirSync(path.dirname(file), { recursive: true });\n  const temporary = file + '.tmp-' + process.pid;\n  fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\\n');\n  fs.renameSync(temporary, file);\n  if (statusPath) {\n    // A distinct public diagnostic never contains auth URLs, cookies, prompts or keys.\n    const metrics = { schema: 1, status: value.status, stage: value.stage,\n      runtime: value.runtime, profile: value.profile, coldStartId: value.coldStartId, startedAt: value.startedAt, readyAt: value.readyAt,\n      timing: value.timing, clientGraph: value.clientGraph, runtimeSource: value.runtimeSource, runtimeInstall: value.runtimeInstall };\n    const metricsPath = path.join(path.dirname(file), 'boot-metrics.json');\n    fs.writeFileSync(metricsPath + '.tmp', JSON.stringify(metrics, null, 2) + '\\n');\n    fs.renameSync(metricsPath + '.tmp', metricsPath);\n  }\n}\n\nconst LINK_DENIED_CODES = new Set(['EACCES', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS']);\n\nfunction absoluteLinkTarget(target, destination) {\n  return path.isAbsolute(target) ? target : path.resolve(path.dirname(destination), target);\n}\n\n/**\n * OHOS rejects symlink(2). DSH's module fallback materialises package links, so replace\n * a rejected symlink with a recursive copy. The runtime tree itself stays immutable.\n */\nfunction installNoSymlinkFallback() {\n  const copyTarget = (target, destination) => {\n    const absoluteTarget = absoluteLinkTarget(target, destination);\n    fs.cpSync(absoluteTarget, destination, { recursive: true, force: false });\n  };\n  const originalSymlinkSync = fs.symlinkSync;\n  fs.symlinkSync = function symlinkOrCopy(target, destination) {\n    try {\n      return originalSymlinkSync.apply(fs, arguments);\n    } catch (error) {\n      if (!LINK_DENIED_CODES.has(error && error.code)) throw error;\n      try {\n        copyTarget(target, destination);\n      } catch (copyError) {\n        if (copyError && (copyError.code === 'EEXIST' || copyError.code === 'ENOTEMPTY')) {\n          fs.rmSync(destination, { recursive: true, force: true });\n          copyTarget(target, destination);\n        } else throw copyError;\n      }\n      return undefined;\n    }\n  };\n  const originalSymlinkPromise = fs.promises.symlink;\n  fs.promises.symlink = async function symlinkOrCopy(target, destination) {\n    try {\n      return await originalSymlinkPromise.apply(fs.promises, arguments);\n    } catch (error) {\n      if (!LINK_DENIED_CODES.has(error && error.code)) throw error;\n      try {\n        await fs.promises.cp(absoluteLinkTarget(target, destination), destination, { recursive: true, force: false });\n      } catch (copyError) {\n        if (copyError && (copyError.code === 'EEXIST' || copyError.code === 'ENOTEMPTY')) {\n          await fs.promises.rm(destination, { recursive: true, force: true });\n          await fs.promises.cp(absoluteLinkTarget(target, destination), destination, { recursive: true });\n        } else throw copyError;\n      }\n      return undefined;\n    }\n  };\n  const originalSymlink = fs.symlink;\n  fs.symlink = function symlinkOrCopy(target, destination, callback) {\n    originalSymlink.call(fs, target, destination, (error) => {\n      if (!error) return callback(null);\n      if (!LINK_DENIED_CODES.has(error && error.code)) return callback(error);\n      fs.promises.cp(absoluteLinkTarget(target, destination), destination, { recursive: true, force: false })\n        .then(() => callback(null), callback);\n    });\n  };\n}\n\n/**\n * OHOS also rejects hard links. Copy-on-publish preserves link()'s two load-bearing\n * properties: the source remains intact and an existing target is never overwritten.\n */\nfunction installNoHardLinkFallback() {\n  const originalLinkSync = fs.linkSync;\n  fs.linkSync = function linkOrCopy(existingPath, newPath) {\n    try {\n      return originalLinkSync.apply(fs, arguments);\n    } catch (error) {\n      if (!LINK_DENIED_CODES.has(error && error.code)) throw error;\n      fs.copyFileSync(existingPath, newPath, fs.constants.COPYFILE_EXCL);\n      return undefined;\n    }\n  };\n  const originalLinkPromise = fs.promises.link;\n  fs.promises.link = async function linkOrCopy(existingPath, newPath) {\n    try {\n      return await originalLinkPromise.apply(fs.promises, arguments);\n    } catch (error) {\n      if (!LINK_DENIED_CODES.has(error && error.code)) throw error;\n      return await fs.promises.copyFile(existingPath, newPath, fs.constants.COPYFILE_EXCL);\n    }\n  };\n  const originalLink = fs.link;\n  fs.link = function linkOrCopy(existingPath, newPath, callback) {\n    originalLink.call(fs, existingPath, newPath, (error) => {\n      if (!error) return callback(null);\n      if (!LINK_DENIED_CODES.has(error && error.code)) return callback(error);\n      fs.promises.copyFile(existingPath, newPath, fs.constants.COPYFILE_EXCL)\n        .then(() => callback(null), callback);\n    });\n  };\n}\n\n// Rows that require a shell/PTY, an external opener, or a native desktop picker.\n// The phone host reports these as unavailable instead of providing a fake service.\nconst PLATFORM_PATCHES = [\n  { id: 'subprocess', disabled: true },\n  { id: 'sandbox', disabled: true },\n  { id: 'bash-sandbox', disabled: true },\n  { id: 'pwsh-sandbox', disabled: true },\n  { id: 'permission', disabled: true },\n  { id: 'ui-permission', disabled: true },\n  { id: 'open-in-app', disabled: true },\n  { id: 'ui-open-in-app', disabled: true },\n  { id: 'directory-picker', disabled: true },\n  {\n    id: 'web-runtime',\n    config: { openBrowser: false, printUrl: false, surfaceContext: true, trustedHosts: [] }\n  }\n];\n\nfunction summarizeCompat(compat) {\n  return {\n    active: compat.active,\n    webAssembly: compat.webAssembly,\n    httpLazy: compat.httpLazy,\n    fetch: compat.fetch,\n    sealed: [...compat.sealed]\n  };\n}\n\nfunction summarizeSelfCheck(check) {\n  return {\n    status: check.status,\n    durationMs: check.durationMs,\n    cases: check.cases.map(item => ({ name: item.name, ok: item.ok === true }))\n  };\n}\n\nfunction cookieHeader(response) {\n  const getter = response.headers && typeof response.headers.getSetCookie === 'function'\n    ? response.headers.getSetCookie() : [];\n  const values = Array.isArray(getter) && getter.length > 0\n    ? getter : String(response.headers && response.headers.get('set-cookie') || '').split(',\\n');\n  return values.filter(value => value !== '').map(value => value.split(';')[0]).join('; ');\n}\n\nasync function verifyRemoteReady(origin, cookie, WebSocket) {\n  return await new Promise((resolve, reject) => {\n    const socket = new WebSocket(origin.replace('http:', 'ws:') + '/api/remote.mux', {\n      headers: { cookie, origin }, handshakeTimeout: 8000\n    });\n    let settled = false;\n    const finish = (error) => {\n      if (settled) return;\n      settled = true;\n      clearTimeout(timer);\n      if (error) { socket.terminate(); reject(error); }\n      else { socket.close(); resolve(true); }\n    };\n    const timer = setTimeout(() => finish(new Error('REMOTE_READY_TIMEOUT')), 8000);\n    socket.on('error', () => finish(new Error('REMOTE_UPGRADE_FAILED')));\n    socket.on('close', () => { if (!settled) finish(new Error('REMOTE_CLOSED_BEFORE_READY')); });\n    socket.on('open', () => socket.send(JSON.stringify({\n      type: 'open', streamId: 'host-readiness', endpoint: '$events', payload: { args: {} }\n    })));\n    socket.on('message', bytes => {\n      try {\n        const message = JSON.parse(String(bytes));\n        if (message.type !== 'item' || message.streamId !== 'host-readiness'\n            || message.value?.type !== 'ready' || typeof message.value?.host?.home !== 'string') {\n          finish(new Error('REMOTE_READY_INVALID'));\n        } else finish();\n      } catch { finish(new Error('REMOTE_READY_INVALID')); }\n    });\n  });\n}\n\nasync function verifyAuthenticatedEntry(entryUrl, bootstrapUrls = [], WebSocket) {\n  const parsed = new URL(entryUrl);\n  const origin = parsed.origin;\n  const exchange = await fetch(entryUrl, { redirect: 'manual' });\n  if (![301, 302, 303, 307, 308].includes(exchange.status)) {\n    throw new Error('AUTH_EXCHANGE_STATUS:' + exchange.status);\n  }\n  const cookie = cookieHeader(exchange);\n  if (cookie === '') throw new Error('AUTH_COOKIE_MISSING');\n  const authenticated = await fetch(origin + '/', { headers: { cookie }, redirect: 'manual' });\n  if (authenticated.status !== 200) throw new Error('AUTH_PAGE_STATUS:' + authenticated.status);\n  const body = await authenticated.text();\n  if (body === '') throw new Error('AUTH_PAGE_EMPTY');\n  for (const source of bootstrapUrls) {\n    const url = new URL(source, origin);\n    if (url.origin !== origin || !body.replaceAll('&amp;', '&').includes(source)) {\n      throw new Error('BOOTSTRAP_NOT_IN_HTML`... 16276 more characters,
+    expected: /String\(resolveHostWebPort\(root\)\)/,
+    operator: 'match',
+    diff: 'simple'
+  }

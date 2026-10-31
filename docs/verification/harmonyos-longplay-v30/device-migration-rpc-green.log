@@ -1,0 +1,21 @@
+✔ rejection occurs before native prompt admission and leaves the original request untouched (0.578041ms)
+✔ admitted prompt preserves receiver and exact identity; disposer never clobbers another adapter (0.121166ms)
+✔ pinned Gateway created and called before injection dynamically looks up the later rejecting prompt (63.817542ms)
+✔ pinned ctx.inject also installs admission when NativeController is provided after Gateway (3.248667ms)
+✔ pinned Gateway reads the current instance prompt on each call, including after restoration (2.638542ms)
+✔ pinned index admission must preserve the native prompt cancellation argument on allowed calls (5.285625ms)
+✔ 手机拒绝宿主旧原生fork入口，卸载适配器恢复原行为 (0.144917ms)
+✔ 手机隐藏桌面旧分叉按钮，仅保留持久分支入口 (0.277709ms)
+✔ SDK真实窗口选择与节点列表的390px DOM：300轮固定40节点，追加/回退保持操作身份 (4029.405083ms)
+✔ 真实HTTP与JSONL原生存储：分支提交、可见性、重复身份及重启回执 (2345.296833ms)
+✔ 旧档入口只查询状态，取消不迁移，明确确认后才调用迁移；失败可重试 (4051.805542ms)
+✔ 等待确认时切换会话会取消旧入口；后台状态查询不会自动重发迁移 (663.750666ms)
+✔ 状态查询失败时不猜测旧格式，不给出迁移写入口 (484.168292ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5767.928792

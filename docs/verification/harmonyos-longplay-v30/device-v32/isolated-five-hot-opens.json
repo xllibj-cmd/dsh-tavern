@@ -1,0 +1,47 @@
+{
+  "method": "真实界面：切换到独立分支后，从目录重开源300轮局；含收起目录与末轮正文/控件就绪、两帧绘制",
+  "budgetMs": 5000,
+  "samples": [
+    {
+      "run": 1,
+      "elapsedMs": 711.8025419999904,
+      "nodes": 40,
+      "lastMarkerVisible": true,
+      "controlsUsable": true,
+      "passed": true
+    },
+    {
+      "run": 2,
+      "elapsedMs": 764.7980000000098,
+      "nodes": 40,
+      "lastMarkerVisible": true,
+      "controlsUsable": true,
+      "passed": true
+    },
+    {
+      "run": 3,
+      "elapsedMs": 870.9624170000025,
+      "nodes": 40,
+      "lastMarkerVisible": true,
+      "controlsUsable": true,
+      "passed": true
+    },
+    {
+      "run": 4,
+      "elapsedMs": 890.2877920000028,
+      "nodes": 40,
+      "lastMarkerVisible": true,
+      "controlsUsable": true,
+      "passed": true
+    },
+    {
+      "run": 5,
+      "elapsedMs": 676.0132500000036,
+      "nodes": 40,
+      "lastMarkerVisible": true,
+      "controlsUsable": true,
+      "passed": true
+    }
+  ],
+  "passed": true
+}

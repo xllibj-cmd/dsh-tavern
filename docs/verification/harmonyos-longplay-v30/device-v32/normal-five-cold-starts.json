@@ -1,0 +1,325 @@
+{
+  "schema": 1,
+  "measuredAt": "2026-10-31T10:25:28.779Z",
+  "budgetMs": 60000,
+  "requiredRuns": 5,
+  "clock": "developer-host monotonic, before aa start through matching coldStartId ready receipt; stopped/live PID verified",
+  "accepted": true,
+  "samples": [
+    {
+      "status": "passed",
+      "coldStartId": "1294f7ab-ef6f-41d1-98fc-578ca8f945ac",
+      "elapsedMs": 18978.247834,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "metricsColdStartId": "1294f7ab-ef6f-41d1-98fc-578ca8f945ac",
+      "stage": "ready",
+      "bootId": "c8336dac-9cfa-45bd-8dac-f41feab1d0a0",
+      "nodeToFrontendMs": 17491,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 130
+        },
+        "runtime-install": {
+          "startedMs": 131,
+          "durationMs": 3732
+        },
+        "runtime-manifest": {
+          "startedMs": 3863,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 3865,
+          "durationMs": 0
+        },
+        "home": {
+          "startedMs": 3865,
+          "durationMs": 1
+        },
+        "profile": {
+          "startedMs": 3866,
+          "durationMs": 43
+        },
+        "profile-resolution": {
+          "startedMs": 3909,
+          "durationMs": 1
+        },
+        "plugins": {
+          "startedMs": 3910,
+          "durationMs": 10458
+        },
+        "client-graph": {
+          "startedMs": 14368,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 14370,
+          "durationMs": 729
+        },
+        "ready": {
+          "startedMs": 15099
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      }
+    },
+    {
+      "status": "passed",
+      "coldStartId": "642f2082-9ffe-4ded-874c-ae70587f64e8",
+      "elapsedMs": 18608.868541,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "metricsColdStartId": "642f2082-9ffe-4ded-874c-ae70587f64e8",
+      "stage": "ready",
+      "bootId": "703483cb-2edd-469c-829b-5c520ada57dd",
+      "nodeToFrontendMs": 17462,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 131
+        },
+        "runtime-install": {
+          "startedMs": 132,
+          "durationMs": 3803
+        },
+        "runtime-manifest": {
+          "startedMs": 3935,
+          "durationMs": 1
+        },
+        "dsh-tree": {
+          "startedMs": 3936,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 3937,
+          "durationMs": 0
+        },
+        "profile": {
+          "startedMs": 3937,
+          "durationMs": 39
+        },
+        "profile-resolution": {
+          "startedMs": 3976,
+          "durationMs": 1
+        },
+        "plugins": {
+          "startedMs": 3977,
+          "durationMs": 10315
+        },
+        "client-graph": {
+          "startedMs": 14292,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 14294,
+          "durationMs": 656
+        },
+        "ready": {
+          "startedMs": 14950
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      }
+    },
+    {
+      "status": "passed",
+      "coldStartId": "1db79368-2df1-4213-8c24-046857479646",
+      "elapsedMs": 18183.802292,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "metricsColdStartId": "1db79368-2df1-4213-8c24-046857479646",
+      "stage": "ready",
+      "bootId": "1cf1320e-71ba-4ee6-b6ab-61efd1be557e",
+      "nodeToFrontendMs": 17207,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 125
+        },
+        "runtime-install": {
+          "startedMs": 126,
+          "durationMs": 3654
+        },
+        "runtime-manifest": {
+          "startedMs": 3780,
+          "durationMs": 2
+        },
+        "dsh-tree": {
+          "startedMs": 3782,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 3783,
+          "durationMs": 1
+        },
+        "profile": {
+          "startedMs": 3784,
+          "durationMs": 43
+        },
+        "profile-resolution": {
+          "startedMs": 3827,
+          "durationMs": 1
+        },
+        "plugins": {
+          "startedMs": 3828,
+          "durationMs": 10058
+        },
+        "client-graph": {
+          "startedMs": 13886,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 13888,
+          "durationMs": 747
+        },
+        "ready": {
+          "startedMs": 14635
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      }
+    },
+    {
+      "status": "passed",
+      "coldStartId": "344e4a57-11ea-40aa-b2b5-fd938c88b3b1",
+      "elapsedMs": 18076.587457999995,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "metricsColdStartId": "344e4a57-11ea-40aa-b2b5-fd938c88b3b1",
+      "stage": "ready",
+      "bootId": "8e360c38-4e37-4bea-962b-e9bb0d6376fa",
+      "nodeToFrontendMs": 16994,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 121
+        },
+        "runtime-install": {
+          "startedMs": 122,
+          "durationMs": 6950
+        },
+        "runtime-manifest": {
+          "startedMs": 7072,
+          "durationMs": 3
+        },
+        "dsh-tree": {
+          "startedMs": 7075,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 7076,
+          "durationMs": 1
+        },
+        "profile": {
+          "startedMs": 7077,
+          "durationMs": 61
+        },
+        "profile-resolution": {
+          "startedMs": 7138,
+          "durationMs": 2
+        },
+        "plugins": {
+          "startedMs": 7140,
+          "durationMs": 6797
+        },
+        "client-graph": {
+          "startedMs": 13937,
+          "durationMs": 2
+        },
+        "authentication": {
+          "startedMs": 13939,
+          "durationMs": 772
+        },
+        "ready": {
+          "startedMs": 14711
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      }
+    },
+    {
+      "status": "passed",
+      "coldStartId": "e4093025-d3e6-40e5-a1ba-00dcdefe5ee5",
+      "elapsedMs": 21800.423167,
+      "frontendReady": true,
+      "manualReconnect": false,
+      "processStopped": true,
+      "processStarted": true,
+      "metricsColdStartId": "e4093025-d3e6-40e5-a1ba-00dcdefe5ee5",
+      "stage": "ready",
+      "bootId": "eb93f525-7517-42e6-b39e-16a0a5d7c3ce",
+      "nodeToFrontendMs": 20665,
+      "stages": {
+        "compat": {
+          "startedMs": 1,
+          "durationMs": 121
+        },
+        "runtime-install": {
+          "startedMs": 122,
+          "durationMs": 6654
+        },
+        "runtime-manifest": {
+          "startedMs": 6776,
+          "durationMs": 3
+        },
+        "dsh-tree": {
+          "startedMs": 6779,
+          "durationMs": 1
+        },
+        "home": {
+          "startedMs": 6780,
+          "durationMs": 1
+        },
+        "profile": {
+          "startedMs": 6781,
+          "durationMs": 60
+        },
+        "profile-resolution": {
+          "startedMs": 6841,
+          "durationMs": 1
+        },
+        "plugins": {
+          "startedMs": 6842,
+          "durationMs": 10811
+        },
+        "client-graph": {
+          "startedMs": 17653,
+          "durationMs": 1
+        },
+        "authentication": {
+          "startedMs": 17654,
+          "durationMs": 757
+        },
+        "ready": {
+          "startedMs": 18411
+        }
+      },
+      "runtime": {
+        "node": "v24.2.0",
+        "platform": "openharmony",
+        "arch": "arm64"
+      }
+    }
+  ]
+}

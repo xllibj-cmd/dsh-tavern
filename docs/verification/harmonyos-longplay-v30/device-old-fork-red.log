@@ -1,0 +1,31 @@
+✔ rejection occurs before native prompt admission and leaves the original request untouched (0.496125ms)
+✔ admitted prompt preserves receiver and exact identity; disposer never clobbers another adapter (0.111625ms)
+✔ pinned Gateway created and called before injection dynamically looks up the later rejecting prompt (42.452292ms)
+✔ pinned ctx.inject also installs admission when NativeController is provided after Gateway (2.43275ms)
+✔ pinned Gateway reads the current instance prompt on each call, including after restoration (2.147042ms)
+✔ pinned index admission must preserve the native prompt cancellation argument on allowed calls (2.324ms)
+✖ 手机拒绝宿主旧原生fork入口，卸载适配器恢复原行为 (0.320584ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 6
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 235.275292
+
+✖ failing tests:
+
+test at tests/host-dialogue-admission.test.mjs:122:1
+✖ 手机拒绝宿主旧原生fork入口，卸载适配器恢复原行为 (0.320584ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async TestContext.<anonymous> (file:///Users/xlibj/Documents/DSH%20Tavern/tests/host-dialogue-admission.test.mjs:125:2)
+      at async Test.run (node:internal/test_runner/test:1389:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: /MOBILE_FORK_PROTOCOL_REQUIRED/,
+    operator: 'rejects',
+    diff: 'simple'
+  }

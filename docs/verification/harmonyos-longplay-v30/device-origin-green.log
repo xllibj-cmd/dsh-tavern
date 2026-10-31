@@ -1,0 +1,11 @@
+✔ OHOS正常库和固定隔离库分别使用稳定且不同的回环端口 (1.2035ms)
+✔ OHOS未知根目录或嵌套伪造隔离命名空间拒绝，不回退随机origin (0.212833ms)
+✔ 启动器使用稳定origin选择且原生实际提取模块 (4.617209ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 83.934541

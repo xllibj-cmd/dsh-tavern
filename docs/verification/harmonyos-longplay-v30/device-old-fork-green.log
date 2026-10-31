@@ -1,0 +1,16 @@
+✔ rejection occurs before native prompt admission and leaves the original request untouched (0.553458ms)
+✔ admitted prompt preserves receiver and exact identity; disposer never clobbers another adapter (0.115167ms)
+✔ pinned Gateway created and called before injection dynamically looks up the later rejecting prompt (32.505792ms)
+✔ pinned ctx.inject also installs admission when NativeController is provided after Gateway (2.695792ms)
+✔ pinned Gateway reads the current instance prompt on each call, including after restoration (2.208ms)
+✔ pinned index admission must preserve the native prompt cancellation argument on allowed calls (2.341042ms)
+✔ 手机拒绝宿主旧原生fork入口，卸载适配器恢复原行为 (0.1215ms)
+✔ 手机隐藏桌面旧分叉按钮，仅保留持久分支入口 (0.294959ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 233.950833

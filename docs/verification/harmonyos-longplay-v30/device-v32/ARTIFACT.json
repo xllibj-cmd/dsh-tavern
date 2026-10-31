@@ -1,0 +1,79 @@
+{
+  "sourceRevision": "37a0ee983b0e56c8c4b4758cc502bddcd512f2b9",
+  "runtimeSequence": 32,
+  "runtimeDirectory": "dsh-tavern-runtime-v32-31eb5ed0",
+  "hap": "/Users/xlibj/Documents/DSH Tavern/output/harmonyos-toolchain/daily-v32/dsh-tavern-37a0ee98-v32-signed.hap",
+  "hapSha256": "1fa599e9ee51b758ae4cc8abb540e62705aad463a0907d950e24483f769c5138",
+  "publicCertificateChainSha256": "3a2ce5ecda42075b6caa19d52341c72e3b76ec3972752b7ade6fec97eb92b4b8",
+  "sameCertificateChainAsV29": true,
+  "signatureVerified": true,
+  "bootstrapAndBytecodeVerified": true,
+  "installed": true,
+  "lastConfirmedInstalled": "v32",
+  "installationAttempt": "retry confirmed; earlier USB Offline retained",
+  "stageComplete": false,
+  "tests": {
+    "related": {
+      "passed": 117,
+      "failed": 0,
+      "skipped": 0
+    },
+    "finalHostAndOrigin": {
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    "faultDomain": {
+      "passed": 177,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "intermediateEvidenceOnly": {
+    "v31r2IsolatedReadyMs": 54698.392583,
+    "v31r2InstallPlusIsolatedReadyMs": 75770.141458,
+    "v31r2FiveHotOpensMs": [
+      872.188584,
+      715.79375,
+      722.468708,
+      672.428959,
+      655.251916
+    ],
+    "source3568FileHashesUnchangedByFork": true,
+    "originRecoveryFailureReproduced": true
+  },
+  "pending": [
+    "同机完整逐持久边界故障矩阵：对话提交/投影、压缩/恢复、卡书应用、备份导入/取消/重复、管理索引/冲突、分支发布中断"
+  ],
+  "isolatedFirstReadyMs": 56244.421917,
+  "coverInstallMs": 19321.676709,
+  "installPlusIsolatedReadyMs": 75566.09862599999,
+  "normalUpgradeReadyMs": 50093.835958,
+  "normalFiveColdStartsMs": [
+    18978.247834,
+    18608.868541,
+    18183.802292,
+    18076.587457999995,
+    21800.423167
+  ],
+  "fiveColdStartsAccepted": true,
+  "allFiveFullValidationConfirmed": true,
+  "normalInspectorExposed": false,
+  "isolatedFiveHotOpensMs": [
+    711.8025419999904,
+    764.7980000000098,
+    870.9624170000025,
+    890.2877920000028,
+    676.0132500000036
+  ],
+  "isolatedHotOpensAccepted": true,
+  "requestIdentityRestartVerified": true,
+  "humanRegression": {
+    "source": "user confirmation in this chat",
+    "oldCardsWorldbooksHistoryDrafts": true,
+    "fullscreenRotationKeyboardDiagnosticsReturn": true,
+    "originalThreeDrinkLauncherIcon": true,
+    "realModelMessageRequested": false
+  },
+  "normalLibraryLeftRunning": true
+}
