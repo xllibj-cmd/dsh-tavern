@@ -15,6 +15,14 @@
 			React.useEffect(function () { tavernSessionModes.listeners.add(setValues); return function () { tavernSessionModes.listeners.delete(setValues); }; }, []);
 			return values[sessionId] || "";
 		}
+        // The SDK adapter subscribes before mounting chat seats. This registry is
+        // presentation-only. Keep unknown phone sessions capped while membership
+        // loads, so a late session list cannot cause a full-history first paint.
+        if (TAVERN_HARMONY_BASIC) globalThis.__DSH_TAVERN_MOBILE_CHAT_WINDOW__ = Object.freeze({
+            enabled: sessionId => !tavernSessionModes.values[sessionId] || isPlayMode(tavernSessionModes.values[sessionId]),
+            subscribe: notify => { tavernSessionModes.listeners.add(notify); return () => tavernSessionModes.listeners.delete(notify); }
+        });
+
 		function escapeOpeningPreviewText(value) {
 			return String(value || "")
 				.replace(/&/g, "&amp;")

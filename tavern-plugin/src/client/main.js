@@ -950,6 +950,7 @@ window.__ModuleLoader__.load({
         const historyFromSessions = new Map();
         const historyLoads = new Map();
         function requestOlderHistory(sessionId, windowFrom) {
+            if (TAVERN_HARMONY_BASIC) return Promise.resolve(); // Earlier prose belongs to the bounded reader, never widen chat.
             if(historyLoads.has(sessionId))return historyLoads.get(sessionId);
             const current=historyFromSessions.get(sessionId);
             historyFromSessions.set(sessionId,Math.max(0,Math.min(current ?? windowFrom,windowFrom)-TAVERN_HISTORY_PAGE));
@@ -1068,7 +1069,9 @@ window.__ModuleLoader__.load({
 
 // @include features/turn-history.js
 
+// @include features/storage-migration.js
 // @include features/mobile-history.js
+// @include features/mobile-fork.js
 // @include features/play-controls.js
 
 // @include features/request-context.js

@@ -2966,6 +2966,7 @@ window.__ModuleLoader__.load({
         const historyFromSessions = new Map();
         const historyLoads = new Map();
         function requestOlderHistory(sessionId, windowFrom) {
+            if (TAVERN_HARMONY_BASIC) return Promise.resolve(); // Earlier prose belongs to the bounded reader, never widen chat.
             if(historyLoads.has(sessionId))return historyLoads.get(sessionId);
             const current=historyFromSessions.get(sessionId);
             historyFromSessions.set(sessionId,Math.max(0,Math.min(current ?? windowFrom,windowFrom)-TAVERN_HISTORY_PAGE));
@@ -3609,6 +3610,14 @@ window.__ModuleLoader__.load({
 			React.useEffect(function () { tavernSessionModes.listeners.add(setValues); return function () { tavernSessionModes.listeners.delete(setValues); }; }, []);
 			return values[sessionId] || "";
 		}
+        // The SDK adapter subscribes before mounting chat seats. This registry is
+        // presentation-only. Keep unknown phone sessions capped while membership
+        // loads, so a late session list cannot cause a full-history first paint.
+        if (TAVERN_HARMONY_BASIC) globalThis.__DSH_TAVERN_MOBILE_CHAT_WINDOW__ = Object.freeze({
+            enabled: sessionId => !tavernSessionModes.values[sessionId] || isPlayMode(tavernSessionModes.values[sessionId]),
+            subscribe: notify => { tavernSessionModes.listeners.add(notify); return () => tavernSessionModes.listeners.delete(notify); }
+        });
+
 		function escapeOpeningPreviewText(value) {
 			return String(value || "")
 				.replace(/&/g, "&amp;")
@@ -13858,7 +13867,7 @@ function bindTavernFontZoom(node, win) {
 					const projection = settled && ownsTurn ? tavernProjectionForTurn(liveState.view, storyTurn) : null;
 					const latestProjectionTurn = tavernLatestProjectionTurn(liveState.view);
                 React.useEffect(function () {
-                    if(!historyNode.current || !currentView?.historyWindow || !ownsTurn || projection || storyTurn<=0 || storyTurn>=tavernLatestProjectionTurn(currentView))return;
+                    if(TAVERN_HARMONY_BASIC || !historyNode.current || !currentView?.historyWindow || !ownsTurn || projection || storyTurn<=0 || storyTurn>=tavernLatestProjectionTurn(currentView))return;
                     const observer = new IntersectionObserver(entries=>{
                         if(entries.some(entry=>entry.isIntersecting)) {
                             observer.disconnect();
@@ -13902,7 +13911,7 @@ function bindTavernFontZoom(node, win) {
 				const sceneAnchors = (illustration && sceneAnchor ? [{ id: "scene-illustration", anchor: sceneAnchor, render: function () { return illustration; } }] : [])
 					.concat(extraPictures.filter(function (picture) { return picture.anchor; }).map(function (picture) { return { id: picture.id, anchor: picture.anchor, render: function () { return picture.node; } }; }));
 				const pluginText = playView ? createTavernPluginTextContext({ items: pluginMedia.items, extras: sceneAnchors, sessionId: props.sessionId, turn: storyTurn, streaming: data.status === "running" }) : null;
-                const rendered = sessionTransitioning ? [React.createElement("div", { key: "switching", className: "dsh-tavern-session-switching", role: "status" }, "正在完成游戏初始化…")] : waitingForHistory ? [React.createElement("div", {key:"history",role:"status"}, "正在读取历史内容…")] : renderTavernAssistantBlocks({
+                const rendered = sessionTransitioning ? [React.createElement("div", { key: "switching", className: "dsh-tavern-session-switching", role: "status" }, "正在完成游戏初始化…")] : waitingForHistory ? [React.createElement("div", {key:"history",role:"status"}, TAVERN_HARMONY_BASIC ? "此轮不在当前游玩窗口，请从本局设置的历史阅读查看前文。" : "正在读取历史内容…")] : renderTavernAssistantBlocks({
 					blocks: data.blocks,
 					streaming: data.status === "running",
 					interrupted: data.status === "interrupted",
@@ -19798,8 +19807,63 @@ function createMobileConversationLibraryComponent(React, call, client) {
 			};
 		}
 
+// Shared explicit migration surface. Mounting only queries status; never migrates.
+function createStorageMigrationComponent(React, call, options) {
+ return function TavernStorageMigration(props) {
+            const lifetime = React.useRef(0), acting = React.useRef(false), currentBusy = React.useRef(props.busy);
+            currentBusy.current = props.busy;
+            React.useEffect(() => { lifetime.current++; return () => { lifetime.current++; }; }, [props.sessionId]);
+            const [state, setState] = React.useState(null);
+            const [error, setError] = React.useState("");
+            const [started, setStarted] = React.useState(false);
+            const [requestBusy, setRequestBusy] = React.useState(false);
+            const [refresh, setRefresh] = React.useState(0);
+            React.useEffect(function () {
+                let disposed = false, timer;
+                async function read() {
+                    try {
+                        const next = await call("getStorageMigration", {sessionId:props.sessionId});
+                        if (disposed) return;
+                        setState(next); setError("");
+                        if (next.phase === "running") timer = setTimeout(read, 1000);
+                        else if (next.phase === "completed" && started) options.invalidate?.(props.sessionId);
+                    } catch (err) { if (!disposed) setError(String(err.message || err)); }
+                }
+                read();
+                return function () { disposed = true; clearTimeout(timer); };
+            }, [props.sessionId, refresh, started]);
+            async function migrate() {
+                if (acting.current || requestBusy || props.busy || state?.phase === "running") return;
+                acting.current = true;
+                const ticket = lifetime.current;
+                setRequestBusy(true); setError("");
+                try {
+                    if (!await options.confirm("确认迁移本局旧存档？大存档读取、转换和校验可能耗时，期间请勿关闭或重启酒馆。旧文件和历史版本保留，不删除旧数据；迁移后新进度仅写入新版存档。此操作不会调用模型。")) return;
+                    if (ticket !== lifetime.current || currentBusy.current) return;
+                    await call("migrateStorage", {sessionId:props.sessionId});
+                    if (ticket !== lifetime.current) return;
+                    setStarted(true); setRefresh(value => value + 1);
+                } catch (err) { if (ticket === lifetime.current) setError(String(err.message || err)); }
+                finally { acting.current = false; if (ticket === lifetime.current) setRequestBusy(false); }
+            }
+            if (!state && !error || state?.format === "native" && !started) return null;
+            const h = React.createElement;
+            const busy = requestBusy || state?.phase === "running";
+            const complete = state?.format === "native" && state.phase === "completed";
+            const stage = {reading:"正在读取旧存档…",converting:"正在转换并读回存档…",verifying:"正在校验并切换存档…"}[state?.stage] || "正在迁移…";
+            return h("section", {className:"dsh-tavern-status-section", "aria-label":"存档格式"},
+                h("div", {className:"dsh-tavern-status-label"}, "存档格式"),
+                h("div", {className:"dsh-tavern-status-empty"}, complete ? "已迁移为新版存档，旧文件和历史版本已保留。" : "本局使用旧格式。迁移后使用新版存储，剧情、变量和历史版本保留。旧文件也会保留，但不包含迁移后的新进度。"),
+                busy ? h("div", {role:"status"}, stage + " 大存档可能需要较长时间，暂时不要关闭或重启酒馆。") : null,
+                error || state?.phase === "failed" ? h("div", {className:"dsh-card-error",role:"alert"}, error || state.error) : null,
+                !state ? h("button", {className:"dsh-tavern-btn",onClick:()=>setRefresh(value=>value+1)}, "重新检查存档格式") :
+                !complete ? h("button", {type:"button",className:"dsh-tavern-btn",disabled:busy || props.busy,onClick:migrate}, busy ? "迁移中…" : error || state.phase === "failed" ? "重试迁移" : "迁移旧存档") : null,
+                !busy && props.busy && !complete ? h("div", {className:"dsh-tavern-status-empty"}, "请等待本轮游玩和后台结算完成后再迁移。") : null
+            );
+        };
+}
 // A plain-text, bounded reading surface. No Markdown/HTML execution or model calls.
-function createMobileHistoryReaderComponent(React, call) {
+function createMobileHistoryReaderComponent(React, call, StorageMigration) {
  const h = React.createElement;
  return function MobileHistoryReader(props) {
   const [open,setOpen]=React.useState(false), [page,setPage]=React.useState(null);
@@ -19873,6 +19937,7 @@ function createMobileHistoryReaderComponent(React, call) {
   }
   return h("section",{className:"dsh-local-section","aria-label":"历史阅读与搜索"},
    h("h3",null,"历史阅读与搜索"),
+   h("p",null,"普通聊天仅显示最新40个消息节点；前文在此分页阅读，不会扩展聊天窗口。"),
    h("button",{className:"dsh-tavern-btn",disabled:busy&&!open,onClick:open?()=>{epoch.current++;setOpen(false);setBusy(false);}:start},open?"关闭历史阅读":"打开历史阅读"),
    open?h(React.Fragment,null,
     h("p",null,"纯文本分页阅读，不调用模型。搜索仅覆盖本局已保存正文。"),
@@ -19894,13 +19959,162 @@ function createMobileHistoryReaderComponent(React, call) {
     notice?h("p",{role:"status"},notice):null,
     busy?h("p",{role:"status"},"读取中…"):null,
     error?h("div",{role:"alert"},error.includes("MIGRATION_REQUIRED")?"此旧局需要先完成存储迁移；旧数据未修改。":error,
+     error.includes("MIGRATION_REQUIRED") && StorageMigration ? h(StorageMigration,{key:props.sessionId,sessionId:props.sessionId,busy:props.busy}) : null,
      h("button",{className:"dsh-tavern-btn",disabled:busy,onClick:start},"刷新阅读窗口")):null
    ):null);
  };
 }
+// Phone story forks: preview is read-only; only explicit confirmation commits.
+// This module deliberately has no navigation, generation, or desktop RPC seam.
+function createMobileForkComponent(React, call, storage) {
+ const h = React.createElement;
+ const prefix = 'dsh-tavern.mobile-fork.v1:';
+ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+ const terminal = fork => fork?.phase === 'completed' || fork?.phase === 'failed';
+ const phases = { received: '已登记', staged: '已暂存', publishing: '发布中', completed: '已完成', failed: '已失败' };
+ const initial = sessionId => ({ sessionId, turns: null, turn: '', preview: null, records: [], results: {}, busy: false, storageReady: false, notice: '', error: '' });
+ const store = () => storage === undefined ? globalThis.localStorage : storage;
+ const key = sessionId => prefix + encodeURIComponent(sessionId);
+ function readRecords(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 160) throw Error('请选择有效的剧情会话。');
+  const text = store().getItem(key(sessionId));
+  if (text === null) return [];
+  let records;
+  try { records = JSON.parse(text); } catch (_) { throw Error('分支请求记录损坏，请保留数据，不要覆盖。'); }
+  const seen = new Set();
+  if (!Array.isArray(records) || records.some(record => {
+   if (!record || Object.keys(record).sort().join() !== 'requestId,sessionId,ticket' ||
+       !uuid.test(record.requestId) || record.sessionId !== sessionId ||
+       typeof record.ticket !== 'string' || !record.ticket || record.ticket.length > 160 || seen.has(record.requestId)) return true;
+   seen.add(record.requestId); return false;
+  })) throw Error('分支请求记录损坏，请保留数据，不要覆盖。');
+  return records;
+ }
+ return function MobileFork(props) {
+  const [state, setState] = React.useState(() => initial(props.sessionId));
+  const currentProps = React.useRef(props), active = React.useRef(null), notified = React.useRef(new Set());
+  currentProps.current = props;
+  // Hide the previous session's state during the render before effect cleanup.
+  const view = state.sessionId === props.sessionId ? state : initial(props.sessionId);
+  React.useEffect(() => {
+   active.current = null;
+   const next = initial(props.sessionId);
+   try { next.records = readRecords(props.sessionId); next.storageReady = true; }
+   catch (_) { next.error = '分支请求存储不可用或记录损坏；请保留数据，读取持久请求后再操作。'; }
+   setState(next);
+   return () => { active.current = null; };
+  }, [props.sessionId]);
+  async function act(work) {
+   if (active.current) return;
+   const operation = { sessionId: props.sessionId };
+   active.current = operation;
+   const current = () => active.current === operation && currentProps.current.sessionId === operation.sessionId;
+   const patch = value => {
+    if (current()) setState(previous => previous.sessionId === operation.sessionId ? { ...previous, ...value } : previous);
+   };
+   patch({ busy: true, error: '', notice: '' });
+   try { await work({ sessionId: operation.sessionId, current, patch }); }
+   catch (err) {
+    // Do not echo arbitrary transport/server messages (which can contain data).
+    const known = /^MOBILE_FORK_[A-Z_]+$/.test(err?.code || err?.message || '') ? (err.code || err.message) : '';
+    patch({ error: known ? '分支操作未完成（' + known + '）。已提交请求请核对原身份；未提交请重新预览。' : '操作未完成或响应丢失。已提交请求只能核对原身份；存储不可用时不会提交。' });
+   } finally {
+    if (current()) { patch({ busy: false }); active.current = null; }
+   }
+  }
+  function outstanding(records) { return records.some(record => !terminal(view.results[record.requestId])); }
+  async function accept(result, request, context) {
+   if (!context.current()) return;
+   if (result === null || result?.fork === null) {
+    context.patch({ results: { ...view.results, [request.requestId]: null }, notice: '原请求尚无服务端记录；保留原身份继续核对，不会重新提交或换新身份。' });
+    return;
+   }
+   const fork = result?.fork;
+   if (!fork || fork.requestId !== request.requestId || !Object.hasOwn(phases, fork.phase)) throw Error('MOBILE_FORK_RESPONSE');
+   context.patch({ results: { ...view.results, [request.requestId]: fork }, preview: null,
+    notice: fork.phase === 'completed' ? '到会话库打开新局' : fork.phase === 'failed' ? '原请求已失败；请重新预览，再以新身份确认创建。' : '原请求待确认；核对只读状态，显式恢复才会补完原请求。',
+    error: fork.phase === 'failed' ? '分支失败' + (/^MOBILE_FORK_[A-Z_]+$/.test(fork.errorCode || '') ? '（' + fork.errorCode + '）' : '') + '；原局未由此界面修改。' : '' });
+   if (fork.phase === 'completed' && !notified.current.has(request.requestId)) {
+    notified.current.add(request.requestId);
+    // Optional completion notification only. No implicit selection or send.
+    try { await currentProps.current.onCreated?.(fork); }
+    catch (_) { context.patch({ error: '分支已完成，但完成通知失败；请到会话库查看，不要重新提交。' }); }
+   }
+  }
+  function list() { return act(async context => {
+   context.patch({ preview: null, turns: null, turn: '' });
+   const result = await call('listMobileForkTargets', { sessionId: context.sessionId });
+   if (!context.current()) return;
+   if (result?.requiresInheritedHistoryReadOnly !== true || !Array.isArray(result.turns) || result.turns.some(row => !Number.isSafeInteger(row.turn) || row.turn < 1) || new Set(result.turns.map(row => row.turn)).size !== result.turns.length) throw Error('MOBILE_FORK_TARGETS');
+   context.patch({ turns: result.turns, turn: result.turns.length ? String(result.turns[0].turn) : '' });
+  }); }
+  function preview() { return act(async context => {
+   context.patch({ preview: null });
+   const turn = Number(view.turn);
+   if (!view.turns?.some(row => row.turn === turn)) throw Error('MOBILE_FORK_TURN');
+   const result = await call('prepareMobileFork', { sessionId: context.sessionId, turn });
+   if (!context.current()) return;
+   if (typeof result?.ticket !== 'string' || !result.ticket || result.ticket.length > 160 || result.target?.sessionId !== context.sessionId ||
+       result.summary?.turn !== turn || result.summary.requiresInheritedHistoryReadOnly !== true ||
+       !Number.isSafeInteger(result.summary.messageCount) || result.summary.messageCount < 0 || typeof result.summary.title !== 'string') throw Error('MOBILE_FORK_PREVIEW');
+   context.patch({ preview: { ticket: result.ticket, summary: result.summary } });
+  }); }
+  function commit() { return act(async context => {
+   if (!view.preview || !view.storageReady) return;
+   const records = readRecords(context.sessionId);
+   context.patch({ records });
+   if (outstanding(records)) throw Error('MOBILE_FORK_PENDING');
+   const requestId = globalThis.crypto.randomUUID();
+   if (!uuid.test(requestId) || records.some(record => record.requestId === requestId)) throw Error('MOBILE_FORK_IDENTITY');
+   const request = { requestId, sessionId: context.sessionId, ticket: view.preview.ticket };
+   const next = [...records, request], encoded = JSON.stringify(next);
+   // No await between reading and appending; never remove terminal identities.
+   // Only this session's dedicated key is touched; no localStorage enumeration.
+   store().setItem(key(context.sessionId), encoded);
+   context.patch({ records: next, preview: null });
+   if (store().getItem(key(context.sessionId)) !== encoded) throw Error('MOBILE_FORK_STORAGE');
+   await accept(await call('commitMobileFork', { sessionId: context.sessionId, request }), request, context);
+  }); }
+  function lookup(request, recover = false) { return act(async context => {
+   // Identity always comes from the durable outbox, never from a new preview.
+   const records = readRecords(context.sessionId), saved = records.find(row => row.requestId === request.requestId);
+   context.patch({ records, storageReady: true });
+   if (!saved) throw Error('MOBILE_FORK_IDENTITY');
+   await accept(await call(recover ? 'recoverMobileFork' : 'queryMobileFork', { sessionId: context.sessionId, requestId: saved.requestId }), saved, context);
+  }); }
+  const pending = outstanding(view.records);
+  const button = (label, onClick, disabled = false) => h('button', { type: 'button', className: 'dsh-tavern-btn', disabled: view.busy || disabled, onClick }, label);
+  return h('section', { role: 'region', 'aria-label': '手机剧情分支', style: { padding: '8px 12px', overflowWrap: 'anywhere' } },
+   h('h3', null, '剧情分支'),
+   h('p', null, '分支前历史只读；不改原局；不自动请求模型。完成后由你到会话库打开新局。'),
+   button('选择分支轮次', list, !props.sessionId || pending),
+   button('读取持久请求', () => act(async context => { const records = readRecords(context.sessionId); context.patch({ records, storageReady: true }); })),
+   view.turns ? h(React.Fragment, null,
+    view.turns.length ? h('label', null, '分支轮次', h('select', { 'aria-label': '分支轮次', value: view.turn, disabled: view.busy || pending,
+     onChange: event => setState(previous => ({ ...previous, turn: event.target.value, preview: null, error: '', notice: '' })) },
+    view.turns.map(row => h('option', { key: row.turn, value: String(row.turn) }, '第' + row.turn + '轮' + (Number.isSafeInteger(row.messageCount) ? ' · ' + row.messageCount + '条消息' : ''))))) : h('p', null, '暂无可分支的已完成轮次。'),
+    button('预览分支', preview, !view.turn || pending)) : null,
+   view.preview ? h('div', { role: 'region', 'aria-label': '分支预览' },
+    h('p', null, '第' + view.preview.summary.turn + '轮 · ' + view.preview.summary.messageCount + '条消息'),
+    h('p', null, view.preview.summary.title || '未命名对话'),
+    h('p', null, '分支前历史只读；不改原局；不自动请求。确认后仅创建新局，不自动切换或发送。'),
+    button('确认创建分支', commit, pending || !view.storageReady)) : null,
+   view.records.length ? h('div', { role: 'region', 'aria-label': '持久分支请求' },
+    h('p', null, '保留全部请求身份。响应丢失只能核对原请求；不会自动重发。'),
+    view.records.map(request => h('div', { key: request.requestId, 'data-fork-request': request.requestId },
+     h('p', null, request.requestId + ' · ' + (phases[view.results[request.requestId]?.phase] || '待核对')),
+     button('核对原请求', () => lookup(request)),
+     button('显式恢复原请求', () => lookup(request, true), terminal(view.results[request.requestId]))))) : null,
+   view.busy ? h('p', { role: 'status' }, '处理中…') : null,
+   view.notice ? h('p', { role: 'status' }, view.notice) : null,
+   view.error ? h('p', { role: 'alert' }, view.error) : null);
+ };
+}
 		function createPlayControlsFeatureModule() {
 			const historyProjection = createTurnHistoryProjection();
-            const MobileHistoryReader = createMobileHistoryReaderComponent(React, (method, args) => rpc(method, args, args.sessionId));
+            const TavernStorageMigration = createStorageMigrationComponent(React, (method, args) => rpc(method, args, args.sessionId), { confirm: askTavernConfirm, invalidate: sessionId => liveTavernView.invalidate(sessionId) });
+            const MobileFork = createMobileForkComponent(React, (method, args) => rpc(method, args, args.sessionId));
+            const MobileHistoryReader = createMobileHistoryReaderComponent(React, (method, args) => rpc(method, args, args.sessionId), TavernStorageMigration);
 			function TavernConversationExportAction(props) {
                 // The header only needs session membership. Building a complete
                 // Tavern view here delays the button behind templates and history.
@@ -20386,50 +20600,7 @@ function createMobileHistoryReaderComponent(React, call) {
 			            h("p", { className: "dsh-script-nav-hint" }, "可填 100–10000，下一轮生效，已读到的位置不变。")) : null);
 			}
 
-        function TavernStorageMigration(props) {
-            const [state, setState] = React.useState(null);
-            const [error, setError] = React.useState("");
-            const [started, setStarted] = React.useState(false);
-            const [requestBusy, setRequestBusy] = React.useState(false);
-            const [refresh, setRefresh] = React.useState(0);
-            React.useEffect(function () {
-                let disposed = false, timer;
-                async function read() {
-                    try {
-                        const next = await rpc("getStorageMigration", {}, props.sessionId);
-                        if (disposed) return;
-                        setState(next); setError("");
-                        if (next.phase === "running") timer = setTimeout(read, 1000);
-                        else if (next.phase === "completed" && started) liveTavernView.invalidate(props.sessionId);
-                    } catch (err) { if (!disposed) setError(String(err.message || err)); }
-                }
-                read();
-                return function () { disposed = true; clearTimeout(timer); };
-            }, [props.sessionId, refresh, started]);
-            async function migrate() {
-                if (requestBusy || state?.phase === "running") return;
-                setRequestBusy(true); setError("");
-                try {
-                    await rpc("migrateStorage", {}, props.sessionId);
-                    setStarted(true); setRefresh(value => value + 1);
-                } catch (err) { setError(String(err.message || err)); }
-                finally { setRequestBusy(false); }
-            }
-            if (!state && !error || state?.format === "native" && !started) return null;
-            const h = React.createElement;
-            const busy = requestBusy || state?.phase === "running";
-            const complete = state?.format === "native" && state.phase === "completed";
-            const stage = {reading:"正在读取旧存档…",converting:"正在转换并读回存档…",verifying:"正在校验并切换存档…"}[state?.stage] || "正在迁移…";
-            return h("section", {className:"dsh-tavern-status-section", "aria-label":"存档格式"},
-                h("div", {className:"dsh-tavern-status-label"}, "存档格式"),
-                h("div", {className:"dsh-tavern-status-empty"}, complete ? "已迁移为新版存档，旧文件和历史版本已保留。" : "本局使用旧格式。迁移后使用新版存储，剧情、变量和历史版本保留。旧文件也会保留，但不包含迁移后的新进度。"),
-                busy ? h("div", {role:"status"}, stage + " 大存档可能需要较长时间，暂时不要关闭或重启酒馆。") : null,
-                error || state?.phase === "failed" ? h("div", {className:"dsh-card-error",role:"alert"}, error || state.error) : null,
-                !state ? h("button", {className:"dsh-tavern-btn",onClick:()=>setRefresh(value=>value+1)}, "重新检查存档格式") :
-                !complete ? h("button", {type:"button",className:"dsh-tavern-btn",disabled:busy || props.busy,onClick:migrate}, busy ? "迁移中…" : state.phase === "failed" ? "重试迁移" : "迁移旧存档") : null,
-                !busy && props.busy && !complete ? h("div", {className:"dsh-tavern-status-empty"}, "请等待本轮游玩和后台结算完成后再迁移。") : null
-            );
-        }
+
 
 			function TavernStatusPanel(props) {
 				const [designRemoving, setDesignRemoving] = React.useState("");
@@ -21340,6 +21511,7 @@ function createMobileHistoryReaderComponent(React, call) {
                         h(UserPreferenceProfileTab, { key: owner + ":profile", scope: { sessionId: owner }, conversationOnly: true }),
                         h(TavernStatusBarSetting, { key: owner + ":status", sessionId: owner })),
                     TAVERN_HARMONY_BASIC ? h(MobileHistoryReader, { key: owner + ":history", sessionId: owner }) : null,
+                    TAVERN_HARMONY_BASIC ? h(MobileFork, { key: owner + ":fork", sessionId: owner }) : null,
                     TAVERN_HARMONY_BASIC ? h(TavernConversationGenerationSettings, { key: owner + ":generation", sessionId: owner }) : null,
                     h(TavernConversationBackgroundModel, { key: owner, sessionId: owner }),
                     h("details", { className: "dsh-local-advanced" }, h("summary", null, "高级"),

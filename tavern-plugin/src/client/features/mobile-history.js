@@ -1,5 +1,5 @@
 // A plain-text, bounded reading surface. No Markdown/HTML execution or model calls.
-function createMobileHistoryReaderComponent(React, call) {
+function createMobileHistoryReaderComponent(React, call, StorageMigration) {
  const h = React.createElement;
  return function MobileHistoryReader(props) {
   const [open,setOpen]=React.useState(false), [page,setPage]=React.useState(null);
@@ -73,6 +73,7 @@ function createMobileHistoryReaderComponent(React, call) {
   }
   return h("section",{className:"dsh-local-section","aria-label":"历史阅读与搜索"},
    h("h3",null,"历史阅读与搜索"),
+   h("p",null,"普通聊天仅显示最新40个消息节点；前文在此分页阅读，不会扩展聊天窗口。"),
    h("button",{className:"dsh-tavern-btn",disabled:busy&&!open,onClick:open?()=>{epoch.current++;setOpen(false);setBusy(false);}:start},open?"关闭历史阅读":"打开历史阅读"),
    open?h(React.Fragment,null,
     h("p",null,"纯文本分页阅读，不调用模型。搜索仅覆盖本局已保存正文。"),
@@ -94,6 +95,7 @@ function createMobileHistoryReaderComponent(React, call) {
     notice?h("p",{role:"status"},notice):null,
     busy?h("p",{role:"status"},"读取中…"):null,
     error?h("div",{role:"alert"},error.includes("MIGRATION_REQUIRED")?"此旧局需要先完成存储迁移；旧数据未修改。":error,
+     error.includes("MIGRATION_REQUIRED") && StorageMigration ? h(StorageMigration,{key:props.sessionId,sessionId:props.sessionId,busy:props.busy}) : null,
      h("button",{className:"dsh-tavern-btn",disabled:busy,onClick:start},"刷新阅读窗口")):null
    ):null);
  };
