@@ -69,6 +69,9 @@ test('真实HTTP与JSONL原生存储：分支提交、可见性、重复身份�
  assert.equal(long.view.historyWindow.to,599);
  assert.deepEqual(long.view.dialogueTarget,dialogueTarget(await persistence.read('long-chat'),null));
  if(long.view.tavernHelper){assert.equal(long.view.tavernHelper.messages.length,40);assert.equal(long.view.tavernHelper.messages[0].message_id,560);}
+ const migration=await host.rpc('getStorageMigration',{sessionId:'fork-source'});assert.equal(migration.format,'native');
+ await assert.rejects(host.rpc('getStorageMigration',{sessionId:'fork-source',chatId:'other'}),/MOBILE_MIGRATION_ARGUMENTS/);
+ await assert.rejects(host.rpc('migrateStorage',{sessionId:'fork-source',path:'outside'}),/MOBILE_MIGRATION_ARGUMENTS/);
  const targets=await host.rpc('listMobileForkTargets',{sessionId:'fork-source'});assert.equal(targets.turns.at(-1).turn,2);
  const preview=await host.rpc('prepareMobileFork',{sessionId:'fork-source',turn:2});
  const request={requestId:'http-fork',sessionId:'fork-source',ticket:preview.ticket};

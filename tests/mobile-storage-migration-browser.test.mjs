@@ -53,3 +53,14 @@ test('等待确认时切换会话会取消旧入口；后台状态查询不会�
  assert.equal(calls.filter(call=>call.method==='migrateStorage').length,0)
  assert.ok(calls.some(call=>call.method==='getStorageMigration'&&call.args.sessionId==='next'))
 })
+
+test('状态查询失败时不猜测旧格式，不给出迁移写入口',async t=>{
+ const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE}:{})})
+ t.after(()=>browser.close());const page=await browser.newPage()
+ await page.setContent('<div id="root"></div>');await page.addScriptTag({content:await browserReactScript()});await page.addScriptTag({content:await readFile(new URL('../tavern-plugin/src/client/features/storage-migration.js',import.meta.url),'utf8')})
+ await page.evaluate(()=>{const C=createStorageMigrationComponent(modules.react,async()=>{throw Error('synthetic status unavailable')},{});modules['react-dom/client'].createRoot(document.querySelector('#root')).render(modules.react.createElement(C,{sessionId:'s'}))})
+ await page.getByRole('button',{name:'重新检查存档格式',exact:true}).waitFor()
+ assert.ok((await page.locator('body').innerText()).includes('尚未读取存档格式，未执行迁移。'))
+ assert.ok(!(await page.locator('body').innerText()).includes('本局使用旧格式'))
+ assert.equal(await page.getByRole('button',{name:'迁移旧存档',exact:true}).count(),0)
+})

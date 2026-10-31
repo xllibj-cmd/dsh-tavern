@@ -4978,6 +4978,7 @@ export async function apply(ctx, config = {}) {
       const forkRpc=validateMobileForkRpc(method,args)
       const phoneHeaderRead=['getSession','getSessionActivity','markConversationOpened','syncSession'].includes(method)
       const phoneMigration=['getStorageMigration','migrateStorage'].includes(method)
+      if (phoneMigration && (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key=>key!=='sessionId') || typeof args.sessionId!=='string' || !/^[A-Za-z0-9_-]{1,160}$/.test(args.sessionId))) throw new Error('MOBILE_MIGRATION_ARGUMENTS')
       await mobileImportReady
       await mobileForkReady
       if (mobileImportPublishing || mobileImportInFlight) throw new Error('正在提交新存档，请稍后再操作')
@@ -5005,6 +5006,7 @@ export async function apply(ctx, config = {}) {
         'readMobileHistory', 'searchMobileHistory', 'getMobileReadingPosition', 'saveMobileReadingPosition',
         'getMobileConversationManagement', 'submitMobileConversationManagement', 'queryMobileConversationManagement','cancelMobileConversationManagement',
         'listMobileForkTargets','prepareMobileFork','commitMobileFork','queryMobileFork','recoverMobileFork',
+        'getStorageMigration','migrateStorage',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
         'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit',
