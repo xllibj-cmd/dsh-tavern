@@ -48,7 +48,7 @@ try:
     with zipfile.ZipFile(sys.argv[1]) as z:
         for info in z.infolist():
             name = info.filename
-            if name.startswith('resources/rawfile/runtime-payload/') and not info.is_dir() and name.rsplit('/',1)[-1] not in ('runtime-payload.json','runtime-payload.tar.gz'):
+            if name.startswith('resources/rawfile/runtime-payload/') and not info.is_dir() and name not in ('resources/rawfile/runtime-payload/runtime-payload.json','resources/rawfile/runtime-payload/runtime-payload.tar.gz'):
                 raise Invalid('HOST_ARTIFACT_UNDECLARED_PAYLOAD', name)
             if name == prefix.rstrip('/'):
                 raise Invalid('HOST_ARTIFACT_UNSAFE_PATH')
