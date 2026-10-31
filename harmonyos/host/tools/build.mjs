@@ -36,7 +36,10 @@ function run(args) {
 run([path.join(project, '../../bin/build-tavern-client.mjs'), '--check']);
 run(['tools/prepare-runtime.mjs']);
 run(['tools/prepare-daily-runtime.mjs']);
-run(['tools/package-runtime-payload.mjs', '--runtime-sequence', '29']);
+const sequenceIndex=process.argv.indexOf('--runtime-sequence');
+const runtimeSequence=sequenceIndex<0?30:Number(process.argv[sequenceIndex+1]);
+if(!Number.isSafeInteger(runtimeSequence)||runtimeSequence<30||runtimeSequence>100000)throw new Error('Invalid runtime sequence');
+run(['tools/package-runtime-payload.mjs', '--runtime-sequence', String(runtimeSequence)]);
 const nativeLibraries = readdirSync(path.join(project, 'entry/libs/arm64-v8a'));
 if (nativeLibraries.length !== 1 || nativeLibraries[0] !== 'libnode.so.137') {
   throw new Error('UNEXPECTED_NATIVE_LIBRARIES: ' + nativeLibraries.join(', '));

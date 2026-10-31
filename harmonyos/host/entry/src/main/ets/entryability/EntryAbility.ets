@@ -1,6 +1,7 @@
 import { UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { webview } from '@kit.ArkWeb';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import BuildProfile from 'BuildProfile';
@@ -37,6 +38,10 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>('harmonyAbilityStartedAt', startedAt);
     const verification = BuildProfile.DEBUG &&
       want.parameters?.['harmonyVerificationNamespace'] === 'reliability-v1';
+    // Local USB DevTools only for the fixed DEBUG acceptance home. Never
+    // enable inspection of the normal phone library or expose a TCP port.
+    try { webview.WebviewController.setWebDebuggingAccess(verification); }
+    catch { hilog.warn(0x0000, 'DSHHost', 'Verification Web debugging unavailable'); }
     AppStorage.setOrCreate<string>('harmonyVerificationFault', verification &&
       want.parameters?.['harmonyVerificationFault'] === 'block-startup-js' ? 'block-startup-js' : '');
     // Only this fixed DEBUG namespace is accepted; never consume a Want path.
