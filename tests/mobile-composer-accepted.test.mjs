@@ -26,3 +26,5 @@ test('迟到确认不打断其他正文/候选要求编辑器的键盘',()=>{con
 test('原生呈现桥异常不能把已接受发送变成失败',()=>{const{bridge,events,env}=setup();env.location.assign=()=>{throw Error('presentation unavailable')};const t=bridge.begin('s','draft');t.bind('r');t.accept();assert.doesNotThrow(()=>t.observed({reason:'observed'}));assert.equal(events.filter(e=>e.type==='dsh-tavern-composer-accepted').length,1)})
 
 test('点击发送按钮取得焦点仍可收键盘，切换到其他编辑器则保持',()=>{const{bridge,events,env,input}=setup();const button={matches:s=>s==='button'};const root={contains:n=>n===button};input.closest=()=>root;env.document.activeElement=button;const t=bridge.begin('s','draft');t.bind('button');t.accept();t.observed({reason:'observed'});assert.ok(events.includes('/__harmony_host__/keyboard-hide'))})
+
+test('多段contenteditable按可见换行比较，不用拼接的textContent误判新草稿',()=>{const{bridge,events,input}=setup();delete input.value;input.innerText='one\ntwo';input.textContent='onetwo';const t=bridge.begin('s','one\ntwo');t.bind('rich');t.accept();t.observed({reason:'observed'});assert.ok(events.includes('/__harmony_host__/keyboard-hide'))})

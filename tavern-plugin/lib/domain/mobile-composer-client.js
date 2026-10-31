@@ -18,7 +18,7 @@ export function createMobileComposerBridge(env = globalThis) {
     if(active!==sessionId||generation!==epoch)return
     // Never blur a replacement composer or a newly typed draft.
     const current=env.document?.querySelector('[data-composer-card] :is(textarea,[contenteditable="true"])')
-    const value=current?.value??current?.textContent??''
+    const value=current?.value??current?.innerText??current?.textContent??''
     const focused=env.document?.activeElement
     const ownsFocus=focused===input||(focused===originFocus&&originFocus?.matches?.('button')&&composer?.contains(originFocus))
     if(current===input&&ownsFocus&&input?.isConnected&&(value===''||value===text)){
