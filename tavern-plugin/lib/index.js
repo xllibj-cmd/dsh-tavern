@@ -374,7 +374,7 @@ export async function apply(ctx, config = {}) {
   const agentDefaultModel = ctx.get('agentDefaultModel')
   if (mobileBasic) ctx.inject(['sessionController'], scope => {
     effect(() => installDialogueAdmission(scope.get('sessionController'),
-      (sessionId, invoke) => dialogueCommands.admitInput(sessionId, invoke)), 'dsh-tavern: foreground dialogue admission')
+      (sessionId, invoke) => dialogueCommands.admitInput(sessionId, invoke), { restrictFork: true }), 'dsh-tavern: foreground dialogue admission')
   })
   if(mobileBasic)ctx.inject(['clientModules'], child=>{ effect(()=>installMobileChatWindowClientModules(child.get('clientModules')),'dsh-tavern: mobile bounded chat mounting') })
   let autoCompaction = null

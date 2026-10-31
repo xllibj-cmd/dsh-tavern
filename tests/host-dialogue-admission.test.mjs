@@ -118,3 +118,16 @@ test('pinned index admission must preserve the native prompt cancellation argume
  assert.equal(admissions,1)
  assert.equal(h.counts.queued,1)
 })
+
+test('手机拒绝宿主旧原生fork入口，卸载适配器恢复原行为',async()=>{
+ let called=0;const controller={prompt:async()=>{},fork:async()=>{called++;return 'legacy'}}
+ const restore=installDialogueAdmission(controller,(_id,work)=>work(),{restrictFork:true})
+ await assert.rejects(controller.fork({sessionId:'s'}),/MOBILE_FORK_PROTOCOL_REQUIRED/)
+ assert.equal(called,0);restore();assert.equal(await controller.fork({sessionId:'s'}),'legacy')
+})
+
+test('手机隐藏桌面旧分叉按钮，仅保留持久分支入口',async()=>{
+ const {readFile}=await import('node:fs/promises')
+ const source=await readFile(new URL('../tavern-plugin/src/client/features/assistant-renderer.js',import.meta.url),'utf8')
+ assert.match(source,/const canFork = !TAVERN_HARMONY_BASIC &&/)
+})

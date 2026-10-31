@@ -714,7 +714,8 @@
 				const [forking, setForking] = React.useState(false);
 				const view = liveState.view;
 				const forkTurn = Number(view && view.forkTurnsByMessageId && view.forkTurnsByMessageId[String(props.messageId || "")]) || 0;
-				const canFork = view && isPlayMode(view.mode) && forkTurn > 0;
+				// Phone forks require the durable preview/commit protocol, never the desktop SessionStore.fork route.
+				const canFork = !TAVERN_HARMONY_BASIC && view && isPlayMode(view.mode) && forkTurn > 0;
 				if (!canFork) return null;
 				async function fork() {
 					if (forking) return;
