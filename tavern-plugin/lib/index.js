@@ -1,3 +1,4 @@
+import { createMobileSystemPrompts, installMobilePromptStepScope } from './domain/mobile-system-prompts.js'
 import { installMobileChatWindowClientModules } from './domain/mobile-chat-window-client.js'
 import { createMobileChatOpeningWindow } from './domain/mobile-chat-opening-window.js'
 import { createMobileForkPreparation } from './domain/mobile-conversation-fork-preparation.js'
@@ -288,7 +289,7 @@ export async function apply(ctx, config = {}) {
   function phoneWork(operation) {
     if (!mobileBasic || phoneRequestScope.getStore()?.active) return operation()
     if (phoneClosing) return Promise.reject(Object.assign(new Error('Tavern 后端正在关闭，停止接收请求'), { code: 'DSH_TAVERN_STORAGE_CLOSED' }))
-    const scope = { active: true }
+    const scope = { active: true, promptDocument: structuredClone({ promptOverrides: tavernSettingsDocument?.promptOverrides, systemAppendEnabled: tavernSettingsDocument?.systemAppendEnabled }) }
     const task = Promise.resolve().then(() => phoneRequestScope.run(scope, operation))
     phoneRequests.add(task)
     task.then(done, done)
@@ -554,9 +555,16 @@ export async function apply(ctx, config = {}) {
     })
     return presentTavernSettings(tavernSettingsDocument, promptDefaults())
   }
+  if (mobileBasic) ctx.inject(['systemPrompt'], scope => {
+    scope.effect(() => installMobilePromptStepScope(scope, phoneRequestScope, () => structuredClone({
+      promptOverrides: tavernSettingsDocument?.promptOverrides,
+      systemAppendEnabled: tavernSettingsDocument?.systemAppendEnabled,
+    })))
+  })
   function runtimePrompt(name) {
-    if (name === 'system-append' && tavernSettingsDocument?.systemAppendEnabled === false) return ''
-    return resolveSystemPrompt(tavernSettingsDocument, name, promptFile)
+    const snapshot = phoneRequestScope.getStore()?.promptDocument ?? tavernSettingsDocument
+    if (name === 'system-append' && snapshot?.systemAppendEnabled === false) return ''
+    return resolveSystemPrompt(snapshot, name, promptFile)
   }
   function presentSystemPrompts(settings) {
     const byName = Object.fromEntries((settings.systemPrompts || []).map(function (item) { return [item.name, item] }))
@@ -569,6 +577,11 @@ export async function apply(ctx, config = {}) {
       })
     }
   }
+  const mobileSystemPrompts = createMobileSystemPrompts({
+    read: () => profileData.readJson(settingsPath),
+    update: updater => profileData.updateJson(settingsPath, updater),
+    onDocument: document => { tavernSettingsDocument = document }
+  })
   function importSystemPromptDocument(payload) {
     const prepared = prepareTextImport(payload, '系统提示词文件为空')
     let document
@@ -4995,7 +5008,7 @@ export async function apply(ctx, config = {}) {
       }
       // An explicit small surface, not a blacklist of today's script RPC names.
       // Future RPC methods remain closed until reviewed for this profile.
-      const allowed = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'getCardOpenings',
+      const allowed = new Set(['getMobileSystemPrompts', 'submitMobileSystemPrompts', 'queryMobileSystemPrompts', 'prepareMobileSystemPromptsExport', 'getMobileCapabilities', 'listCards', 'getCard', 'getCardOpenings',
         'importCard', 'importWorldBook', 'listWorldBooks', 'getWorldBook', 'exportWorldBook',
         'getWorldBookBinding', 'getWorldBookAssociations', 'bindWorldBook', 'setWorldBookBindings', 'unbindWorldBook',
         'getHostCompatibility', 'getSessionPatchStatus', 'getSessionPatchClient', 'confirmSessionPatch',
@@ -5503,6 +5516,15 @@ export async function apply(ctx, config = {}) {
       case 'removeSceneImage': return { illustration: await enabledSceneIllustrations().removeImage(args.sessionId, args.turn, args.key, args.versionId) }
       case 'setSceneImageReference': return { illustration: await enabledSceneIllustrations().setReference(args.sessionId, args.turn, args.key, args.versionId, args.consent, args.enabled !== false, args.personId) }
       case 'updateTavernSettings': return { settings: await updateTavernSettings(args && args.patch) }
+      case 'getMobileSystemPrompts': return mobileSystemPrompts.get(args)
+      case 'submitMobileSystemPrompts': return mobileSystemPrompts.submit(args)
+      case 'queryMobileSystemPrompts': return mobileSystemPrompts.query(args)
+      case 'prepareMobileSystemPromptsExport': {
+        if (!mobileSaveTransfers) throw new Error('MOBILE_SYSTEM_PROMPTS_UNAVAILABLE')
+        const output = await mobileSystemPrompts.export(args)
+        const ticket = await mobileSaveTransfers.createDownload(output, mobileSaveAuthority)
+        return { transfer: await mobileSaveTransfers.status(ticket, mobileSaveAuthority) }
+      }
       case 'getSystemPrompts': return { systemPrompts: presentSystemPrompts(await readTavernSettings()) }
       case 'updateSystemPrompt': {
         const name = str(args && args.name)

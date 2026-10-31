@@ -1,4 +1,91 @@
+// Mobile writes use a durable identity. Transport errors never cause an automatic replay.
+function createMobileSystemPromptsComponent(React, call, storage, confirm, navigate) {
+ const h = React.createElement, key = 'dsh-tavern.mobile-system-prompts.v1';
+ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+ const getStore = () => storage === undefined ? globalThis.localStorage : storage;
+ const activeNames = new Set(['story','candidate-story','story-compaction']);
+ function support(item) {
+  // Prefer the server capability description; no capability is enabled by editing text.
+  if (typeof item.mobileScope === 'string') return item.mobileScope;
+  if (item.name === 'system-append') return '手机：附加指令，按开关从下次相关请求生效';
+  return activeNames.has(item.name) ? '手机：从下次相关调用生效' : '手机：仅保存；对应能力尚未迁移，不会启用';
+ }
+ return function MobileSystemPromptSidebarTab() {
+  const [state,set] = React.useState(() => {
+   let pending=null, error='', drafts={};
+   try {
+    const raw=getStore().getItem(key);
+    if(raw!==null){pending=JSON.parse(raw);if(!pending || !uuid.test(pending.request?.requestId) || !pending.drafts || typeof pending.drafts!=='object')throw Error('invalid');drafts=pending.drafts;}
+   } catch(_){error='请求记录不可用或损坏，请保留数据；当前禁止提交。';pending={blocked:true};}
+   return {view:null,drafts,pending,busy:false,error,notice:'',preview:null};
+  });
+  const lock=React.useRef(false), fileInput=React.useRef(null);
+  const patch=value=>set(old=>Object.assign({},old,value));
+  const errorText='操作未完成；草稿已保留。响应丢失请查询原请求，不会自动重发。';
+  React.useEffect(()=>{let disposed=false;call('getMobileSystemPrompts',{}).then(result=>{if(!disposed)patch({view:result.view});},()=>{if(!disposed)patch({error:'读取失败，请重新打开页面。'});});return ()=>{disposed=true;};},[]);
+  const draft=item=>Object.prototype.hasOwnProperty.call(state.drafts,item.name)?state.drafts[item.name]:String(item.text||'');
+  async function run(work){if(lock.current)return;lock.current=true;patch({busy:true,error:'',notice:''});try{await work();}catch(_){patch({error:errorText});}finally{lock.current=false;patch({busy:false});}}
+  function receive(result,pending){
+   const op=result.operation;
+   if(!op || op.requestId!==pending.request.requestId){patch({view:result.view||state.view,notice:'尚未找到原请求；保留身份和草稿，不会重发。'});return;}
+   const complete=op.status==='completed', failed=op.status==='failed';
+   if(!complete&&!failed){patch({view:result.view||state.view,notice:'操作待确认，请查询原请求。'});return;}
+   // A failed local removal remains fail-closed; query remains available.
+   getStore().removeItem(key);
+   const drafts=Object.assign({},pending.drafts);
+   if(complete){const r=pending.request;if(r.kind==='save'||r.kind==='resetOne')delete drafts[r.payload.name];if(r.kind==='resetAll'||r.kind==='import')Object.keys(drafts).forEach(k=>delete drafts[k]);}
+   patch({pending:null,view:result.view||state.view,drafts,preview:complete?null:state.preview,
+    error:failed?'操作被拒绝，请核对最新内容后再保存；草稿保留。'+(/^[A-Z_]+$/.test(op.errorCode||'')?'（'+op.errorCode+'）':''):'',notice:complete?'已确认保存，从下次相关调用生效；不会重新执行已有请求。':''});
+  }
+  async function submit(kind,payload){if(state.pending||!state.view)return;
+   if(kind==='save'&&payload.text.length>100000){patch({error:'系统提示词不能超过 100000 字符；草稿已保留。'});return;}
+   await run(async()=>{
+   const pending={request:{requestId:crypto.randomUUID(),expectedVersion:state.view.version,kind,payload},drafts:state.drafts};
+   getStore().setItem(key,JSON.stringify(pending));patch({pending});
+   receive(await call('submitMobileSystemPrompts',{request:pending.request}),pending);
+  });}
+  async function query(){if(!state.pending?.request)return;await run(async()=>receive(await call('queryMobileSystemPrompts',{requestId:state.pending.request.requestId}),state.pending));}
+  async function prepareImport(file){if(!file)return;await run(async()=>{
+   if(file.size>1048576)throw Error('size');const text=await file.text();if(new TextEncoder().encode(text).length>1048576)throw Error('size');
+   const doc=JSON.parse(text);if(doc.spec!=='dsh-tavern.system-prompts'||Number(doc.version)!==1||!doc.prompts||typeof doc.prompts!=='object'||Array.isArray(doc.prompts))throw Error('format');
+   const changes=[];
+   for(const item of state.view.prompts){const value=doc.prompts[item.name];if(value===undefined&&item.name==='system-append')continue;if(typeof value!=='string'||value.length>100000||(!value.trim()&&!['system-append','card-system'].includes(item.name)))throw Error('missing');if(value!==item.text)changes.push({name:item.name,label:item.label,before:item.text,after:value});}
+   patch({preview:{payload:{text},changes},notice:'已校验，请查看差异后确认整套替换；附加开关不变。'});
+  });}
+  async function exportFile(){await run(async()=>{
+   const result=await call('prepareMobileSystemPromptsExport',{});if(!uuid.test(result.transfer?.ticket||''))throw Error('ticket');
+   navigate('/__harmony_host__/system-prompts-save/'+result.transfer.ticket);
+   patch({notice:'已交给系统保存选择器；请在系统中确认保存或取消。'});
+  });}
+  const disabled=state.busy||!!state.pending||!state.view;
+  const button=(label,fn,off=disabled)=>h('button',{type:'button',className:'dsh-tavern-btn',disabled:off,onClick:()=>void fn()},label);
+  function row(item){const value=draft(item);return h('details',{key:item.name,className:'dsh-tavern-prompt-row dsh-tavern-system-prompt-row role-system'},
+   h('summary',null,item.label),h('p',null,item.description),h('p',{role:'note'},support(item)),
+   h('div',{className:'dsh-tavern-prompt-editor'},h('label',{className:'dsh-tavern-prompt-editor-field full'},'内容',h('textarea',{'aria-label':item.label,value,disabled:state.busy||!!state.pending,onChange:e=>patch({drafts:Object.assign({},state.drafts,{[item.name]:e.target.value})})}))),
+   button('保存此项',()=>submit('save',{name:item.name,text:value}),disabled||value===String(item.text||'')||(!value.trim()&&!['system-append','card-system'].includes(item.name))),
+   button('恢复默认',async()=>{if(await confirm('恢复“'+item.label+'”的默认内容？'))await submit('resetOne',{name:item.name});}),
+   item.name==='system-append'?h('button',{type:'button',role:'switch','aria-label':'启用 system 附加指令','aria-checked':state.view.systemAppendEnabled===true,disabled,onClick:()=>void submit('setAppendEnabled',{enabled:!state.view.systemAppendEnabled})},state.view.systemAppendEnabled?'关闭附加指令':'开启附加指令'):null);}
+  return h('div',{className:'dsh-tavern-presets'},h('h2',null,'系统提示词'),
+   h('p',null,'全局唯一套件；保存只影响后续调用。未迁移能力仅保存，不会启用。导入与恢复默认不改变附加开关。'),
+   button('导入 JSON',()=>fileInput.current?.click()),button('导出 JSON',exportFile),
+   h('input',{ref:fileInput,type:'file',accept:'.json,application/json',style:{display:'none'},disabled,onChange:e=>{const file=e.target.files?.[0];e.target.value='';void prepareImport(file);}}),
+   button('全部恢复默认',async()=>{if(await confirm('恢复全部系统提示词？未保存编辑将被清除，附加开关保持不变。'))await submit('resetAll',{});}),
+   state.pending?h('div',{role:'status'},'存在待确认请求，请先查询；不会重新提交。',button('查询原请求',query,state.busy||!state.pending.request)):null,
+   state.error?h('div',{role:'alert'},state.error):null,state.notice?h('div',{role:'status'},state.notice):null,
+   state.preview?h('section',{'aria-label':'导入差异预览'},h('h3',null,'导入差异预览'),state.preview.changes.length?state.preview.changes.map(c=>h('details',{key:c.name},h('summary',null,c.label),h('pre',null,'当前：'+c.before),h('pre',null,'导入：'+c.after))):h('p',null,'提示词内容无变化'),
+    button('确认整套替换',async()=>{if(await confirm('确认以预览内容替换整套提示词？附加开关不变。'))await submit('import',{payload:state.preview.payload});}),button('取消导入',()=>patch({preview:null}))):null,
+   state.view?state.view.prompts.map(row):h('p',null,'正在读取…'));
+ };
+}
+// One factory instance; the component owns state, not the global factory.
+function MobileSystemPromptSidebarTab() {
+ const askConfirm=useTavernConfirm();
+ const component=React.useRef(null);
+ if(!component.current)component.current=createMobileSystemPromptsComponent(React,rpc,undefined,askConfirm,path=>window.location.assign(path));
+ return React.createElement(component.current);
+}
 		function SystemPromptSidebarTab() {
+            if (typeof TAVERN_HARMONY_BASIC !== "undefined" && TAVERN_HARMONY_BASIC) return React.createElement(MobileSystemPromptSidebarTab);
             const askConfirm = useTavernConfirm();
 			const h = React.createElement;
 			const [state, setState] = React.useState({ loading: true, busy: false, prompts: [], systemAppendEnabled: false, drafts: {}, error: "", notice: "" });

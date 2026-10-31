@@ -132,7 +132,8 @@ export function createMobileSaveTransfers({ root, now = Date.now, maxBytes = MOB
             !Number.isSafeInteger(record.bytes) || record.bytes < 0 || record.bytes > MOBILE_SAVE_TRANSFER_MAX_BYTES ||
             !Number.isSafeInteger(record.createdAt) || !Number.isSafeInteger(record.expiresAt) ||
             record.expiresAt - record.createdAt !== MOBILE_SAVE_TRANSFER_TTL_MS ||
-            typeof record.filename !== 'string' || !record.filename.endsWith('.dshsave') ||
+            record.filename === 'dsh-tavern-system-prompts.json' && record.bytes > 1024 * 1024 ||
+            typeof record.filename !== 'string' || !(record.filename.endsWith('.dshsave') || record.direction === 'download' && record.filename === 'dsh-tavern-system-prompts.json') ||
             record.filename.length > 200 || /[\/\\:\x00-\x1f\x7f]/u.test(record.filename) ||
             (record.ownsFile !== undefined && typeof record.ownsFile !== 'boolean') ||
             (record.errorCode !== undefined && !Object.values(C).includes(record.errorCode))) throw error(C.IO)
@@ -216,8 +217,8 @@ export function createMobileSaveTransfers({ root, now = Date.now, maxBytes = MOB
     async createDownload({ bytes, filename } = {}, context) {
       await allowed('createDownload', undefined, context, 'download')
       if (!(bytes instanceof Uint8Array) || typeof filename !== 'string' || filename.length > 200 ||
-          !filename.endsWith('.dshsave') || /[\/\\:\x00-\x1f\x7f]/u.test(filename)) throw error(C.INVALID)
-      if (bytes.byteLength > maxBytes) throw error(C.LIMIT)
+          !(filename.endsWith('.dshsave') || filename === 'dsh-tavern-system-prompts.json') || /[\/\\:\x00-\x1f\x7f]/u.test(filename)) throw error(C.INVALID)
+      if (bytes.byteLength > maxBytes || filename === 'dsh-tavern-system-prompts.json' && bytes.byteLength > 1024 * 1024) throw error(C.LIMIT)
       const data = Buffer.from(bytes)
       const stamp = now()
       const record = { ticket: randomUUID(), direction: 'download', phase: 'writing', bytes: 0,
