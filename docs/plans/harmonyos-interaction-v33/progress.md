@@ -8,3 +8,11 @@
 三组源码已分别本地提交（0d242d4d/e8dca08b/47ac9a8b），生成客户端在统一集成提交中更新。发送确认使用真实SDK准入+observed双确认，选中/输入聚焦不再绕过after-send；消费按session/message/task身份持久化。
 双审查发现并修复：迟到确认误收其他编辑器键盘、数组引用消费刷新失效、提示词assemble早于pre-step导致混版本、超长/坏导入拒绝无终态导致写入口锁住。补固定发送按钮焦点与呈现异常不影响准入测试。原生全屏+CSS内层inset已接线，当前pinned SDK布局Chrome几何测试通过，不代表手机图片边缘视觉已过。
 真实RPC初次60秒初始化超时且同条件基线也超时；不改超时，空载单独复跑1/1通过，之后审查修复后功能组合51/51通过，发送/消费交互18/18，原生/传输与浏览器相关组合32/32通过（含旧候选提交）。原始失败日志保留/private/tmp/v33-*。最终HAP编译/签名及真机仍待，不把v32成绩作为v33证据；v32完整同机故障矩阵仍未完成。
+
+## 2026-11-01 构建及环境增量
+- 补 contenteditable 多段正文用 `innerText` 比较的回归，发送适配测试8/8；不把早期18/18计数误说成最终联合重跑。
+- 首次构建遇源码变化，`RUNTIME_SOURCE_DRIFT` 正确拒绝；随后候选完成编译、签名任务和引导/字节码门禁，但ZIP文件名检查发现默认资源打包夹带五份保留的额外归档，该候选不交付、不安装。
+- 已提交 `ec93d405`：Hvigor仅排除这五个固定资源名，不打开、移动或删除原文件；验证器拒绝未声明载荷。`f3ec9bfc`进一步要求完整资源路径，拒绝嵌套同名文件。
+- 纯构建门禁测试 `node --test tests/harmonyos-host-artifact.test.mjs tests/harmonyos-payload-exclusions.test.mjs` 为15/15、零跳过；新增路径用例先红后绿。相关日志为 `/private/tmp/v33-artifact-safety-final.log`。项目测试包装器的另一次预载未结束，已取消，不计为通过；这些纯单元不依赖SDK。
+- 干净包重构日志 `/private/tmp/v33-hap-build-clean.log`：复制 `tavern-chat-plugin-data.js` 返回 `ETIMEDOUT`；检查为 `compressed,dataless` 云端占位。单独读取7038字节后已物化，正在检查其余已跟踪运行时代码；不放宽校验、不用旧包冒充新包。
+- 当前仍未安装v33。最终干净HAP、独立验签/哈希、同机隔离用例、正常库人工回归及五次冷启动均待，不标记整阶段完成。
