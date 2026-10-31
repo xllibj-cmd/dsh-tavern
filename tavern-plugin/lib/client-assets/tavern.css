@@ -2866,3 +2866,11 @@ details.dsh-tavern-recall-guide > summary .dsh-tavern-recall-guide-heading > spa
 .dsh-tavern-card-plugins ul { margin: 6px 0; padding-left: 18px; }
 .dsh-tavern-card-plugins li { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
 .dsh-tavern-card-plugins small { opacity: .7; }
+
+/* Harmony only: frame paints its background edge-to-edge; grid content avoids
+   native system bars. Never pad body/WebView or an image-specific child layer. */
+:root[data-dsh-host-edge-to-edge="true"] .pI_x6G_frame {
+  box-sizing: border-box;
+  padding: var(--dsh-host-safe-top, 0px) var(--dsh-host-safe-right, 0px)
+           var(--dsh-host-safe-bottom, 0px) var(--dsh-host-safe-left, 0px);
+}

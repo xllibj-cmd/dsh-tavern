@@ -114,6 +114,15 @@ export default class EntryAbility extends UIAbility {
       this.mainWindow.setWindowLayoutFullScreen(true).then(() => this.updateSafeAreas()).catch(() => this.updateSafeAreas());
       this.updateSafeAreas();
     } catch (error) { /* Styling must not block rotation or loading the page. */ }
+    // The WebView paints the image once across the full window. Bars only
+    // supply system icons; safe areas are consumed by inner content / diagnostics.
+    try {
+      this.mainWindow.setWindowBackgroundColor('#17191f');
+      this.mainWindow.setWindowSystemBarProperties({
+        statusBarColor: '#00000000', navigationBarColor: '#00000000',
+        statusBarContentColor: '#ffffff', navigationBarContentColor: '#ffffff'
+      }).catch(() => {});
+    } catch (error) { /* Retain the default system bars if unsupported. */ }
     windowStage.loadContent('pages/Index', (error) => {
       if (error.code) {
         hilog.error(0x0000, 'DSHProbe', '页面加载失败：%{public}s', JSON.stringify(error));

@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker, hash } from '@kit.CoreFileKit';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
+import { inputMethod } from '@kit.IMEKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { window } from '@kit.ArkUI';
@@ -288,7 +289,7 @@ struct Index {
       const main = await window.getLastWindow(this.getUIContext().getHostContext() as common.UIAbilityContext);
       if (!this.themeActive || generation !== this.themeGeneration) { return; }
       main.setWindowBackgroundColor(color);
-      await main.setWindowSystemBarProperties({ statusBarColor: color, navigationBarColor: color,
+      await main.setWindowSystemBarProperties({ statusBarColor: '#00000000', navigationBarColor: '#00000000',
         statusBarContentColor: this.systemIconColor, navigationBarContentColor: this.systemIconColor });
     } catch (error) { /* Retain the matching native background if a system-bar API is unavailable. */ }
   }
@@ -328,13 +329,48 @@ struct Index {
       this.safeBottom = convert('harmonySafeBottomPx');
       this.safeLeft = convert('harmonySafeLeftPx');
       this.safeRight = convert('harmonySafeRightPx');
+      this.publishSafeInsets();
     } catch (error) { /* Keep the last known insets until the window is available. */ }
   }
 
-  private interceptHostNavigation(url: string): boolean {
+  private publishSafeInsets(): void {
+    if (!this.themeActive || this.entryOrigin === '' || this.entryUrl === '') { return; }
+    // Fixed presentation only: numeric OS dimensions, no page-supplied source.
+    const values = [this.safeTop, this.safeBottom, this.safeLeft, this.safeRight]
+      .map(value => Number.isFinite(value) && value >= 0 ? Math.min(value, 1000) : 0);
+    const script = `(() => {
+      const values = [${values.join(',')}];
+      const root = document.documentElement;
+      ['top','bottom','left','right'].forEach((edge,index) =>
+        root.style.setProperty('--dsh-host-safe-' + edge, values[index] + 'px'));
+      root.setAttribute('data-dsh-host-edge-to-edge', 'true');
+    })()`;
+    try { this.controller.runJavaScript(script).catch(() => {}); }
+    catch (error) { /* A not-yet-mounted page retries at page end / inset update. */ }
+  }
+
+  private hideAcceptedKeyboard(): void {
+    // The authenticated foreground client owns send acceptance; this path
+    // has no payload, request replay, model call or arbitrary JS bridge.
+    try { inputMethod.getController().hideTextInput().catch(() => {}); }
+    catch (error) { /* Focus release in the web composer remains the fallback. */ }
+  }
+
+  private interceptHostNavigation(url: string, mainFrame: boolean = true): boolean {
+    if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/keyboard-hide')) {
+      if (mainFrame && url === this.entryOrigin + '/__harmony_host__/keyboard-hide') { this.hideAcceptedKeyboard(); }
+      return true;
+    }
+    if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/system-prompts-save/')) {
+      const ticket = url.slice((this.entryOrigin + '/__harmony_host__/system-prompts-save/').length);
+      if (mainFrame && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket)) {
+        void this.saveSystemPrompts(ticket);
+      }
+      return true;
+    }
     if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/backup-save/')) {
       const ticket = url.slice((this.entryOrigin + '/__harmony_host__/backup-save/').length);
-      if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket)) {
+      if (mainFrame && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket)) {
         void this.saveGameBackup(ticket);
       }
       return true;
@@ -363,6 +399,23 @@ struct Index {
       if (generation === this.themeGeneration && outcome === 'cancelled') { this.backupStatus = '已取消保存，原存档未改变'; }
     } catch (error) {
       if (generation === this.themeGeneration) { this.backupStatus = '备份保存未完成；请重新导出，不要把空文件或部分文件当成备份'; }
+    } finally {
+      this.backupActive = false;
+      setTimeout(() => { if (generation === this.themeGeneration) { this.backupStatus = ''; } }, 6000);
+    }
+  }
+
+  private async saveSystemPrompts(ticket: string): Promise<void> {
+    if (this.backupActive) { return; }
+    const generation = this.themeGeneration;
+    this.backupActive = true;
+    try {
+      const outcome = await this.backupWriter.save(this.entryOrigin, ticket,
+        this.getUIContext().getHostContext() as common.UIAbilityContext,
+        message => { if (generation === this.themeGeneration) { this.backupStatus = message; } }, 'system-prompts');
+      if (generation === this.themeGeneration && outcome === 'cancelled') { this.backupStatus = '已取消保存系统提示词'; }
+    } catch (error) {
+      if (generation === this.themeGeneration) { this.backupStatus = '系统提示词保存未完成；请重新导出，不要使用部分文件'; }
     } finally {
       this.backupActive = false;
       setTimeout(() => { if (generation === this.themeGeneration) { this.backupStatus = ''; } }, 6000);
@@ -618,7 +671,7 @@ struct Index {
             Text('DSH Tavern').fontSize(22).fontWeight(FontWeight.Bold)
             Text('正在准备运行环境；修复操作将在下次冷启动执行。').fontSize(13)
             Text(this.nodeState).fontSize(12)
-          }.padding(16).width('100%')
+          }.padding(16).padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight }).width('100%')
         } else {
           Web({ src: this.entryUrl, controller: this.controller, renderMode: RenderMode.SYNC_RENDER })
             .javaScriptAccess(true)
@@ -631,7 +684,7 @@ struct Index {
               return true;
             })
             .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
-              return this.interceptHostNavigation(event.data.getRequestUrl());
+              return this.interceptHostNavigation(event.data.getRequestUrl(), event.data.isMainFrame());
             })
             .onConsole((event: OnConsoleEvent): boolean => {
               const message = event.message.getMessage();
@@ -645,6 +698,8 @@ struct Index {
             })
             .onPageEnd((): void => {
               this.lastThemeRead = 0;
+              this.refreshSafeInsets();
+              this.publishSafeInsets();
               this.refreshPageTheme();
               try {
                 this.controller.clearHistory();
@@ -674,16 +729,15 @@ struct Index {
             }
             Text(this.copyStatus).fontSize(12).fontColor(this.systemIconColor)
           }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
-        }.height('100%').width('100%').backgroundColor(this.hostBackground)
+        }.height('100%').width('100%').padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight }).backgroundColor(this.hostBackground)
       }
       if (this.backupStatus !== '') {
         Column({ space: 6 }) {
           Text(this.backupStatus).fontSize(13).fontColor(this.systemIconColor)
           if (this.backupActive) { Button('取消保存').onClick(() => { this.backupWriter.cancel(); }) }
-        }.padding(12).backgroundColor(this.hostBackground).align(Alignment.Bottom)
+        }.padding(12).padding({ bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight }).backgroundColor(this.hostBackground).align(Alignment.Bottom)
       }
     }.width('100%').height('100%')
-      .padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight })
       .backgroundColor(this.hostBackground)
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
   }

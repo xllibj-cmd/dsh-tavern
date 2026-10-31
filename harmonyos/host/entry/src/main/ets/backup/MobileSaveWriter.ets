@@ -29,7 +29,10 @@ export class MobileSaveWriter {
   }
 
   async save(origin: string, ticket: string, context: common.UIAbilityContext,
-    progress: (message: string) => void): Promise<string> {
+    progress: (message: string) => void, mode: string = 'backup'): Promise<string> {
+    if (mode !== 'backup' && mode !== 'system-prompts') { throw new Error('BACKUP_INVALID_MODE'); }
+    const prompts = mode === 'system-prompts';
+    const maxBytes = prompts ? 1024 * 1024 : 50 * 1024 * 1024;
     if (this.busy) { throw new Error('BACKUP_BUSY'); }
     if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin) ||
       Number(origin.split(':').pop()) > 65535 ||
@@ -43,7 +46,7 @@ export class MobileSaveWriter {
     try {
       const cookie = webview.WebCookieManager.fetchCookieSync(origin);
       if (cookie === '') { throw new Error('BACKUP_AUTH_REQUIRED'); }
-      progress('正在校验备份票据');
+      progress(prompts ? '正在校验系统提示词票据' : '正在校验备份票据');
       this.request = http.createHttp();
       const response = await this.request.request(origin + '/api/dsh-tavern/getMobileSaveTransfer', {
         method: http.RequestMethod.POST, header: { Cookie: cookie, 'Content-Type': 'application/json' },
@@ -56,13 +59,13 @@ export class MobileSaveWriter {
       const envelope = JSON.parse(response.result) as SaveEnvelope;
       const info = envelope.transfer;
       if (!envelope.ok || !info || info.ticket !== ticket || info.direction !== 'download' || info.phase !== 'ready' ||
-        !Number.isSafeInteger(info.bytes) || info.bytes <= 0 || info.bytes > 50 * 1024 * 1024 ||
-        !/^[0-9a-f]{64}$/.test(info.sha256) || !/^[^/\\:\x00-\x1f]{1,180}\.dshsave$/.test(info.filename)) {
+        !Number.isSafeInteger(info.bytes) || info.bytes <= 0 || info.bytes > maxBytes ||
+        !/^[0-9a-f]{64}$/.test(info.sha256) || (prompts ? info.filename !== 'dsh-tavern-system-prompts.json' : !/^[^/\\:\x00-\x1f]{1,180}\.dshsave$/.test(info.filename))) {
         throw new Error('BACKUP_INVALID_TRANSFER');
       }
       if (this.cancelled) { return 'cancelled'; }
       const chooser = new picker.DocumentViewPicker(context);
-      const uris = await chooser.save({ newFileNames: [info.filename], fileSuffixChoices: ['DSH存档|.dshsave'] });
+      const uris = await chooser.save({ newFileNames: [info.filename], fileSuffixChoices: prompts ? ['系统提示词|.json'] : ['DSH存档|.dshsave'] });
       if (this.cancelled || uris.length !== 1) { return 'cancelled'; }
       file = fs.openSync(uris[0], fs.OpenMode.WRITE_ONLY);
       // Never silently overwrite a pre-existing nonempty document.
@@ -79,7 +82,7 @@ export class MobileSaveWriter {
       const request = http.createHttp(); this.request = request;
       request.on('dataReceive', (chunk: ArrayBuffer) => {
         try {
-          if (this.cancelled || !file || received + chunk.byteLength > info.bytes || received + chunk.byteLength > 50 * 1024 * 1024) {
+          if (this.cancelled || !file || received + chunk.byteLength > info.bytes || received + chunk.byteLength > maxBytes) {
             throw new Error('BACKUP_LIMIT');
           }
           let offset = 0;
@@ -90,7 +93,7 @@ export class MobileSaveWriter {
           }
           md.updateSync({ data: new Uint8Array(chunk) });
           received += chunk.byteLength;
-          progress('正在写入备份：' + received + ' / ' + info.bytes + ' 字节');
+          progress((prompts ? '正在写入系统提示词：' : '正在写入备份：') + received + ' / ' + info.bytes + ' 字节');
         } catch (error) {
           failure = 'BACKUP_WRITE_FAILED'; this.abort?.(); request.destroy();
         }
@@ -106,7 +109,7 @@ export class MobileSaveWriter {
       if (actual !== info.sha256) { throw new Error('BACKUP_INTEGRITY_FAILED'); }
       fs.fsyncSync(file.fd);
       saved = true;
-      progress('备份已保存；文件包含对话明文，请妥善保管');
+      progress(prompts ? '系统提示词已保存；文件为明文，请妥善保管' : '备份已保存；文件包含对话明文，请妥善保管');
       return 'saved';
     } catch (error) {
       if (this.cancelled) { return 'cancelled'; }
