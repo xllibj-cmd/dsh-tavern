@@ -554,6 +554,7 @@ struct Index {
       this.refreshNodeStatus();
       const files: Array<[string, string]> = [
         ['node-runtime/boot-server.cjs', root + '/boot-server.cjs'],
+        ['node-runtime/web-origin.cjs', root + '/web-origin.cjs'],
         ['node-runtime/runtime-installer.cjs', root + '/runtime-installer.cjs'],
         ['node-runtime/runtime-transactions.cjs', root + '/runtime-transactions.cjs'],
         ['node-runtime/runtime-integrity.cjs', root + '/runtime-integrity.cjs'],

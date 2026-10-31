@@ -33,3 +33,8 @@
 真机状态面板暴露getStorageMigration已接线但未进入手机RPC许可集。真实HTTP先复现相同拒绝，再将getStorageMigration/migrateStorage纳入静态许可；两者仅接受合法sessionId，拒绝额外chatId/path等参数，仍由会话映射定位，不增加任意路径能力。未知状态不再误称旧格式，仍只有重新检查入口。相关真实HTTP/Chrome回归通过（v31-migration-green.log），不自动迁移任何手机旧局。
 
 旧P2门禁使用HARMONY_TEST_RUNTIME=/private/tmp/dsh-harmony-runtime-v15指向当前锁定且带完整树清单的运行时，在原测试文件、原超时、未跳过条件下11/11通过，含两次禁链接启动及空客户端图反例。此前旧夹具INVALID_RUNTIME_EXPECTED与沙箱EPERM记录仍保留；这关闭本机旧夹具门禁缺口，不等于手机故障矩阵通过。
+
+## 2026-10-31：真实冷重启发现origin变化丢失本地身份可见性（P1）
+v31-r2在固定隔离库真实操作后，origin由127.0.0.1:33867变为:36017，已完成分支的浏览器outbox由1变0。源分支及服务端持久事务未丢失，但本地“核对原请求”身份不可见，不符合恢复要求，v31-r2不能作最终候选。
+
+修正：仅OHOS原生拥有的规范host目录使用固定回环origin，正常库9230、reliability-verification-v1隔离库9231；只监听127.0.0.1。其他平台自检仍为临时端口。未知手机根目录及端口不符拒绝，不以随机端口降级；认证、随机会话凭据和ArkWeb来源检查保留。未新增文件/命令/RPC接口，不枚举或迁移旧随机origin下的localStorage，也不自动重发旧请求，旧服务端事务与浏览器存储均保留。最终候选升为v32；必须以真实请求加强停重开证明outbox仍可核对，再做最终启动门槛。单元先红后绿3/3，当前夹具P2+origin组合14/14通过，原超时不变。

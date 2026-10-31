@@ -11,6 +11,7 @@ const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
 const { installIfNeeded } = require('./jitless/index.js');
 const { runSelfCheck } = require('./jitless/selfcheck.js');
+const { resolveHostWebPort } = require('./web-origin.cjs');
 const { createBootTrace, registerHostReadiness } = require('./host-readiness.cjs');
 const { resolveRuntime, commitRuntimeSelection, markRuntimeInstallFailed } = require('./runtime-installer.cjs');
 
@@ -490,7 +491,7 @@ async function startHost(options) {
         bootedContext = hostContext;
         hostContext.provide(launchEnvironment.DSH_LAUNCH_ENVIRONMENT_KEY, environment);
         cmdline.provideCmdline(hostContext, {
-          args: ['--host', '127.0.0.1', '--port', '0', '--no-open'],
+          args: ['--host', '127.0.0.1', '--port', String(resolveHostWebPort(root)), '--no-open'],
           exit: requestExit
         });
       }
@@ -499,6 +500,7 @@ async function startHost(options) {
     stopReadiness = registerHostReadiness(context, trace, confirmReady, tavern ? { mode: 'harmonyos-basic', javascript: false, ejs: false, mvu: false, userPlugins: false } : null);
     const port = context.webServer && context.webServer.port;
     if (!Number.isInteger(port) || port <= 0) throw new Error('WEB_SERVER_PORT_INVALID:' + String(port));
+    if (process.platform === 'openharmony' && port !== resolveHostWebPort(root)) throw new Error('WEB_ORIGIN_PORT_CHANGED');
     const entryUrl = context.connection.authenticatedUrl('http://127.0.0.1:' + port);
 
     stage('client-graph');
