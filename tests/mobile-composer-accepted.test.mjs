@@ -28,3 +28,17 @@ test('原生呈现桥异常不能把已接受发送变成失败',()=>{const{brid
 test('点击发送按钮取得焦点仍可收键盘，切换到其他编辑器则保持',()=>{const{bridge,events,env,input}=setup();const button={matches:s=>s==='button'};const root={contains:n=>n===button};input.closest=()=>root;env.document.activeElement=button;const t=bridge.begin('s','draft');t.bind('button');t.accept();t.observed({reason:'observed'});assert.ok(events.includes('/__harmony_host__/keyboard-hide'))})
 
 test('多段contenteditable按可见换行比较，不用拼接的textContent误判新草稿',()=>{const{bridge,events,input}=setup();delete input.value;input.innerText='one\ntwo';input.textContent='onetwo';const t=bridge.begin('s','one\ntwo');t.bind('rich');t.accept();t.observed({reason:'observed'});assert.ok(events.includes('/__harmony_host__/keyboard-hide'))})
+
+test('手机候选静默填草稿保留历史合并，不更新DOM选择或抢焦点；普通setDraft兼容', async()=>{
+ const {createRequire}=await import('node:module'),{readFile}=await import('node:fs/promises'),vm=await import('node:vm');const require=createRequire(process.env.DSH_BOOT_MODULE);
+ const source=patchMobileComposerClient(await readFile(require.resolve('@deepseek-ai/dsh-client-ui-conversation/client'),'utf8'));
+ assert.ok(/setDraft: \(text, options\) => \{\s*this\.setDraft\(text, options\)/.test(source));
+ const start=source.indexOf('\n\t\t\tsetDraft(text'),end=source.indexOf('\n\t\t\t/** Append ordered',start);assert.ok(start>0&&end>start);
+ let selected=0,applied;const root={clear(){},append(){},selectEnd(){selected++}};
+ const method=vm.runInNewContext('({'+source.slice(start,end)+'}).setDraft',{REFERENCE_PLACEHOLDER_RE:/NEVER_MATCH/g,nl:()=>root,es:()=>({append(){}}),Go:text=>text,xo:'history-merge'});
+ const service={projection:{clipboardText:''},editor:{update(fn,options){fn();applied=options}}};
+ method.call(service,'first\nsecond',{focus:false});assert.ok(applied.tag.includes('history-merge'));assert.ok(applied.tag.includes('skip-dom-selection'));assert.ok(applied.tag.includes('skip-selection-focus'));assert.equal(selected,1);
+ method.call(service,'ordinary');assert.equal(applied.tag,'history-merge');
+ assert.ok(!/editor\.getRootElement\(\)\?\.focus\(\{ preventScroll: true \}\);\s*editor\.focus/.test(source));
+ assert.ok(source.includes('editor?.getRootElement()?.focus({ preventScroll: true });'));
+});

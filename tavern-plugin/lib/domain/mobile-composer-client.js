@@ -30,9 +30,21 @@ export function createMobileComposerBridge(env = globalThis) {
  }
 }
 export function patchMobileComposerClient(source){
- const marker='/* dsh-tavern/mobile-composer-v1 */'
+ const marker='/* dsh-tavern/mobile-composer-v2 */'
  if(source.includes(marker))return source
+ if(source.includes('/* dsh-tavern/mobile-composer-v1 */'))throw Error('MOBILE_COMPOSER_HOST_DRIFT')
  const once=(a,b)=>{if(source.split(a).length!==2)throw Error('MOBILE_COMPOSER_HOST_DRIFT');source=source.replace(a,b)}
+ // Programmatic candidate writes must not ask Lexical to focus/select the DOM.
+ // Keep its internal caret and history merge; a real tap still places the caret.
+ once('setDraft: (text) => {\n\t\t\t\t\tthis.setDraft(text);','setDraft: (text, options) => {\n\t\t\t\t\tthis.setDraft(text, options);')
+ once('setDraft(text) {','setDraft(text, options) {')
+ const draftStart=source.indexOf('setDraft(text, options) {'),draftEnd=source.indexOf('\n\t\t\t/** Append ordered',draftStart)
+ if(draftStart<0||draftEnd<0)throw Error('MOBILE_COMPOSER_HOST_DRIFT')
+ const draft=source.slice(draftStart,draftEnd),tag='tag: xo'
+ if(draft.split(tag).length!==2)throw Error('MOBILE_COMPOSER_HOST_DRIFT')
+ once(draft,draft.replace(tag,'tag: options?.focus === false ? [xo, "skip-dom-selection", "skip-selection-focus", "skip-scroll-into-view"] : xo'))
+ // Do not reopen the phone IME on mount/session switch/admission unlock either.
+ once('editor.getRootElement()?.focus({ preventScroll: true });\n\t\t\t\teditor.focus(() => {\n\t\t\t\t\trevealSelection();\n\t\t\t\t});','// Phone composer focus is owned by explicit user interaction.')
  once('async sendSession(session, text, attachmentIds, mode, signal) {',`${marker}\n\t\t\tasync sendSession(session, text, attachmentIds, mode, signal) {`)
  once('const inputHub = new InputHub(ctx, t);',`ctx.effect(() => {
                 const syncPhoneComposer = () => globalThis.__DSH_TAVERN_COMPOSER__.activate(sessions.list.getSnapshot().current || '');

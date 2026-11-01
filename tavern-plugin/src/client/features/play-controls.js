@@ -1650,7 +1650,8 @@
 							next = lines.join("\n").replace(/^\n+|\n+$/g, "");
 						} else next = current + (current && !current.endsWith("\n") ? "\n" : "") + marked;
 						draftRef.current = next;
-						props.inputActions.setDraft(next);
+						if (TAVERN_HARMONY_BASIC) props.inputActions.setDraft(next, { focus: false });
+						else props.inputActions.setDraft(next);
 						if (!isAdded && dismissMode !== "after-send") setCandidatePanel(null);
 						else setAdded(list => isAdded ? list.filter(value => value !== index) : list.concat(index));
 					} },
