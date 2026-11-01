@@ -1,25 +1,25 @@
 {
   "schema": 1,
   "hostCompatibility": "harmony-basic-v1",
-  "sourceRevision": "7b8607a9bbc2ee5a0fdc9ac3403f7289939fd658",
+  "sourceRevision": "d5575cc2d1c6bad978dcfbac77728d56d804dc51",
   "cliRuntimeLockSha256": "b95b61bf731a037bba686608151a19d168ea21afdd29f27c6a697b1b1e12dbca",
   "tavernLockSha256": "09e669b1cd560eba6dec96825b182fe6058885b3b21c0a028087494d9449f37b",
   "kind": "harmony-tavern-runtime-payload",
-  "runtimeSequence": 33,
-  "runtimeDirectory": "dsh-tavern-runtime-v33-a9ed0b57",
+  "runtimeSequence": 34,
+  "runtimeDirectory": "dsh-tavern-runtime-v34-021931ed",
   "dshVersion": "0.1.5-rc.2",
   "tavernVersion": "2.7.0",
   "archive": {
     "name": "runtime-payload.tar.gz",
     "format": "ustar-gzip",
-    "sha256": "a9ed0b57e7834427e5399c00c118f010e1e068cd79798f958b413f8bef31f291",
-    "bytes": 58642319
+    "sha256": "021931ed997faa2f91d149b6aec162ccce2db46ec98899cfe51f0cdb683f594a",
+    "bytes": 58643064
   },
   "runtime": {
     "files": 31334,
-    "bytes": 261510675,
-    "treeSha256": "5c77baa73c124c4fa552431827ec48ee1be9ec0fcad6ff6197b133dd89991484",
-    "manifestSha256": "18e2ba4cc9191b2902e4d0e7911282ebb00a1eb2f17f56006933839e13b1cc63"
+    "bytes": 261511984,
+    "treeSha256": "d966834bb13c45fa951238d1759df23352d926fc7a1f7e3b49a6b76d70a7b2a6",
+    "manifestSha256": "11a2f31146899a69a1478de63e74bd237afcfc8e4639a261dbdab07f752059c7"
   },
   "profile": {
     "schema": 1,
@@ -64,8 +64,8 @@
     "baselineArchiveSha256": "e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff",
     "baselineTreeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9",
     "baselineTavernLockSha256": "a5666e17a6b3b3170d55ed66daafd7c504484efa53a9003611d927a9f4c99836",
-    "inputTavernLockSha256": "a5666e17a6b3b3170d55ed66daafd7c504484efa53a9003611d927a9f4c99836",
-    "refreshedRevision": "7b8607a9bbc2ee5a0fdc9ac3403f7289939fd658",
+    "inputTavernLockSha256": "09e669b1cd560eba6dec96825b182fe6058885b3b21c0a028087494d9449f37b",
+    "refreshedRevision": "d5575cc2d1c6bad978dcfbac77728d56d804dc51",
     "strategy": "repository-owned-code-refresh-v1"
   }
 }
