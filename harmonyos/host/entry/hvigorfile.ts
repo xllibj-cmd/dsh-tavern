@@ -16,7 +16,10 @@ export default {
         profile.buildOption ??= {};
         profile.buildOption.resOptions ??= {};
         const previous = profile.buildOption.resOptions.ignoreResourcePattern || [];
-        const preserved = [2, 3, 4, 5, 6].map(n => `**/runtime-payload ${n}.tar.gz`);
+        // DevEco can keep renumbering preserved copies while packaging. Ignore
+        // that narrow shape here; verifyHostArtifact still accepts only the two
+        // exact canonical payload resource paths in the emitted HAP.
+        const preserved = ['**/runtime-payload *.tar.gz'];
         profile.buildOption.resOptions.ignoreResourcePattern = [...new Set([...previous, ...preserved])];
         context.setBuildProfileOpt(profile);
       });
