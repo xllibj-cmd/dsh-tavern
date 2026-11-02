@@ -185,6 +185,11 @@ struct Index {
     const accepted = event.fileSelector.getAcceptType();
     const wantsJson = accepted.some(value => value === '.json' || value === 'application/json');
     const wantsPng = accepted.some(value => value === '.png' || value === 'image/png');
+    // PNG-only remains the character-card contract. A request for any other
+    // raster format (or image/*) is a generic image picker such as wallpaper.
+    const wantsCommonImage = accepted.some(value => value === 'image/*' || value === '.jpg' || value === '.jpeg'
+      || value === '.webp' || value === '.gif' || value === '.bmp' || value === 'image/jpeg'
+      || value === 'image/webp' || value === 'image/gif' || value === 'image/bmp');
     const wantsSave = accepted.some(value => value === '.dshsave');
     const suffixFilters: Array<string> = [];
     if (wantsSave && !wantsJson && !wantsPng) {
@@ -193,6 +198,8 @@ struct Index {
       suffixFilters.push('角色卡或世界书|.json,.png');
     } else if (wantsJson) {
       suffixFilters.push('JSON 角色卡或世界书|.json');
+    } else if (wantsCommonImage) {
+      suffixFilters.push('图片|.png,.jpg,.jpeg,.webp,.gif,.bmp');
     } else if (wantsPng) {
       suffixFilters.push('PNG 角色卡|.png');
     }

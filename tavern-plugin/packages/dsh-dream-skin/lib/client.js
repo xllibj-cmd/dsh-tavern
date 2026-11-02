@@ -3075,7 +3075,7 @@ window.__ModuleLoader__.load({
 							(0, react_jsx_runtime.jsx)("input", {
 								ref: inputRef,
 								type: "file",
-								accept: "image/*",
+									accept: ".png,.jpg,.jpeg,.webp,.gif,.bmp,image/png,image/jpeg,image/webp,image/gif,image/bmp",
 								style: { display: "none" },
 								onChange: onFile
 							})

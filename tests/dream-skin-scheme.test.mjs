@@ -33,3 +33,9 @@ test('resolveSchemeSkin selects the family member for the scheme', () => {
   assert.equal(resolveSchemeSkin('mist', 'dark'), 'mist')
   assert.equal(resolveSchemeSkin('dream-pack:mist', 'dark'), 'dream-pack:mist')
 })
+
+test('wallpaper picker requests common raster image formats explicitly', () => {
+  const expected = 'accept: ".png,.jpg,.jpeg,.webp,.gif,.bmp,image/png,image/jpeg,image/webp,image/gif,image/bmp"'
+  assert.ok(client.includes(expected))
+  assert.equal(client.includes('accept: "image/*"'), false)
+})

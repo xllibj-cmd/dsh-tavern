@@ -491,13 +491,25 @@ test('system picker follows the web accept contract and returns only one explici
       assert.equal(JSON.stringify(f.pickerRequests.at(-1)), JSON.stringify({ fileSuffixFilters: [label], maxSelectNumber: 1 }));
       assert.deepEqual(handled.at(-1), ['file://selected/card.json']);
     }
+    for (const accept of [
+      ['image/*'],
+      ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp']
+    ]) {
+      await f.page.chooseImport({
+        fileSelector: { getAcceptType: () => accept },
+        result: { handleFileList: value => handled.push(value) }
+      });
+      assert.equal(JSON.stringify(f.pickerRequests.at(-1)), JSON.stringify({
+        fileSuffixFilters: ['图片|.png,.jpg,.jpeg,.webp,.gif,.bmp'], maxSelectNumber: 1
+      }));
+    }
     await f.page.chooseImport({
       fileSelector: { getAcceptType: () => ['.md', 'text/markdown'] },
       result: { handleFileList: value => { handled.push(value); } }
     });
-    assert.equal(handled.length, 4);
-    assert.equal(handled[3].length, 0);
-    assert.equal(f.pickerRequests.length, 3);
+    assert.equal(handled.length, 6);
+    assert.equal(handled[5].length, 0);
+    assert.equal(f.pickerRequests.length, 5);
     assert.match(f.page.uiLog, /文件选择取消或未完成/);
   } finally { f.cleanup(); }
 });
