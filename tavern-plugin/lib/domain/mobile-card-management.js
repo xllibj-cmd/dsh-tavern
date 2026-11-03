@@ -103,6 +103,12 @@ function planOf(raw) {
   else invalid()
   return structuredClone({ requestId: raw.requestId, hash: raw.hash, kind: raw.payload.kind, payload: raw.payload })
 }
+export function parseMobileCardManagementPayload(kind, raw) {
+  if (kind === 'resource.cardOrganize') return organizePayloadOf(raw)
+  if (kind === 'resource.cardRename') return renamePayloadOf(raw)
+  if (kind === 'resource.cardDelete') return deletePayloadOf(raw)
+  invalid()
+}
 const sortedIds = values => [...values].sort((left, right) => left.localeCompare(right))
 function sameIdSet(left, right) {
   const a = sortedIds(left), b = sortedIds(right)

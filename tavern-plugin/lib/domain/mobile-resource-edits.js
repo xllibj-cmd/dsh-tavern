@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { createMobileCapabilities } from './mobile-capabilities.js'
 import { updateWorldBookDocument, WORLD_BOOK_PATCH_FIELDS } from './worldbook-resource.js'
 import { inspectMobilePreset } from './mobile-preset-resources.js'
+import { parseMobileCardManagementPayload } from './mobile-card-management.js'
 
 const clone = value => structuredClone(value)
 const error = code => Object.assign(new Error(code), { code })
@@ -39,7 +40,7 @@ function resourcePath(value) {
 const CARD_FIELDS = Object.freeze(['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes','tags'])
 const WORLD_BOOK_UPDATE_FIELDS = Object.freeze(['name','description','scanDepth','tokenBudget','recursiveScanning','operations'])
 const WORLD_BOOK_ENTRY_FIELDS = Object.freeze(WORLD_BOOK_PATCH_FIELDS)
-const KINDS = new Set(['resource.cardSave','resource.worldbookSave','resource.presetImport','resource.presetSave','resource.applyToGame'])
+const KINDS = new Set(['resource.cardSave','resource.worldbookSave','resource.presetImport','resource.presetSave','resource.applyToGame','resource.cardOrganize','resource.cardRename','resource.cardDelete'])
 
 
 function cardPatchOf(raw) {
@@ -148,6 +149,8 @@ function requestOf(raw) {
   if (!['copy','original'].includes(payload.mode)) invalid()
   payload.sourcePath = resourcePath(payload.sourcePath); payload.expectedDigest = digest(payload.expectedDigest)
   payload.update = presetUpdateOf(payload.update ?? {})
+ } else if (kind === 'resource.cardOrganize' || kind === 'resource.cardRename' || kind === 'resource.cardDelete') {
+  request.payload = parseMobileCardManagementPayload(kind, payload)
  } else {
   // mode 决定 targetPath 或 sources，另一个键可以整体缺省。
   keys(payload, ['sessionId','mode','targetPath','sources','expectedGameDigest','expectedResourceDigest'])
@@ -225,12 +228,15 @@ function bookEntryChanges(before, after) {
  * never silently merges. No body text is ever globally searched or replaced. */
 export function createMobileResourceEdits({ store, readCard, updateCard, importCard, readWorldBook, updateWorldBook, importWorldBook,
  readPreset, writePreset, importPreset, preparePresetEdit, readPresetUpload,
- chatForSession, updateChat, libraryEffect = (_plan, work) => work(), recoverLibraryEffect = async () => null, synchronize = async () => {}, exclusive = async (_owner, work) => work(), applyCardReplacement, now = Date.now }) {
+ chatForSession, updateChat, libraryEffect = (_plan, work) => work(), recoverLibraryEffect = async () => null, synchronize = async () => {}, exclusive = async (_owner, work) => work(), applyCardReplacement, cardManagement = null, now = Date.now }) {
  for (const name of ['readJson','writeJson','updateJson']) {
   if (typeof store?.[name] !== 'function') throw Object.assign(new Error('缺少手机资源编辑依赖: store.' + name), { code: 'MOBILE_RESOURCE_DEPS' })
  }
  for (const [name, value] of Object.entries({ readCard, updateCard, importCard, readWorldBook, updateWorldBook, importWorldBook, chatForSession, updateChat, applyCardReplacement })) {
   if (typeof value !== 'function') throw Object.assign(new Error('缺少手机资源编辑依赖: ' + name), { code: 'MOBILE_RESOURCE_DEPS' })
+ }
+ if (cardManagement) for (const name of ['view', 'previewDelete', 'execute', 'recover']) {
+  if (typeof cardManagement[name] !== 'function') throw Object.assign(new Error('缺少手机资源编辑依赖: cardManagement.' + name), { code: 'MOBILE_RESOURCE_DEPS' })
  }
  const live = new Map()
  let closed = false, closing
@@ -494,8 +500,12 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
    if (request.kind !== 'resource.applyToGame' && request.target.version !== versionOf(await load(owner))) throw error('MOBILE_RESOURCE_STALE')
    if (request.kind === 'resource.applyToGame') result = await applyToGame({ request, hash })
    else {
-    const effect = await libraryEffect({ request, hash }, () => {
-     if (request.kind === 'resource.cardSave') return cardSave({ request, hash })
+     const effect = await libraryEffect({ request, hash }, () => {
+      if (request.kind === 'resource.cardOrganize' || request.kind === 'resource.cardRename' || request.kind === 'resource.cardDelete') {
+       if (!cardManagement) throw error('MOBILE_RESOURCE_DEPS')
+       return cardManagement.execute({ requestId: id, hash, payload: request.payload })
+      }
+      if (request.kind === 'resource.cardSave') return cardSave({ request, hash })
      if (request.kind === 'resource.presetImport') return presetImport({ request, hash })
      if (request.kind === 'resource.presetSave') return presetSave({ request, hash })
      return worldbookSave({ request, hash })
@@ -577,8 +587,20 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
   return { sessionId, mode, ...(mode === 'card' ? { targetPath: payload.targetPath } : { sources: payload.sources }), target,
    gameDigest: resolution.digest, resourceDigest: resolution.resourceDigest, summary }
  }
+ async function cardManagementView() {
+  assertOpen()
+  if (!cardManagement) throw error('MOBILE_RESOURCE_DEPS')
+  const view = await cardManagement.view()
+  return { ...view, version: versionOf(await load('resources')) }
+ }
+ async function previewCardDelete(paths) {
+  assertOpen()
+  if (!cardManagement) throw error('MOBILE_RESOURCE_DEPS')
+  const preview = await cardManagement.previewDelete(paths)
+  return { ...preview, version: versionOf(await load('resources')) }
+ }
  return Object.freeze({
-  cardVersion, worldbookVersion, presetVersion, previewPresetUpload, previewApplyToGame,
+  cardVersion, worldbookVersion, presetVersion, previewPresetUpload, previewApplyToGame, cardManagementView, previewCardDelete,
   query: async (owner, requestId) => {
    assertOpen(); identity(owner); identity(requestId)
    const journal = await load(owner)
