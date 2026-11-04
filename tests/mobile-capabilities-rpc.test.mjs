@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 
 // Real apply + real HTTP RPC. Only host services/dependency resolution are adapted.
 // Every child gets a private synthetic DSH_HOME; no installed user profile is read.
-async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' }, hostOptions = {}) {
+async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' }, hostOptions = {}, configExpr = null, hostOptionsExpr = null) {
   const root = await mkdtemp(join(tmpdir(), 'tavern-mobile-rpc-'))
   try {
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -26,7 +26,7 @@ async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' },
       const { createPluginHost } = await import('./tests/fixtures/plugin-host.mjs');
       const data = join(process.env.DSH_HOME,'profile-data/tavern/data');
       const payload = (name, raw) => ({kind:'text',name:name+'.json',text:JSON.stringify(raw)});
-      const host = await createPluginHost({config:${JSON.stringify(config)},...${JSON.stringify(hostOptions)}});
+      const host = await createPluginHost({config:${configExpr ?? JSON.stringify(config)},...${hostOptionsExpr ?? JSON.stringify(hostOptions)}});
       try { ${body} } finally { await host.dispose(); }
     `], { env: { ...process.env, DSH_HOME: root }, encoding: 'utf8', timeout: 60000 })
     assert.ifError(result.error)
@@ -464,3 +464,49 @@ test('real phone resource RPC prepares edited copy before publication and preser
   } finally { await restoredHost.dispose() }
 
 `))
+
+test('phone card management uses durable reviewed transactions and optional chat removal', () => profile(`
+  const source = payload('manage-card',{name:'管理角色',first_mes:'你好',extensions:{}});
+  const imported = (await host.rpc('importCard',{payload:source})).card;
+  const initial = await host.rpc('getMobileCardManagement');
+  assert.equal(initial.version,0,JSON.stringify(initial));
+  assert.ok(initial.cards.some(card => card.path === imported.path));
+  const preview = await host.rpc('previewMobileCardDelete',{paths:[imported.path]});
+  assert.equal(preview.cards[0].path,imported.path);
+  assert.deepEqual(preview.cards[0].chatIds,[]);
+  const organize = await host.rpc('submitMobileResourceEdit',{request:{
+    requestId:'organize-card',kind:'resource.cardOrganize',target:{version:preview.version},
+    payload:{operation:{action:'create',name:'手机分组'},expectedOrganizationDigest:preview.organizationDigest,expectedLibraryDigest:preview.libraryDigest}
+  }});
+  assert.ok(organize.result.groups.includes('手机分组'));
+  const moved = await host.rpc('submitMobileResourceEdit',{request:{
+    requestId:'move-card',kind:'resource.cardOrganize',target:{version:organize.targetVersion},
+    payload:{operation:{action:'cards',paths:[imported.path],group:'手机分组'},expectedOrganizationDigest:organize.result.organizationDigest,expectedLibraryDigest:organize.result.libraryDigest}
+  }});
+  assert.equal(moved.result.groups.includes('手机分组'),true);
+  assert.equal((await host.rpc('listCards')).cards.find(card=>card.path===imported.path).group,'手机分组');
+  const version = await host.rpc('getMobileCardVersion',{path:imported.path});
+  const renamed = await host.rpc('submitMobileResourceEdit',{request:{
+    requestId:'rename-card',kind:'resource.cardRename',target:{version:moved.targetVersion},
+    payload:{path:imported.path,expectedDigest:version.digest,name:'管理角色改'}
+  }});
+  const renamedPath = renamed.result.path;
+  assert.notEqual(renamedPath,imported.path);
+  assert.equal((await host.rpc('listCards')).cards.some(card=>card.path===renamedPath),true);
+  const opened = await host.rpc('startChat',{path:renamedPath,sessionId:'management-game',mode:'story'});
+  const deletePreview = await host.rpc('previewMobileCardDelete',{paths:[renamedPath]});
+  assert.equal(deletePreview.cards[0].chatIds.length,1);
+  const deleted = await host.rpc('submitMobileResourceEdit',{request:{
+    requestId:'delete-card',kind:'resource.cardDelete',target:{version:renamed.targetVersion},
+    payload:{path:renamedPath,expectedDigest:deletePreview.cards[0].digest,deleteChats:true,chatIds:deletePreview.cards[0].chatIds}
+  }});
+  assert.equal(deleted.result.deleted,true);
+  assert.deepEqual(deleted.result.chatsRemoved,deletePreview.cards[0].chatIds);
+  assert.equal((await host.rpc('listCards')).cards.some(card=>card.path===renamedPath),false);
+  const sessions = await host.rpc('listSessions',{includeArchived:true});
+  assert.equal(sessions.sessions.some(item=>item.cardPath===renamedPath),false);
+  for (const method of ['organizeCards','deleteCard','renameResource','prepareDeleteChats','deleteChats']) {
+    await assert.rejects(host.rpc(method,{}),/静态能力许可/);
+  }
+`, {mobileCapabilities:'harmonyos-basic'}, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
+    `{hostServices:{sessions:{get:id=>id=='management-game'?(()=>{const events=[];return {id:'management-game',header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}}})():undefined,flush:async()=>{}}}}`))

@@ -49,6 +49,7 @@ import { createMobileGuidance } from './domain/mobile-guidance.js'
 import { createMobileCompaction, createMobileCompactionCheckpointStore } from './domain/mobile-compaction.js'
 import { createMobileContextOverview } from './domain/mobile-context-overview.js'
 import { createMobileResourceEdits } from './domain/mobile-resource-edits.js'
+import { createMobileCardManagement } from './domain/mobile-card-management.js'
 import { createRegexLibrary } from './domain/regex-library.js'
 import { copyJsonTree } from './domain/copy-json-tree.js'
 import { createCandidateContextReader } from './domain/candidate-context-reader.js'
@@ -3004,10 +3005,41 @@ export async function apply(ctx, config = {}) {
   const playCardSnapshots = createPlayCardSnapshots({ worldBooks, planner: contextPlanner, readCard: readChatCard, writeChat, captureSceneWorldbook, userPreferenceProfile })
   const ensurePlayCardSnapshot = playCardSnapshots.ensure
   const mobileResourceJobs = new Map()
+  const mobileCardManagement = mobileBasic ? createMobileCardManagement({
+    readOrganization: () => cardOrganization.read(),
+    updateOrganization: (input, availablePaths) => cardOrganization.update(input, availablePaths),
+    listCards,
+    readCard,
+    renameCard: (cardPath, name) => resourceGraph.rename(cardPath, name),
+    deleteCard: async cardPath => {
+      if (await readCard(cardPath).catch(() => undefined)) return await deleteCard(cardPath)
+      return { deleted: true, cardPath }
+    },
+    finalizeCardDeletion: async cardPath => {
+      await fileResources.unbindMaterial(cardPath).catch(() => {})
+      await cardOrganization.movePath(cardPath, null)
+    },
+    listPlayChats: async paths => {
+      const wanted = new Set(paths.map(path => String(path || '')))
+      const rows = await mobileVisibility.filterSessions(await listTavernSessions())
+      return rows.filter(chat => wanted.has(String(chat.cardPath || '')) && groupOfMode(chat.mode) === 'play')
+    },
+    deleteChat: async chatId => {
+      if (!(await readChat(chatId).catch(() => undefined))) return { removed: false }
+      const outcome = await deleteChats([chatId])
+      const result = outcome.results[0]
+      if (!result?.ok) throw Object.assign(new Error(result?.error || '游玩记录删除失败'), { code: 'MOBILE_CARD_CHAT_DELETE_FAILED' })
+      return { removed: true }
+    },
+    readOperationReceipt: requestId => fileResources.readOperationReceipt(requestId)
+  }) : null
   const mobileResourceEdits = mobileBasic ? createMobileResourceEdits({
     store: profileData,
     libraryEffect: ({ request, hash }, work) => fileResources.withOperationReceipt({ requestId: request.requestId, hash, kind: request.kind }, work),
     recoverLibraryEffect: async ({ request, hash }) => {
+      if (['resource.cardOrganize', 'resource.cardRename', 'resource.cardDelete'].includes(request.kind)) {
+        return await mobileCardManagement.recover({ requestId: request.requestId, hash, payload: request.payload })
+      }
       const proof = await fileResources.readOperationReceipt(request.requestId)
       if (!proof) return null
       if (proof.schema !== 1 || proof.hash !== hash || proof.kind !== request.kind) throw Object.assign(new Error('资源操作身份冲突'), { code: 'MOBILE_RESOURCE_CONFLICT' })
@@ -3105,6 +3137,7 @@ export async function apply(ctx, config = {}) {
       if (expectedDigest !== undefined && expectedDigest !== status.digest) throw new Error('人物卡或世界书已再次修改，请刷新后确认')
       return { patch: await playCardSnapshots.replacement(chat, card, expectedDigest, resolvedWorldBook), digest: status.digest }
     },
+    cardManagement: mobileCardManagement,
   }) : null
   if (mobileResourceEdits) effect(() => () => mobileResourceEdits.close(), 'dsh-tavern: close mobile resource edits')
   async function ensureNativeSystemPrefix(session, chat) {
@@ -5001,6 +5034,9 @@ export async function apply(ctx, config = {}) {
       // Only typed resource references participate. Story prose is never scanned
       // for path-looking text, rewritten, or treated as a filesystem address.
       const resourcePaths = [args?.path, args?.cardPath, args?.targetPath, args?.source?.path, args?.source?.cardPath,
+        args?.request?.payload?.path, args?.request?.payload?.sourcePath,
+        ...(Array.isArray(args?.paths) ? args.paths : []),
+        ...(Array.isArray(args?.request?.payload?.operation?.paths) ? args.request.payload.operation.paths : []),
         ...(Array.isArray(args?.sources) ? args.sources.flatMap(source => [source?.path, source?.cardPath]) : [])]
         .filter(value => typeof value === 'string')
       for (const resourcePath of resourcePaths) if (!await isMobileSaveResourceVisible(resourcePath)) {
@@ -5008,7 +5044,7 @@ export async function apply(ctx, config = {}) {
       }
       // An explicit small surface, not a blacklist of today's script RPC names.
       // Future RPC methods remain closed until reviewed for this profile.
-      const allowed = new Set(['getMobileSystemPrompts', 'submitMobileSystemPrompts', 'queryMobileSystemPrompts', 'prepareMobileSystemPromptsExport', 'getMobileCapabilities', 'listCards', 'getCard', 'getCardOpenings',
+      const allowed = new Set(['getMobileSystemPrompts', 'submitMobileSystemPrompts', 'queryMobileSystemPrompts', 'prepareMobileSystemPromptsExport', 'getMobileCapabilities', 'getMobileCardManagement', 'previewMobileCardDelete', 'listCards', 'getCard', 'getCardOpenings',
         'importCard', 'importWorldBook', 'listWorldBooks', 'getWorldBook', 'exportWorldBook',
         'getWorldBookBinding', 'getWorldBookAssociations', 'bindWorldBook', 'setWorldBookBindings', 'unbindWorldBook',
         'getHostCompatibility', 'getSessionPatchStatus', 'getSessionPatchClient', 'confirmSessionPatch',
@@ -5054,6 +5090,13 @@ export async function apply(ctx, config = {}) {
         if (owner !== 'resources' && !await isMobileSaveSessionVisible(owner)) {
           throw Object.assign(new Error('该导入尚未发布，请查询原导入结果'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
         }
+      }
+      if (method === 'getMobileCardManagement' && (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)) {
+        throw new Error('MOBILE_CARD_MANAGEMENT_ARGUMENTS')
+      }
+      if (method === 'previewMobileCardDelete' && (!args || typeof args !== 'object' || Array.isArray(args)
+        || Object.keys(args).some(key => key !== 'paths') || !Array.isArray(args.paths))) {
+        throw new Error('MOBILE_CARD_MANAGEMENT_ARGUMENTS')
       }
       if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn','compactContext','restoreContext','applyConversationPreset','setConversationGenerationSettings'].includes(method)) {
         throw new Error('手机写操作必须使用持久请求协议 submitDialogueCommand')
@@ -5556,6 +5599,14 @@ export async function apply(ctx, config = {}) {
         return { title: saved.title }
       }
       case 'markConversationOpened': return await conversationRegistry.touch(args && args.sessionId, Date.now())
+      case 'getMobileCardManagement': {
+        if (!mobileResourceEdits) throw new Error('仅用于手机人物卡管理')
+        return await mobileResourceEdits.cardManagementView()
+      }
+      case 'previewMobileCardDelete': {
+        if (!mobileResourceEdits) throw new Error('仅用于手机人物卡管理')
+        return await mobileResourceEdits.previewCardDelete(args.paths)
+      }
       case 'listMobileCardImports': return await mobileCardImport.list()
       case 'importMobileCard': {
         const archive = await mobileCardImport.archive(args && args.id)
