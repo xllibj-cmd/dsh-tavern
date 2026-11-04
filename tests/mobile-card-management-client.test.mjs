@@ -226,3 +226,12 @@ for (const confirm of [true, false]) {
     } else { assert.equal(outcome, null); assert.deepEqual(h.submitted, []) }
   })
 }
+
+test('删除绑定用户确认的预览版本，只用本批成功回执推进下一卡版本', async () => {
+  const h = fixture()
+  const call = async (method, args) => method === 'getMobileCardManagement'
+    ? { version: 99 } // Unrelated tab changed the library after preview.
+    : h.rpc(method, args)
+  await api.remove(cards, h.askConfirm, call, h.submit)
+  assert.deepEqual(h.submitted.map(request => request.target.version), [7, 8])
+})

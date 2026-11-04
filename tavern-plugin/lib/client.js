@@ -14128,15 +14128,15 @@ async function deleteMobileCards(cards, askConfirm, call, submit) {
   const deleteChats = !preserveOnly && previewChats.length
     ? await askConfirm("所选人物卡还有 " + previewChats.length + " 个游玩记录，要一起删除吗？\n\n" + chatNames + (previewChats.length > 20 ? "\n……共 " + previewChats.length + " 个" : "") + "\n\n删除后无法恢复。", { confirmText: "一起删除", cancelText: "保留游玩记录" })
     : false;
+  let expectedVersion = preview.version;
   for (const card of remaining) {
     const detail = reviewed.get(card.path);
     try {
-      const current = await mobileCardManagementView(call);
       const record = await submit({
         owner: "resources",
         clientContext: { chats: previewChats, cardName: card.name },
         kind: "resource.cardDelete",
-        target: { version: current.version },
+        target: { version: expectedVersion },
         payload: {
           path: card.path,
           expectedDigest: detail.digest,
@@ -14144,6 +14144,7 @@ async function deleteMobileCards(cards, askConfirm, call, submit) {
           chatIds: deleteChats === true ? detail.chatIds || [] : []
         }
       });
+      expectedVersion = record.targetVersion;
       completed(card, record, previewChats);
     } catch (error) {
       failed(card, error);
