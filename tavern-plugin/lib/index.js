@@ -282,17 +282,33 @@ export async function apply(ctx, config = {}) {
   const mobileCardAccessScope = new AsyncLocalStorage()
   let mobileCardReaders = 0
   let mobileCardWriter = false
+  let mobileCardWaitingWriters = 0
+  let mobileCardWriterTail = Promise.resolve()
+  let mobileCardReadersDrained = null
   async function mobileCardAccess(work, exclusive = false) {
     if (!mobileBasic || mobileCardAccessScope.getStore()?.active) return await work()
-    if (mobileCardWriter || exclusive && mobileCardReaders) throw Object.assign(new Error('人物卡管理或游玩操作进行中，请稍后重试'), { code: 'MOBILE_RESOURCE_BUSY' })
-    if (exclusive) mobileCardWriter = true
-    else mobileCardReaders++
+    let releaseWriter
+    if (exclusive) {
+      mobileCardWaitingWriters++
+      const previous = mobileCardWriterTail
+      mobileCardWriterTail = new Promise(resolve => { releaseWriter = resolve })
+      await previous
+      if (mobileCardReaders) await new Promise(resolve => { mobileCardReadersDrained = resolve })
+      mobileCardWaitingWriters--
+      mobileCardWriter = true
+    } else {
+      if (mobileCardWriter || mobileCardWaitingWriters) throw Object.assign(new Error('人物卡管理或游玩操作进行中，请稍后重试'), { code: 'MOBILE_RESOURCE_BUSY' })
+      mobileCardReaders++
+    }
     const scope = { active: true }
     try { return await mobileCardAccessScope.run(scope, work) }
     finally {
       scope.active = false
-      if (exclusive) mobileCardWriter = false
-      else mobileCardReaders--
+      if (exclusive) { mobileCardWriter = false; releaseWriter() }
+      else {
+        mobileCardReaders--
+        if (!mobileCardReaders) { mobileCardReadersDrained?.(); mobileCardReadersDrained = null }
+      }
     }
   }
   // Cordis disposes effects concurrently. The phone's one storage owner must
@@ -3126,7 +3142,7 @@ export async function apply(ctx, config = {}) {
       await validateMobileCardMutation(request)
       return await fileResources.withOperationReceipt({ requestId: request.requestId, hash, kind: request.kind }, work)
     },
-    recoverLibraryEffect: async ({ request, hash }) => {
+    recoverLibraryEffect: async ({ request, hash }) => mobileCardAccess(async () => {
       if (['resource.cardOrganize', 'resource.cardRename', 'resource.cardDelete'].includes(request.kind)) {
         await validateMobileCardMutation(request)
         return await mobileCardManagement.recover({ requestId: request.requestId, hash, payload: request.payload })
@@ -3153,7 +3169,7 @@ export async function apply(ctx, config = {}) {
       const source = request.payload.mode === 'copy' ? { kind: 'standalone', path: proof.path } : request.payload.source
       const worldBook = await worldBooks.get(source)
       return { mode: request.payload.mode, source, worldBook, created: request.payload.mode === 'copy', recovered: true }
-    },
+    }, true),
     readCard: async cardPath => await readCard(cardPath),
     updateCard: (cardPath, patch) => updateCard(cardPath, patch),
     importCard: async ({ sourcePath, name, patch }) => {
@@ -3189,7 +3205,7 @@ export async function apply(ctx, config = {}) {
     updateWorldBook: (source, update) => worldBooks.update(source, update),
     importWorldBook: payload => worldBooks.import(payload),
     chatForSession, updateChat,
-    exclusive: async (owner, work) => {
+    exclusive: async (owner, work) => mobileCardAccess(async () => {
       const chat = owner && owner !== 'resources' ? await chatForSession(owner) : null
       if (chat) {
         await assertMobileChat(chat)
@@ -3203,7 +3219,7 @@ export async function apply(ctx, config = {}) {
         ? dialogueCommands.admitResource(owner, work) : work())
       mobileResourceJobs.set(key, current)
       return await current.finally(() => { if (mobileResourceJobs.get(key) === current) mobileResourceJobs.delete(key) })
-    },
+    }, true),
     synchronize: async (sessionId, chat) => {
       let handle
       try {
@@ -5109,8 +5125,10 @@ export async function apply(ctx, config = {}) {
   effect(() => () => conversationMigration.dispose())
 
   async function dispatchMethod(method, args, serverTemplate = false, dialogueAccepted = false) {
-    return await mobileCardAccess(() => dispatchMethodOwned(method, args, serverTemplate, dialogueAccepted),
-      ['submitMobileResourceEdit', 'queryMobileResourceEdit'].includes(method))
+    // Durable requests must persist their plan before reserving the library.
+    // Receipt queries remain readable while a writer waits for polling readers.
+    if (['submitMobileResourceEdit', 'queryMobileResourceEdit'].includes(method)) return await dispatchMethodOwned(method, args, serverTemplate, dialogueAccepted)
+    return await mobileCardAccess(() => dispatchMethodOwned(method, args, serverTemplate, dialogueAccepted))
   }
   async function dispatchMethodOwned(method, args, serverTemplate = false, dialogueAccepted = false) {
     if (mobileBasic) {

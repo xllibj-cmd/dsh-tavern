@@ -606,7 +606,7 @@ test('reviewed card mutations exclude concurrent starts and native foreground ad
   managementHooks['file-resources.js'] = {readCard:async (real,args)=>{enteredRead();await heldRead;return real(...args);}};
   const opening = host.rpc('startChat',{path:card.path,mode:'story'});
   await readyRead;
-  try {await assert.rejects(host.rpc('queryMobileResourceEdit',{requestId:request.requestId}),/进行中/);}
+  try {assert.equal((await host.rpc('queryMobileResourceEdit',{requestId:request.requestId})).status,'completed');}
   finally {releaseRead();}
   await opening;
 `, undefined, {}, null, `{hostServices:{sessionController:{prompt:async()=>{throw new Error('unexpected native prompt');}}}}`, cardManagementSeams));
@@ -685,3 +685,44 @@ test('mobile Chat cleanup queues native deletion only after registry removal and
   await assert.rejects(readFile(join(nativePath,'owned.json')),{code:'ENOENT'});
 `, undefined, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
   `{hostServices:{sessions:{get:id=>id==='cleanup-game'?(()=>{const events=[];return {id,header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}}})():undefined,flush:async()=>{}}}}`, cardManagementSeams));
+
+test('reviewed deletion persists identity while a polling read drains and remains queryable', () => profile(`
+  const card = (await host.rpc('importCard',{payload:payload('poll-delete',{name:'Polling delete',first_mes:'Hi'})})).card;
+  const preview = await host.rpc('previewMobileCardDelete',{paths:[card.path]});
+  const request = {requestId:'polling-delete',kind:'resource.cardDelete',target:{version:preview.version},
+    payload:{path:card.path,expectedDigest:preview.cards[0].digest,deleteChats:false,chatIds:[]}};
+  let releaseRead, enteredRead, holdFirstRead=true, executeCalls=0;
+  const heldRead = new Promise(resolve=>{releaseRead=resolve;});
+  const readyRead = new Promise(resolve=>{enteredRead=resolve;});
+  managementHooks['file-resources.js'] = {readCard:async (real,args)=>{
+    if(holdFirstRead){holdFirstRead=false;enteredRead();await heldRead;}
+    return real(...args);
+  }};
+  managementHooks['mobile-card-management.js'] = {execute:(real,args)=>{executeCalls++;return real(...args);}};
+  const polling = host.rpc('getCard',{path:card.path});
+  await readyRead;
+  const submission = host.rpc('submitMobileResourceEdit',{request}).then(result=>({result}),error=>({error}));
+  try {
+    let planned;
+    for(let attempt=0;attempt<100;attempt++) {
+      try {planned=JSON.parse(await readFile(join(data,'mobile-resource-commands/resources.json'),'utf8')).plans[request.requestId];}
+      catch(error){if(error.code!=='ENOENT')throw error;}
+      if(planned)break;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    assert.equal(planned?.request.requestId,request.requestId,'request identity must persist before waiting for the read');
+    assert.equal(executeCalls,0,'resource effects wait for the active reader');
+    const pending=await host.rpc('queryMobileResourceEdit',{requestId:request.requestId});
+    assert.equal(pending.requestId,request.requestId);
+    assert.equal(pending.status,'running','persisted in-flight identity must not become query-null');
+    await assert.rejects(host.rpc('getMobileCapabilities'),/进行中/,'new polling readers must not starve the queued writer');
+  } finally {releaseRead();await polling;}
+  const completed = await submission;
+  assert.ifError(completed.error);
+  assert.equal(completed.result.status,'completed');
+  assert.equal(completed.result.result.deleted,true);
+  assert.equal(executeCalls,1);
+  assert.equal((await host.rpc('queryMobileResourceEdit',{requestId:request.requestId})).status,'completed');
+  assert.deepEqual(await host.rpc('submitMobileResourceEdit',{request}),completed.result);
+  assert.equal((await host.rpc('listCards')).cards.some(row=>row.path===card.path),false);
+`, undefined, {}, null, null, cardManagementSeams));
