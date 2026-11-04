@@ -14775,7 +14775,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
             const saveTransferAbort = React.useRef(null);
             React.useEffect(() => () => saveTransferAbort.current?.abort(), []);
 			const cardBatch = useCardBatchDeletion(cards, busy, setBusy, refresh, props.archiveSession);
-			const organization = useCardOrganization(cards, busy, refresh, error => setError(error), cardBatch);
+			const organization = useCardOrganization(cardBatch.cards, busy, refresh, error => setError(error), cardBatch);
 			const [error, setError] = usePersistentError("左侧栏操作");
 			const [uiMode, setUiMode] = React.useState("play");
 			const [requestMode, setRequestMode] = React.useState("dsh");
