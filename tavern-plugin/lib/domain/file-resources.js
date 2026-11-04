@@ -161,7 +161,9 @@ export function createFileResourceStore(options = {}) {
     await plan.write(operationPath(operation.requestId), JSON.stringify({ schema: 1, requestId: operation.requestId, hash: operation.hash, kind: operation.kind, path: relative }))
   }
   async function readOperationReceipt(requestId) {
-    await ensure()
+    // Never depend on startup/directory initialization being re-run: the same
+    // process may have an interrupted, committed physical after-image to apply.
+    await mutations.recover()
     const bytes = await durableFiles.read(operationPath(requestId))
     return bytes === undefined ? null : JSON.parse(bytes.toString('utf8'))
   }

@@ -20,11 +20,11 @@ export function createResourceGraph(options = {}) {
     await fault({ operation, stage })
   }
 
-  async function projectRename(operation) {
+  async function projectRename(operation, proof) {
     const oldPath = operation.path
     // A persisted result is evidence from this graph operation, not a guess
     // based on today's filesystem. Do not repeat an already committed rename.
-    const renamed = operation.result || await resources.rename(oldPath, operation.name)
+    const renamed = proof ? { ...operation.result, oldPath, path: proof.path } : operation.result || await resources.rename(oldPath, operation.name)
     operation.result = renamed
     await checkpoint(operation, 'resource-renamed')
     const kind = resourceKind(oldPath)
@@ -77,9 +77,9 @@ export function createResourceGraph(options = {}) {
     return { kind, path: renamed.path }
   }
 
-  async function projectRemove(operation) {
+  async function projectRemove(operation, proof) {
     const normalized = normalizeResourcePath(operation.path, operation.expectedKind)
-    if (operation.stage === 'prepared') await resources.remove(normalized)
+    if (!proof && operation.stage === 'prepared') await resources.remove(normalized)
     await checkpoint(operation, 'resource-removed')
     if (resourceKind(normalized) === 'card') await options.cardOrganization?.movePath(normalized, null)
     if (resourceKind(normalized) === 'preset' && presets && typeof presets.remove === 'function') await presets.remove(normalized)
@@ -99,13 +99,40 @@ export function createResourceGraph(options = {}) {
     return { kind: resourceKind(normalized), path: normalized }
   }
 
-  async function execute(operation) {
+  async function execute(operation, proof) {
     const work = async () => {
-      if (operation.kind === 'rename') return await projectRename(operation)
-      if (operation.kind === 'remove') return await projectRemove(operation)
+      if (operation.kind === 'rename') return await projectRename(operation, proof)
+      if (operation.kind === 'remove') return await projectRemove(operation, proof)
       throw new Error('未知 Resource Graph operation: ' + str(operation.kind))
     }
     return resources.withOperationReceipt ? resources.withOperationReceipt(operation.operationIdentity, work) : work()
+  }
+
+  function conflict() { return Object.assign(new Error('资源操作身份冲突'), { code: 'MOBILE_RESOURCE_CONFLICT' }) }
+
+  async function recoverOperation(operation, proof) {
+    const identity = operation.operationIdentity
+    // Desktop graph journals retain their legacy command-replay contract.
+    if (!identity) return execute(operation)
+    // Reading the physical receipt also recovers an already published physical
+    // mutation journal. A graph's prepared intent alone is never effect proof.
+    if (proof === undefined) proof = await resources.readOperationReceipt(identity.requestId)
+    if (!proof) {
+      if (operation.stage !== 'prepared' || operation.result) throw conflict()
+      // Only release our graph slot; the durable request journal/history is
+      // untouched, so its owner can report this request as interrupted.
+      await operations.remove()
+      return null
+    }
+    if (proof.schema !== 1 || proof.requestId !== identity.requestId || proof.hash !== identity.hash || proof.kind !== identity.kind) throw conflict()
+    try {
+      normalizeResourcePath(proof.path, resourceKind(operation.path))
+    } catch { throw conflict() }
+    if (operation.kind === 'remove' && proof.path !== operation.path) throw conflict()
+    if (operation.result && (operation.result.oldPath !== operation.path || operation.result.path !== proof.path)) throw conflict()
+    // Project exclusively from the proven path, never operation.name or a new
+    // same-path file. In particular, do not call physical rename/remove again.
+    return execute(operation, proof)
   }
 
   function serialize(work) {
@@ -117,7 +144,7 @@ export function createResourceGraph(options = {}) {
   async function recover() {
     return serialize(async function () {
       const operation = await operations.read()
-      return operation ? await execute(operation) : null
+      return operation ? await recoverOperation(operation) : null
     })
   }
 
@@ -125,7 +152,7 @@ export function createResourceGraph(options = {}) {
     const operationIdentity = resources.operationIdentity?.()
     return serialize(async function () {
       const previous = await operations.read()
-      if (previous) await execute(previous)
+      if (previous) await recoverOperation(previous)
       const operation = { schemaVersion: 1, kind: 'rename', path: normalizeResourcePath(path), name: str(name), stage: 'prepared', ...(operationIdentity ? { operationIdentity } : {}) }
       await operations.write(operation)
       return await execute(operation)
@@ -136,7 +163,7 @@ export function createResourceGraph(options = {}) {
     const operationIdentity = resources.operationIdentity?.()
     return serialize(async function () {
       const previous = await operations.read()
-      if (previous) await execute(previous)
+      if (previous) await recoverOperation(previous)
       const operation = { schemaVersion: 1, kind: 'remove', path: normalizeResourcePath(path, expectedKind), expectedKind: str(expectedKind), stage: 'prepared', ...(operationIdentity ? { operationIdentity } : {}) }
       await operations.write(operation)
       return await execute(operation)
@@ -147,9 +174,11 @@ export function createResourceGraph(options = {}) {
   // alone does not prove that organization/assets/Chat projections are ready.
   async function readOperationReceipt(requestId) {
     return serialize(async () => {
+      const proof = await resources.readOperationReceipt(requestId)
+      if (proof && (proof.schema !== 1 || proof.requestId !== requestId)) throw conflict()
       const previous = await operations.read()
-      if (previous) await execute(previous)
-      return resources.readOperationReceipt(requestId)
+      if (previous?.operationIdentity?.requestId === requestId) await recoverOperation(previous, proof)
+      return proof
     })
   }
 

@@ -106,7 +106,7 @@ async function durableHarness(t, { fault, mutationFault } = {}) {
     operations: { read: () => store.readJson('graph.json'), write: operation => store.writeJson('graph.json', operation), remove: () => store.remove('graph.json') }
   }
   const resources = createFileResourceStore({ dataRoot: root, mutationFault })
-  return { store, organization, resources, graph: createResourceGraph({ ...options, resources, fault }),
+  return { store, organization, resources, options, graph: createResourceGraph({ ...options, resources, fault }),
     restart() { return createResourceGraph({ ...options, resources: createFileResourceStore({ dataRoot: root }) }) } }
 }
 
@@ -138,4 +138,142 @@ test('图投影恢复失败不返回物理改名凭据', async t => {
   await assert.rejects(app.resources.withOperationReceipt(identity, () => app.graph.rename('cards/old.json', 'new')), /projection blocked/)
   await assert.rejects(app.graph.readOperationReceipt(identity.requestId), /projection blocked/)
   assert.equal((await app.store.readJson('chat.json')).cardPath, 'cards/old.json')
+})
+
+const mobileIdentity = { requestId: 'prepared-mobile', hash: 'c'.repeat(64), kind: 'resource.cardRename' }
+const mobilePrepared = () => ({ schemaVersion: 1, kind: 'rename', path: 'cards/old.json', name: 'not-the-proof-name', stage: 'prepared', operationIdentity: { ...mobileIdentity } })
+
+for (const boundary of ['query', 'startup']) test(`手机 prepared 无物理证明：${boundary} 不执行改名且释放槽位而不改原卡`, async () => {
+  const app = harness()
+  await app.options.operations.write(mobilePrepared())
+  let renameCalls = 0
+  const resources = { ...app.options.resources, readOperationReceipt: async () => null,
+    async rename(...args) { renameCalls++; return app.options.resources.rename(...args) } }
+  const graph = createResourceGraph({ ...app.options, resources })
+  assert.equal(await (boundary === 'query' ? graph.readOperationReceipt(mobileIdentity.requestId) : graph.recover()), null)
+  assert.equal(renameCalls, 0)
+  assert.equal(app.snapshot().operation, null)
+  assert.deepEqual(app.snapshot().resourcePaths, ['cards/old.json'])
+  assert.equal(app.snapshot().chat.cardPath, 'cards/old.json')
+  // A new, explicit desktop command can use the slot; no abandoned intent runs.
+  await graph.rename('cards/old.json', 'new')
+  assert.equal(renameCalls, 1)
+})
+
+test('查询只为 requestId/hash/kind 全部匹配的物理凭据恢复图投影', async () => {
+  for (const mismatch of ['requestId', 'hash', 'kind']) {
+    const app = harness()
+    await app.options.operations.write(mobilePrepared())
+    const receipt = { schema: 1, ...mobileIdentity, path: 'cards/proven.json', [mismatch]: mismatch === 'hash' ? 'd'.repeat(64) : 'other' }
+    let renameCalls = 0
+    const graph = createResourceGraph({ ...app.options, resources: { ...app.options.resources,
+      readOperationReceipt: async () => receipt,
+      rename: async () => { renameCalls++; throw new Error('must not rename') }
+    } })
+    await assert.rejects(graph.readOperationReceipt(mobileIdentity.requestId), { code: 'MOBILE_RESOURCE_CONFLICT' })
+    assert.equal(renameCalls, 0)
+    assert.equal(app.snapshot().operation.stage, 'prepared')
+    assert.equal(app.snapshot().chat.cardPath, 'cards/old.json')
+  }
+})
+
+test('查询其他请求凭据不恢复无关 prepared 意图', async () => {
+  const app = harness()
+  await app.options.operations.write(mobilePrepared())
+  const receipt = { schema: 1, ...mobileIdentity, requestId: 'other', path: 'cards/proven.json' }
+  let renameCalls = 0
+  const graph = createResourceGraph({ ...app.options, resources: { ...app.options.resources,
+    readOperationReceipt: async () => receipt,
+    rename: async () => { renameCalls++; throw new Error('must not rename') }
+  } })
+  assert.deepEqual(await graph.readOperationReceipt('other'), receipt)
+  assert.equal(renameCalls, 0)
+  assert.equal(app.snapshot().operation.operationIdentity.requestId, mobileIdentity.requestId)
+})
+
+
+for (const boundary of ['query', 'startup']) test(`物理证明加 prepared 无 result：${boundary} 仅按证明路径投影且保留重建的旧路径`, async t => {
+  const app = await durableHarness(t)
+  await app.store.writeJson('graph.json', mobilePrepared())
+  await app.store.writeJson('request-history.json', { requestId: mobileIdentity.requestId, status: 'running', keep: 'original request' })
+  await app.resources.withOperationReceipt(mobileIdentity, () => app.resources.rename('cards/old.json', 'proven'))
+  await app.resources.importCard({ name: 'old.json' }, { name: 'replacement', description: 'do not move' })
+  let renameCalls = 0
+  const graph = createResourceGraph({ ...app.options, resources: { ...app.resources,
+    rename: async () => { renameCalls++; throw new Error('physical rename replay forbidden') }
+  } })
+  const result = await (boundary === 'query' ? graph.readOperationReceipt(mobileIdentity.requestId) : graph.recover())
+  assert.equal(result.path, 'cards/proven.json', 'use receipt.path, not the prepared requested name')
+  assert.equal(renameCalls, 0)
+  assert.equal((await app.resources.readCard('cards/old.json')).description, 'do not move')
+  assert.equal((await app.resources.readCard('cards/proven.json')).name, 'old')
+  assert.equal((await app.store.readJson('chat.json')).cardPath, 'cards/proven.json')
+  assert.equal((await app.store.readJson('index.json')).chats[0].cardPath, 'cards/proven.json')
+  assert.equal(await app.store.readJson('graph.json'), undefined)
+  assert.deepEqual(await app.store.readJson('request-history.json'), { requestId: mobileIdentity.requestId, status: 'running', keep: 'original request' })
+})
+
+test('同进程物理 journal 第一项后中断：先恢复物理回执再投影，不重调 rename', async t => {
+  let fired = false
+  const app = await durableHarness(t, { mutationFault({ journal, side, index }) {
+    if (!fired && journal.label.startsWith('rename-resource:') && side === 'after' && index === 1) {
+      fired = true
+      throw Object.assign(new Error('power loss'), { code: 'DSH_TAVERN_SIMULATED_CRASH' })
+    }
+  } })
+  await app.resources.ensure()
+  await assert.rejects(app.resources.withOperationReceipt(mobileIdentity, () => app.graph.rename('cards/old.json', 'new')), /power loss/)
+  assert.equal((await app.store.readJson('graph.json')).stage, 'prepared')
+  let renameCalls = 0
+  // Keep the same file store: an initialized store still must recover its journal.
+  const graph = createResourceGraph({ ...app.options, resources: { ...app.resources,
+    rename: async () => { renameCalls++; throw new Error('physical rename replay forbidden') }
+  } })
+  const receipt = await graph.readOperationReceipt(mobileIdentity.requestId)
+  assert.equal(receipt.path, 'cards/new.json')
+  assert.equal(renameCalls, 0)
+  assert.equal((await app.store.readJson('chat.json')).cardPath, receipt.path)
+  assert.equal(await app.resources.readCard('cards/old.json'), undefined)
+  assert.equal((await app.resources.readCard(receipt.path)).name, 'old')
+})
+
+test('手机无物理证明的 prepared 删除只释放槽位；不删除卡或请求历史', async t => {
+  const app = await durableHarness(t)
+  const identity = { ...mobileIdentity, kind: 'resource.cardDelete' }
+  const prepared = { schemaVersion: 1, kind: 'remove', path: 'cards/old.json', expectedKind: 'card', stage: 'prepared', operationIdentity: identity }
+  await app.store.writeJson('graph.json', prepared)
+  await app.store.writeJson('request-history.json', { keep: true })
+  let removeCalls = 0
+  const graph = createResourceGraph({ ...app.options, resources: { ...app.resources,
+    remove: async () => { removeCalls++; throw new Error('must not delete') }
+  } })
+  assert.equal(await graph.recover(), null)
+  assert.equal(removeCalls, 0)
+  assert.equal(await app.store.readJson('graph.json'), undefined)
+  assert.deepEqual(await app.store.readJson('request-history.json'), { keep: true })
+  assert.equal((await app.resources.readCard('cards/old.json')).name, 'old')
+  await app.resources.withOperationReceipt({ ...identity, requestId: 'new-explicit-request' }, () => graph.rename('cards/old.json', 'later'))
+  assert.equal((await app.resources.readCard('cards/later.json')).name, 'old')
+})
+
+for (const kind of ['rename', 'remove']) test(`桌面无 operationIdentity 的 prepared ${kind} 保留启动重放兼容`, async () => {
+  const app = harness()
+  await app.options.operations.write({ schemaVersion: 1, kind, path: 'cards/old.json', name: 'new', expectedKind: 'card', stage: 'prepared' })
+  const result = await app.graph.recover()
+  assert.equal(result.kind, 'card')
+  assert.deepEqual(app.snapshot().resourcePaths, kind === 'rename' ? ['cards/new.json'] : [])
+  assert.equal(app.snapshot().operation, null)
+})
+
+test('手机非 prepared 状态缺证明时保留证据并拒绝恢复，不重做物理效果', async () => {
+  const app = harness()
+  await app.options.operations.write({ ...mobilePrepared(), stage: 'resource-renamed', result: { oldPath: 'cards/old.json', path: 'cards/new.json' } })
+  let renameCalls = 0
+  const graph = createResourceGraph({ ...app.options, resources: { ...app.options.resources,
+    readOperationReceipt: async () => null,
+    rename: async () => { renameCalls++; throw new Error('must not rename') }
+  } })
+  await assert.rejects(graph.recover(), { code: 'MOBILE_RESOURCE_CONFLICT' })
+  assert.equal(renameCalls, 0)
+  assert.equal(app.snapshot().operation.stage, 'resource-renamed')
 })
