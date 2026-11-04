@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "recordedOn": "2026-11-05",
+  "scope": "v36 card management migration, fixed candidate v37",
+  "finalArtifact": {
+    "schema": 1,
+    "sourceRevision": "0361dad9ff12d849248f30d64f0faebf2eafe6c7",
+    "runtimeSequence": 37,
+    "runtimeDirectory": "dsh-tavern-runtime-v37-a4e4ef75",
+    "dshVersion": "0.1.5-rc.2",
+    "hostCompatibility": "harmony-basic-v1",
+    "hap": "dsh-tavern-0361dad9-v37-signed.hap",
+    "hapBytes": 188819923,
+    "hapSha256": "f46a079d9f8840d6cdf7432b9e55a524d64a5bdd370813995a21a56d6ed94669",
+    "signatureVerified": true,
+    "publicCertificateChainSha256": "3a2ce5ecda42075b6caa19d52341c72e3b76ec3972752b7ade6fec97eb92b4b8",
+    "sameCertificateChainAsV35AndV36": true,
+    "exactPayloadResourceInventoryVerified": true,
+    "bootstrapAndBytecodeVerified": true,
+    "tests": {
+      "domainPersistenceAndResources": "73/73",
+      "phoneClientAndBrowser": "40/40",
+      "pinnedHostAndRelatedSaveFork": "98/98",
+      "total": 211,
+      "skipped": 0
+    },
+    "installed": false,
+    "stageComplete": false,
+    "agentInitiatedRealModelRequests": 0,
+    "normalLibraryTestWrites": false,
+    "pending": [
+      "reconnect same phone and replace-install v37",
+      "permission to clear only agent-created unknown isolation outbox marker",
+      "same-device isolated UI deletion and failure recovery",
+      "normal-library human preservation regression",
+      "new final-package upgrade readiness and five full-integrity cold starts"
+    ]
+  },
+  "priorIntermediateV36": {
+    "installed": true,
+    "sourceRevision": "10fc966c50b232a075f6abfbf6a314bcfb78f2c3",
+    "isolatedBusinessReadyMs": 56163.294833,
+    "fullRuntimeValidationMs": 4699,
+    "confirmed": true,
+    "isolatedSyntheticManagementRpc": "group/create/rename, favorite, move, card file rename, duplicate receipt and query, generic write denial passed",
+    "isolatedUi": "synthetic card search and two opening-only games created",
+    "deleteUi": "failed MOBILE_RESOURCE_BUSY before durable journal; no card deleted; original pending identity preserved",
+    "acceptance": false
+  },
+  "deviceNow": {
+    "hdc": "empty on fresh cross-day check",
+    "v37Installed": false,
+    "lastAppLibrary": "reliability-v1 isolation namespace",
+    "normalLibraryRegression": "not performed this round"
+  },
+  "historyNotReusedAsAcceptance": true,
+  "uninstall": false,
+  "clearAppData": false,
+  "push": false,
+  "privateKeysRead": false,
+  "modelKeysRead": false,
+  "rawCredentialsExported": false
+}
