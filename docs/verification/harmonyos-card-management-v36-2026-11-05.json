@@ -24,17 +24,33 @@
       "total": 211,
       "skipped": 0
     },
-    "installed": false,
+    "installed": true,
     "stageComplete": false,
     "agentInitiatedRealModelRequests": 0,
     "normalLibraryTestWrites": false,
     "pending": [
-      "reconnect same phone and replace-install v37",
-      "permission to clear only agent-created unknown isolation outbox marker",
-      "same-device isolated UI deletion and failure recovery",
+      "unlock phone after automatic screen lock",
+      "remaining isolated UI management/batch deletion",
+      "same-device response-loss and restart query recovery",
       "normal-library human preservation regression",
-      "new final-package upgrade readiness and five full-integrity cold starts"
-    ]
+      "normal upgrade readiness and five full-integrity cold starts"
+    ],
+    "installation": {
+      "method": "HDC replace install -r",
+      "status": "passed",
+      "sameKnownDevice": true,
+      "uninstall": false,
+      "clearData": false
+    },
+    "isolatedUpgradeReadyMs": 55955.731917,
+    "isolatedFullRuntimeValidationMs": 4555,
+    "isolatedRuntimeConfirmed": true,
+    "approvedSingleMarkerRemoved": true,
+    "isolatedUiDelete": {
+      "preserveHistory": "passed",
+      "deleteConfirmedHistory": "passed",
+      "realModelRequests": 0
+    }
   },
   "priorIntermediateV36": {
     "installed": true,
@@ -48,10 +64,11 @@
     "acceptance": false
   },
   "deviceNow": {
-    "hdc": "empty on fresh cross-day check",
-    "v37Installed": false,
+    "hdc": "same known device online",
+    "v37Installed": true,
     "lastAppLibrary": "reliability-v1 isolation namespace",
-    "normalLibraryRegression": "not performed this round"
+    "normalLibraryRegression": "not performed this round",
+    "currentBlocker": "screen auto-locked; aa start returns10106102; user asked to unlock"
   },
   "historyNotReusedAsAcceptance": true,
   "uninstall": false,
@@ -59,5 +76,16 @@
   "push": false,
   "privateKeysRead": false,
   "modelKeysRead": false,
-  "rawCredentialsExported": false
+  "rawCredentialsExported": false,
+  "v37SameDevice": {
+    "isolatedBusinessReadyMs": 55955.731917,
+    "fullRuntimeValidationMs": 4555,
+    "runtimeConfirmed": true,
+    "approvedSingleMarkerCleanup": true,
+    "otherLocalStorageKeysUnchanged": true,
+    "uiDeletePreserveHistory": true,
+    "uiDeleteWithConfirmedHistory": true,
+    "normalLibraryTouched": false,
+    "agentInitiatedRealModelRequests": 0
+  }
 }
