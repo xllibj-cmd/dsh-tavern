@@ -17,7 +17,7 @@ function fixture() {
   const receipts = new Map()
   const api = createMobileCardManagement({
     readOrganization: async () => structuredClone(organization),
-    updateOrganization: async (operation, availablePaths) => {
+    updateOrganization: async (operation, availablePaths, identity) => {
       effects.push(['organize', structuredClone(operation)])
       if (operation.action === 'create') {
         if (organization.groups.includes(operation.name)) throw new Error('已有同名分组')
@@ -40,6 +40,7 @@ function fixture() {
           }
         }
       } else throw new Error('未知操作')
+      if (identity) receipts.set(identity.requestId, { schema: 1, ...identity, path: 'card-organization.json' })
       return structuredClone(organization)
     },
     listCards: async () => [...cards.keys()].map(path => ({
@@ -116,7 +117,7 @@ test('组织操作检查库和组织摘要；已应用操作可幂等恢复', as
     operation: { action: 'cards', paths: ['cards/a.json', 'cards/b.json'], group: '常用' },
     expectedOrganizationDigest: created.organizationDigest,
     expectedLibraryDigest: created.libraryDigest
-  }, 'move', 'b'.repeat(64)))
+  }, 'move'))
   assert.deepEqual(repeated.groups, moved.groups)
   const stale = await h.api.execute(requestOf({
     operation: { action: 'cards', paths: ['cards/a.json'], group: '旧组' },
@@ -177,4 +178,62 @@ test('删除卡后按确认集合同删游玩记录；中断后凭证明补删�
   assert.deepEqual(recovered.chatsRemoved.sort(), ['chat-a1', 'chat-a2'])
   assert.equal(second.chats.length, 1)
   assert.deepEqual(second.effects.filter(effect => effect[0] === 'delete-card'), [])
+})
+
+
+test('未分组、取消收藏与移回未分组是合法管理状态', async () => {
+  const h = fixture()
+  h.organization.cards['cards/b.json'] = { starred: false, group: '' }
+  const before = await h.api.view()
+  await h.api.execute(requestOf({ operation: { action: 'cards', paths: ['cards/a.json'], group: '', starred: false },
+    expectedOrganizationDigest: before.organizationDigest, expectedLibraryDigest: before.libraryDigest }))
+  assert.deepEqual(h.organization.cards['cards/a.json'], { group: '', starred: false })
+  assert.equal((await h.api.view()).cards.length, 2)
+})
+
+test('查询无持久效果证明的请求不执行任何写操作，不从相似状态猜测成功', async () => {
+  const h = fixture()
+  const before = await h.api.view()
+  const request = requestOf({ operation: { action: 'create', name: '未执行' },
+    expectedOrganizationDigest: before.organizationDigest, expectedLibraryDigest: before.libraryDigest })
+  assert.equal(await h.api.recover(request), null)
+  assert.deepEqual(h.effects, [])
+  h.organization.groups.push('未执行')
+  await assert.rejects(h.api.execute(request), { code: 'MOBILE_RESOURCE_STALE' })
+  assert.deepEqual(h.effects, [])
+})
+
+test('拒绝原型链请求身份、越界路径、非法文件名与空白分组', async () => {
+  const h = fixture()
+  const view = await h.api.view()
+  const rename = { path: 'cards/a.json', expectedDigest: view.cards[0].digest, name: '新甲' }
+  for (const id of ['constructor', '__proto__', 'toString', 'hasOwnProperty'])
+    await assert.rejects(h.api.execute(requestOf(rename, id)), { code: 'MOBILE_RESOURCE_INVALID' })
+  for (const name of ['../evil', 'a/b', 'a\\b', ' ', '.'])
+    await assert.rejects(h.api.execute(requestOf({ ...rename, name })), { code: 'MOBILE_RESOURCE_INVALID' })
+  for (const path of ['cards/a/../../x', 'worldbooks/a.json', 'cards/a.json\u0000', 'cards//a.json'])
+    await assert.rejects(h.api.execute(requestOf({ ...rename, path })), { code: 'MOBILE_RESOURCE_INVALID' })
+  await assert.rejects(h.api.execute(requestOf({ operation: { action: 'create', name: '  ' },
+    expectedOrganizationDigest: view.organizationDigest, expectedLibraryDigest: view.libraryDigest })), { code: 'MOBILE_RESOURCE_INVALID' })
+  assert.deepEqual(h.effects, [])
+})
+
+test('删除的效果证明不得被用于清理后来同路径的新卡', async () => {
+  const h = fixture()
+  const card = (await h.api.view()).cards[0]
+  h.receipts.set('interrupted', { schema: 1, requestId: 'interrupted', hash: 'd'.repeat(64), kind: 'resource.cardDelete', path: card.path })
+  h.cards.set(card.path, { path: card.path, name: '新导入', description: '必须保留' })
+  await assert.rejects(h.api.recover(requestOf({ path: card.path, expectedDigest: card.digest, deleteChats: true,
+    chatIds: ['chat-a1', 'chat-a2'] }, 'interrupted', 'd'.repeat(64))), { code: 'MOBILE_RESOURCE_CONFLICT' })
+  assert.equal(h.cards.get(card.path).description, '必须保留')
+  assert.deepEqual(h.effects, [])
+})
+
+test('组织操作已提交的身份不能接受不同参数摘要', async () => {
+  const h = fixture()
+  const view = await h.api.view()
+  const payload = { operation: { action: 'create', name: '新组' }, expectedOrganizationDigest: view.organizationDigest, expectedLibraryDigest: view.libraryDigest }
+  await h.api.execute(requestOf(payload))
+  await assert.rejects(h.api.recover(requestOf(payload, 'request', 'f'.repeat(64))), { code: 'MOBILE_RESOURCE_CONFLICT' })
+  assert.equal(h.effects.length, 1)
 })

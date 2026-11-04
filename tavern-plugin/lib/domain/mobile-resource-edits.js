@@ -9,7 +9,7 @@ const error = code => Object.assign(new Error(code), { code })
 const invalid = () => { throw error('MOBILE_RESOURCE_INVALID') }
 const capabilities = createMobileCapabilities('harmonyos-basic')
 function text(value, limit = 16000) { if (typeof value !== 'string' || value.length > limit) invalid(); return value }
-function identity(value) { if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)) invalid(); return value }
+function identity(value) { if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value) || value === 'prototype' || Object.hasOwn(Object.prototype, value)) invalid(); return value }
 function integer(value) { if (!Number.isSafeInteger(value) || value < 0) invalid(); return value }
 function digest(value) { if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) invalid(); return value }
 function json(value, depth = 0) {

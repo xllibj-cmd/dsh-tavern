@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { safeResourceName, normalizeResourcePath } from './file-resources.js'
 
 const error = code => Object.assign(new Error(code), { code })
 const invalid = () => { throw error('MOBILE_RESOURCE_INVALID') }
@@ -15,12 +16,20 @@ function text(value, limit) {
   return value
 }
 function pathOf(value) {
-  if (typeof value !== 'string' || !value.length || value.length > 300 || value.startsWith('/') || value.includes('..') || value.includes('\\')) invalid()
+  if (typeof value !== 'string' || !value.length || value.length > 300 || /[\u0000-\u001f\\]/.test(value)) invalid()
+  try { if (normalizeResourcePath(value, 'card') !== value || !value.startsWith('cards/')) invalid() } catch { invalid() }
   return value
 }
 function identity(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)) invalid()
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value) || value === 'prototype' || Object.hasOwn(Object.prototype, value)) invalid()
   return value
+}
+function groupName(value) { const name = text(value, 80).trim(); if (!name) invalid(); return name }
+function fileName(value) {
+  const name = text(value, 120).trim()
+  if (!name || /[/\\]/.test(name)) invalid()
+  try { if (safeResourceName(name) !== name) invalid() } catch { invalid() }
+  return name
 }
 function hashOf(value) {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) invalid()
@@ -46,7 +55,7 @@ function normalizeOrganization(value) {
   const cards = {}
   for (const [path, item] of Object.entries(value.cards)) {
     if (!object(item) || Object.keys(item).some(key => !['starred', 'group'].includes(key))) invalid()
-    cards[pathOf(path)] = { starred: item.starred === true, group: item.group === undefined ? '' : text(item.group, 80) }
+    cards[pathOf(path)] = { starred: item.starred === true, group: item.group === undefined || item.group === '' ? '' : groupName(item.group) }
   }
   return { groups, cards }
 }
@@ -55,11 +64,11 @@ function organizeOperationOf(raw) {
   keys(raw, ['action', 'name', 'group', 'paths', 'starred'])
   if (raw.action === 'create') {
     if (Object.hasOwn(raw, 'group') || Object.hasOwn(raw, 'paths') || Object.hasOwn(raw, 'starred')) invalid()
-    return { action: 'create', name: text(raw.name, 80).trim() }
+    return { action: 'create', name: groupName(raw.name) }
   }
   if (raw.action === 'rename') {
     if (Object.hasOwn(raw, 'paths') || Object.hasOwn(raw, 'starred')) invalid()
-    return { action: 'rename', group: text(raw.group, 80), name: text(raw.name, 80).trim() }
+    return { action: 'rename', group: text(raw.group, 80), name: groupName(raw.name) }
   }
   if (raw.action === 'delete') {
     if (Object.hasOwn(raw, 'name') || Object.hasOwn(raw, 'paths') || Object.hasOwn(raw, 'starred')) invalid()
@@ -70,7 +79,7 @@ function organizeOperationOf(raw) {
   if (!Array.isArray(raw.paths) || !raw.paths.length || raw.paths.length > 200) invalid()
   const paths = [...new Set(raw.paths.map(pathOf))]
   if (paths.length !== raw.paths.length) invalid()
-  if (raw.group !== undefined) raw.group = text(raw.group, 80)
+  if (raw.group !== undefined) raw.group = raw.group === '' ? '' : groupName(raw.group)
   if (raw.starred !== undefined && typeof raw.starred !== 'boolean') invalid()
   if (raw.group === undefined && raw.starred === undefined) invalid()
   return { action: 'cards', paths, ...(raw.group === undefined ? {} : { group: raw.group }), ...(raw.starred === undefined ? {} : { starred: raw.starred }) }
@@ -81,7 +90,7 @@ function organizePayloadOf(raw) {
 }
 function renamePayloadOf(raw) {
   keys(raw, ['path', 'expectedDigest', 'name'])
-  return { kind: 'resource.cardRename', path: pathOf(raw.path), expectedDigest: hashOf(raw.expectedDigest), name: text(raw.name, 120).trim() }
+  return { kind: 'resource.cardRename', path: pathOf(raw.path), expectedDigest: hashOf(raw.expectedDigest), name: fileName(raw.name) }
 }
 function deletePayloadOf(raw) {
   keys(raw, ['path', 'expectedDigest', 'deleteChats', 'chatIds'])
@@ -141,22 +150,12 @@ export function createMobileCardManagement(options) {
   function resultOf(state) {
     return { groups: structuredClone(state.organization.groups), organizationDigest: state.organizationDigest, libraryDigest: state.libraryDigest }
   }
-  function organizationAlreadyApplied(operation, state) {
-    if (operation.action === 'create') return state.organization.groups.includes(operation.name)
-    if (operation.action === 'rename') return !state.organization.groups.includes(operation.group) && state.organization.groups.includes(operation.name)
-    if (operation.action === 'delete') return !state.organization.groups.includes(operation.group)
-    return operation.paths.every(path => {
-      const current = state.organization.cards[path] || { starred: false, group: '' }
-      return (operation.group === undefined || current.group === operation.group) && (operation.starred === undefined || current.starred === operation.starred)
-    })
-  }
   async function organize(plan) {
+    const proof = await proofOf(plan, 'resource.cardOrganize', 'card-organization.json')
+    if (proof) return resultOf(await stateOf())
     const current = await stateOf()
-    if (current.organizationDigest !== plan.payload.expectedOrganizationDigest || current.libraryDigest !== plan.payload.expectedLibraryDigest) {
-      if (current.libraryDigest !== plan.payload.expectedLibraryDigest || !organizationAlreadyApplied(plan.payload.operation, current)) throw error('MOBILE_RESOURCE_STALE')
-      return resultOf(current)
-    }
-    await deps.updateOrganization(plan.payload.operation, current.cards.map(card => card.path))
+    if (current.organizationDigest !== plan.payload.expectedOrganizationDigest || current.libraryDigest !== plan.payload.expectedLibraryDigest) throw error('MOBILE_RESOURCE_STALE')
+    await deps.updateOrganization(plan.payload.operation, current.cards.map(card => card.path), { requestId: plan.requestId, hash: plan.hash, kind: plan.kind, expectedOrganizationDigest: plan.payload.expectedOrganizationDigest })
     return resultOf(await stateOf())
   }
   async function proofOf(plan, kind, expectedPath = '') {
@@ -184,7 +183,7 @@ export function createMobileCardManagement(options) {
     const current = await deps.listPlayChats([path])
     if (current.some(chat => !chatIds.includes(chat.chatId))) throw error('MOBILE_RESOURCE_STALE')
     for (const id of sortedIds(chatIds)) {
-      const result = await deps.deleteChat(id)
+      const result = await deps.deleteChat(id, path)
       if (!object(result) || (result.removed !== true && result.removed !== false)) throw error('MOBILE_CARD_CHAT_DELETE_FAILED')
     }
     return sortedIds(chatIds)
@@ -192,6 +191,8 @@ export function createMobileCardManagement(options) {
   async function removeCard(plan) {
     const proof = await proofOf(plan, 'resource.cardDelete', plan.payload.path)
     if (proof) {
+      // Never project deletion onto a subsequently imported same-path card.
+      if (await deps.readCard(plan.payload.path)) throw error('MOBILE_RESOURCE_CONFLICT')
       await deps.finalizeCardDeletion(plan.payload.path)
       const chatsRemoved = plan.payload.deleteChats ? await removeChats(plan.payload.path, plan.payload.chatIds) : []
       return { deleted: true, path: plan.payload.path, chatsRemoved }
@@ -205,6 +206,7 @@ export function createMobileCardManagement(options) {
     }
     const result = await deps.deleteCard(plan.payload.path)
     if (result?.deleted !== true) throw error('MOBILE_RESOURCE_FAILED')
+    await deps.finalizeCardDeletion(plan.payload.path)
     const chatsRemoved = plan.payload.deleteChats ? await removeChats(plan.payload.path, plan.payload.chatIds) : []
     return { deleted: true, path: plan.payload.path, chatsRemoved }
   }
@@ -236,6 +238,12 @@ export function createMobileCardManagement(options) {
       return { cards, organizationDigest: state.organizationDigest, libraryDigest: state.libraryDigest }
     },
     execute: async raw => run(planOf(raw)),
-    recover: async raw => run(planOf(raw))
+    recover: async raw => {
+      const plan = planOf(raw)
+      // A planned request is not authority to execute it. Only a receipt
+      // committed with the resource effect permits projection recovery.
+      const proof = await proofOf(plan, plan.kind, plan.kind === 'resource.cardOrganize' ? 'card-organization.json' : plan.kind === 'resource.cardDelete' ? plan.payload.path : '')
+      return proof ? run(plan) : null
+    }
   })
 }
