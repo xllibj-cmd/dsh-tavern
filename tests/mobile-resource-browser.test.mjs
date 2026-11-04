@@ -5,6 +5,8 @@ import { chromium } from 'playwright'
 import { browserReactScript } from './fixtures/browser-react.mjs'
 import { assembleTavernClient } from '../bin/build-tavern-client.mjs'
 import { createMobileResourceEdits } from '../tavern-plugin/lib/domain/mobile-resource-edits.js'
+import { createCardOrganization } from '../tavern-plugin/lib/domain/card-organization.js'
+import { createMobileCardManagement } from '../tavern-plugin/lib/domain/mobile-card-management.js'
 import { inspectWorldBookDocument, updateWorldBookDocument } from '../tavern-plugin/lib/domain/worldbook-resource.js'
 
 // 从当前源码现场组装客户端（不写 lib/client.js），配合真实 mobile-resource-edits
@@ -117,12 +119,43 @@ function createServer() {
       }
     },
   }
-  const service = createMobileResourceEdits(deps)
+  const organization = createCardOrganization(store)
+  files.set('card-organization.json', { version: 1, groups: ['测试分组'], cards: {} })
+  const playChats = new Map([[chat.id, { ...clone(chat), chatId: chat.id, title: '守灯人的记录' }]])
+  const failures = new Map()
+  const listCards = () => organization.project([...cards.values()].map(card => ({ path: card.path, name: card.name, hasImage: false })))
+  const management = createMobileCardManagement({
+    readOrganization: organization.read,
+    updateOrganization: organization.update,
+    listCards,
+    readCard: deps.readCard,
+    renameCard: async (path, name) => {
+      const target = 'cards/' + name.replace(/\.json$/, '') + '.json'
+      if (cards.has(target)) throw Object.assign(new Error('已有同名人物卡'), { code: 'MOBILE_RESOURCE_CONFLICT' })
+      cards.set(target, { ...cards.get(path), path: target })
+      cards.delete(path)
+      await organization.movePath(path, target)
+      return { path: target, name: cards.get(target).name }
+    },
+    deleteCard: async path => {
+      if (failures.has(path)) throw Object.assign(new Error(failures.get(path)), { code: failures.get(path) })
+      cards.delete(path)
+      await organization.movePath(path, null)
+      return { deleted: true }
+    },
+    listPlayChats: async paths => [...playChats.values()].filter(chat => paths.includes(chat.cardPath)).map(clone),
+    deleteChat: async id => ({ removed: playChats.delete(id) }),
+    readOperationReceipt: organization.readOperationReceipt,
+  })
+  const service = createMobileResourceEdits({ ...deps, cardManagement: management,
+    recoverLibraryEffect: async plan => ['resource.cardOrganize', 'resource.cardRename', 'resource.cardDelete'].includes(plan.request.kind)
+      ? management.recover({ requestId: plan.request.requestId, hash: plan.hash, payload: plan.request.payload }) : null,
+  })
   const catalog = () => ({ standalone: [...worldbooks.keys()].filter(key => !key.startsWith('card:')).map(path => {
     const record = worldbooks.get(path)
     return { kind: 'standalone', path, name: record.view.displayName, entryCount: record.view.entryCount, enabledCount: record.view.enabledCount, diagnostics: 0, importedAt: 1, updatedAt: 2, globalEnabled: false }
   }), embedded: [], diagnostics: [] })
-  return { service, deps, cards, worldbooks, chat, files, catalog, bookRecord }
+  return { service, management, organization, playChats, failures, listCards, deps, cards, worldbooks, chat, files, catalog, bookRecord }
 }
 
 async function mount(t, options = {}) {
@@ -135,7 +168,7 @@ async function mount(t, options = {}) {
   const loseKinds = options.loseKinds || new Set()
   const allowedMethods = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'cardPlugins', 'getCardOrganization', 'getScriptInfo', 'getWorldBookBinding',
     'listMobileCardImports',
-    'getMobileCardVersion', 'getMobileWorldbookVersion', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
+    'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobileCardManagement', 'previewMobileCardDelete', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
     'listWorldBooks', 'getWorldBook', 'getWorldBookAssociations', 'confirmSessionPatch'])
   page.on('pageerror', error => errors.push(error.message))
   await page.route('http://tavern.test/**', async route => {
@@ -147,16 +180,23 @@ async function mount(t, options = {}) {
       let result
       if (method === 'getMobileCapabilities') result = { capabilities: { mode: 'harmonyos-basic' } }
       else if (method === 'listMobileCardImports') result = { imports: [] }
-      else if (method === 'listCards') result = { cards: [...server.cards.keys()].map(path => ({ path, name: server.cards.get(path).name, hasImage: false })) }
+      else if (method === 'listCards') result = { cards: await server.listCards() }
       else if (method === 'getCard') result = { card: server.cards.get(args.path) }
       else if (method === 'cardPlugins') result = { plugins: [] }
-      else if (method === 'getCardOrganization') result = { groups: [] }
+      else if (method === 'getCardOrganization') result = await server.organization.read()
       else if (method === 'getScriptInfo') result = { script: null }
       else if (method === 'getWorldBookBinding') result = { binding: { kind: 'none', source: null, name: '', available: true } }
       else if (method === 'getMobileCardVersion') result = await server.service.cardVersion(args.path)
+      else if (method === 'getMobileCardManagement') result = await server.service.cardManagementView()
+      else if (method === 'previewMobileCardDelete') result = await server.service.previewCardDelete(args.paths)
       else if (method === 'getMobileWorldbookVersion') result = await server.service.worldbookVersion(args.source)
       else if (method === 'previewMobileResourceApply') result = await server.service.previewApplyToGame(args)
       else if (method === 'submitMobileResourceEdit') {
+        if (options.dropBeforeKinds?.has(args.request.kind)) {
+          options.dropBeforeKinds.delete(args.request.kind)
+          calls.push({ method, args, droppedBeforeCommit: true })
+          return route.abort('failed')
+        }
         result = await server.service.commit(args.request)
         if (args.request && loseKinds.has(args.request.kind)) {
           loseKinds.delete(args.request.kind)
@@ -199,14 +239,14 @@ async function mount(t, options = {}) {
       slots: { inject(_name, run) { return run() }, register() { return () => {} } },
       sessions: { subagentAddress: () => null, refresh: async () => {}, list: { getSnapshot: () => ({ current: '', byId: {} }) }, binding: () => null },
       workspaces: {},
-      betterSidebar: { registerTab(spec) { tabs[spec.id] = spec; return () => {} } },
+      betterSidebar: { updateTab() {}, registerTab(spec) { tabs[spec.id] = spec; return () => {} } },
       tavernSessionSignals: { subscribe: noop },
     }
     window.client.apply(ctx)
     const React = modules.react
     const tabId = window.__tab || 'dsh-tavern:cards'
     modules['react-dom/client'].createRoot(document.querySelector('#root')).render(React.createElement(tabs[tabId].component,
-      { sessionId: 'game', scope: { sessionId: 'game' }, visible: true, tab: { id: tabId, meta: window.__tabMeta || null } }))
+      { ctx, sessionId: 'game', scope: { sessionId: 'game' }, visible: true, tab: { id: tabId, meta: window.__tabMeta || null } }))
   })
   const submits = kind => calls.filter(call => call.method === 'submitMobileResourceEdit' && call.args.request.kind === kind)
   const queries = () => calls.filter(call => call.method === 'queryMobileResourceEdit')
@@ -388,4 +428,259 @@ test('响应丢失后同一操作查询原身份恢复；不同内容先被拦�
   })
 
   assert.deepEqual(errors, [])
+})
+
+test('手机人物卡管理：分组移动与重命名走持久资源事务', async t => {
+  const context = await mount(t, { tab: 'dsh-tavern:cards' })
+  const { page, errors, submits } = context
+  await page.locator('.dsh-tavern-card-library').waitFor()
+  await page.locator('details.dsh-tavern-card-row-menu').first().locator('summary').click()
+  await page.getByRole('button', { name: '测试分组', exact: true }).click()
+  await context.waitForSubmit('resource.cardOrganize')
+  const organized = submits('resource.cardOrganize').at(-1)
+  assert.equal(organized.args.request.payload.operation.action, 'cards')
+  assert.deepEqual(organized.args.request.payload.operation.paths, ['cards/lin.json'])
+  assert.equal(organized.args.request.payload.operation.group, '测试分组')
+  assert.equal(organized.args.request.payload.expectedOrganizationDigest.length, 64)
+  assert.equal((await context.server.organization.read()).cards['cards/lin.json'].group, '测试分组')
+  const proof = await context.server.organization.readOperationReceipt(organized.args.request.requestId)
+  assert.equal(proof.path, 'card-organization.json')
+  assert.equal(proof.kind, 'resource.cardOrganize')
+  assert.equal(organized.args.request.payload.expectedLibraryDigest.length, 64)
+  await page.getByRole('button', { name: /林澈/ }).click()
+  await page.getByRole('button', { name: '重命名', exact: true }).click()
+  const prompt = page.locator('dialog[aria-label="重命名人物卡文件"]')
+  await prompt.locator('input').fill('lin-new.json')
+  await prompt.getByRole('button', { name: '确认', exact: true }).click()
+  await context.waitForSubmit('resource.cardRename')
+  const renamed = submits('resource.cardRename').at(-1)
+  assert.equal(renamed.args.request.payload.path, 'cards/lin.json')
+  assert.equal(renamed.args.request.payload.name, 'lin-new.json')
+  assert.equal(renamed.args.request.payload.expectedDigest.length, 64)
+  assert.equal(context.server.cards.has('cards/lin-new.json'), true)
+  assert.equal(context.server.cards.has('cards/lin.json'), false)
+  assert.equal((await context.server.organization.read()).cards['cards/lin-new.json'].group, '测试分组')
+  assert.deepEqual(errors, [])
+  assert.deepEqual(context.unexpected(), [])
+})
+
+test('手机人物卡批量删除：预览确认后可同删游玩记录', async t => {
+  const context = await mount(t, { tab: 'dsh-tavern:cards' })
+  const { page, errors, submits, confirmDialog, confirmButton } = context
+  await page.locator('.dsh-tavern-card-library').waitFor()
+  await page.getByRole('button', { name: '批量管理', exact: true }).click()
+  await page.getByRole('checkbox', { name: '选择人物卡：林澈（cards/lin.json）' }).check()
+  await page.getByRole('button', { name: '删除（1）', exact: true }).click()
+  await confirmDialog.waitFor()
+  assert.match(await confirmDialog.textContent(), /删除所选的 1 张人物卡/)
+  await confirmButton().click()
+  await confirmDialog.waitFor()
+  assert.match(await confirmDialog.textContent(), /1 个游玩记录/)
+  await confirmDialog.getByRole('button', { name: '一起删除', exact: true }).click()
+  await context.waitForSubmit('resource.cardDelete')
+  const deleted = submits('resource.cardDelete').at(-1)
+  assert.equal(deleted.args.request.payload.path, 'cards/lin.json')
+  assert.equal(deleted.args.request.payload.deleteChats, true)
+  assert.deepEqual(deleted.args.request.payload.chatIds, ['chat-1'])
+  assert.equal(deleted.args.request.payload.expectedDigest.length, 64)
+  assert.equal(context.server.playChats.has('chat-1'), false)
+  assert.equal(context.server.cards.has('cards/lin.json'), false)
+  assert.deepEqual(errors, [])
+  assert.deepEqual(context.unexpected(), [])
+})
+
+async function chooseBatchDelete(context, names = ['林澈（cards/lin.json）']) {
+  const { page, confirmDialog, confirmButton } = context
+  await page.getByRole('button', { name: '批量管理', exact: true }).click()
+  for (const name of names) await page.getByRole('checkbox', { name: '选择人物卡：' + name, exact: true }).check()
+  await page.getByRole('button', { name: '删除（' + names.length + '）', exact: true }).click()
+  await confirmDialog.waitFor()
+  await confirmButton().click()
+  await confirmDialog.getByRole('button', { name: '保留游玩记录', exact: true }).waitFor()
+}
+
+test('手机删除保留历史；批量部分失败保留勾选与固定错误码，重试只处理失败卡', async t => {
+  const context = await mount(t)
+  const { page, server, submits, confirmDialog, confirmButton } = context
+  server.cards.set('cards/other.json', { ...server.cards.get('cards/lin.json'), path: 'cards/other.json', name: '另一位' })
+  // Reload the visible list without changing the journal or resetting browser state.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.getByRole('button', { name: /另一位/ }).waitFor()
+  server.failures.set('cards/lin.json', 'MOBILE_RESOURCE_STALE')
+  await chooseBatchDelete(context, ['林澈（cards/lin.json）', '另一位（cards/other.json）'])
+  await confirmDialog.getByRole('button', { name: '保留游玩记录', exact: true }).click()
+  await page.getByRole('status').filter({ hasText: '已删除 1 张，1 张失败' }).waitFor()
+  assert.match(await page.locator('.dsh-tavern-card-batch-notice').textContent(), /林澈：MOBILE_RESOURCE_STALE/)
+  assert.equal(await page.getByRole('checkbox', { name: '选择人物卡：林澈（cards/lin.json）', exact: true }).isChecked(), true)
+  assert.equal(server.cards.has('cards/other.json'), false)
+  assert.equal(server.playChats.has('chat-1'), true)
+  server.failures.clear()
+  await page.getByRole('button', { name: '删除（1）', exact: true }).click()
+  await confirmDialog.waitFor()
+  await confirmButton().click()
+  await confirmDialog.getByRole('button', { name: '保留游玩记录', exact: true }).click()
+  await page.getByRole('status').filter({ hasText: '已删除 1 张。' }).waitFor()
+  assert.equal(server.cards.size, 0)
+  assert.equal(server.playChats.has('chat-1'), true)
+  assert.equal(submits('resource.cardDelete').length, 3)
+  assert.deepEqual(context.errors, [])
+})
+
+test('手机收藏与创建/重命名/删除分组、批量移动写入真实组织状态', async t => {
+  const context = await mount(t)
+  const { page, server } = context
+  await page.getByRole('button', { name: /林澈/ }).click()
+  await page.getByRole('button', { name: '☆ 收藏', exact: true }).click()
+  await page.getByRole('button', { name: '★ 已收藏', exact: true }).waitFor()
+  assert.equal((await server.organization.read()).cards['cards/lin.json'].starred, true)
+  await page.getByRole('button', { name: '创建分组', exact: true }).click()
+  let prompt = page.locator('dialog[aria-label="创建分组"]')
+  await prompt.locator('input').fill('新分组')
+  await prompt.getByRole('button', { name: '确认', exact: true }).click()
+  await prompt.waitFor({ state: 'hidden' })
+  assert.ok((await server.organization.read()).groups.includes('新分组'))
+  await page.getByRole('button', { name: '← 返回', exact: true }).click()
+  // Creating a group selects its initially empty filter.
+  await page.getByLabel('选择分组：新分组', { exact: true }).click()
+  await page.getByRole('button', { name: '全部', exact: true }).click()
+  await page.getByRole('button', { name: '批量管理', exact: true }).click()
+  await page.getByRole('checkbox', { name: '选择人物卡：林澈（cards/lin.json）', exact: true }).check()
+  await page.getByLabel('移动所选人物卡到分组').selectOption('group:新分组')
+  await context.waitForSubmit('resource.cardOrganize', 3)
+  await page.getByLabel('移动所选人物卡到分组').isEnabled()
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  assert.equal((await server.organization.read()).cards['cards/lin.json'].group, '新分组')
+  await page.getByLabel('选择分组：全部', { exact: true }).click()
+  await page.getByRole('button', { name: '管理分组', exact: true }).click()
+  await page.getByRole('button', { name: '重命名分组：新分组', exact: true }).click()
+  prompt = page.locator('dialog[aria-label="重命名分组"]')
+  await prompt.locator('input').fill('改名分组')
+  await prompt.getByRole('button', { name: '确认', exact: true }).click()
+  await page.getByRole('button', { name: '删除分组：改名分组', exact: true }).click()
+  await context.confirmButton().click()
+  await page.getByRole('button', { name: '删除分组：改名分组', exact: true }).waitFor({ state: 'hidden' })
+  const state = await server.organization.read()
+  assert.equal(state.groups.includes('改名分组'), false)
+  assert.equal(state.cards['cards/lin.json'].group, '')
+  assert.equal(state.cards['cards/lin.json'].starred, true)
+  assert.deepEqual(context.errors, [])
+})
+
+for (const kind of ['resource.cardOrganize', 'resource.cardRename', 'resource.cardDelete']) {
+  test(kind + ' lost response: retry queries original before preflight, never resubmits', async t => {
+    const context = await mount(t, { loseKinds: new Set([kind]) })
+    const { page, server, calls, submits, confirmDialog, confirmButton } = context
+    let retry
+    if (kind === 'resource.cardOrganize') {
+      await page.getByRole('button', { name: /林澈/ }).click()
+      retry = () => page.getByRole('button', { name: '☆ 收藏', exact: true }).click()
+      await retry()
+    } else if (kind === 'resource.cardRename') {
+      await page.getByRole('button', { name: /林澈/ }).click()
+      retry = async () => {
+        await page.getByRole('button', { name: '重命名', exact: true }).click()
+        const prompt = page.locator('dialog[aria-label="重命名人物卡文件"]')
+        await prompt.locator('input').fill('lin-new.json')
+        await prompt.getByRole('button', { name: '确认', exact: true }).click()
+      }
+      await retry()
+    } else {
+      await chooseBatchDelete(context)
+      await confirmDialog.getByRole('button', { name: '一起删除', exact: true }).click()
+      await page.getByRole('status').filter({ hasText: '1 张失败' }).waitFor()
+      // A refresh no longer finds the deleted path; it must still be selectable.
+      assert.equal(await page.getByRole('checkbox', { name: '选择人物卡：林澈（cards/lin.json）', exact: true }).isChecked(), true)
+      retry = () => page.getByRole('button', { name: '删除（1）', exact: true }).click()
+    }
+    await context.waitForSubmit(kind)
+    await page.getByText(/资源操作结果待确认|MOBILE_RESOURCE_PENDING/).first().waitFor()
+    const before = calls.length
+    await retry()
+    await context.waitForQueries()
+    if (kind === 'resource.cardOrganize') await page.getByRole('button', { name: '★ 已收藏', exact: true }).waitFor()
+    if (kind === 'resource.cardRename') await page.getByText('lin-new.json', { exact: true }).waitFor()
+    if (kind === 'resource.cardDelete') await page.getByRole('status').filter({ hasText: '已删除 1 张。' }).waitFor()
+    assert.equal(submits(kind).length, 1)
+    const original = submits(kind)[0].args.request.requestId
+    assert.equal(context.queries()[0].args.requestId, original)
+    const freshPreflight = calls.slice(before).filter(call => ['getMobileCardManagement', 'getMobileCardVersion', 'previewMobileCardDelete'].includes(call.method))
+    // Opening the recovered rename result mounts an editor, which may read the
+    // NEW path's version after recovery; it is not a preflight for another write.
+    assert.ok(freshPreflight.every(call => kind === 'resource.cardRename' && call.method === 'getMobileCardVersion' && call.args.path === 'cards/lin-new.json'))
+    const retryCalls = calls.slice(before)
+    assert.equal(retryCalls[0].method, 'queryMobileResourceEdit', 'query must precede any new resource reads')
+    if (kind === 'resource.cardDelete') {
+      assert.equal(server.playChats.size, 0)
+      assert.match(await page.locator('.dsh-tavern-card-batch-notice').textContent(), /游玩记录删除 1 个/)
+    }
+    assert.deepEqual(context.errors, [])
+  })
+}
+
+test('未知原请求只查询，不自动重发或创建新身份', async t => {
+  const context = await mount(t, { dropBeforeKinds: new Set(['resource.cardOrganize']) })
+  const { page, calls, submits } = context
+  await page.getByRole('button', { name: /林澈/ }).click()
+  await page.getByRole('button', { name: '☆ 收藏', exact: true }).click()
+  await page.getByText(/资源操作结果待确认/).first().waitFor()
+  for (let count = 1; count <= 2; count++) {
+    const before = calls.length
+    await page.getByRole('button', { name: '☆ 收藏', exact: true }).click()
+    await context.waitForQueries(count)
+    await page.getByText('上次资源操作待确认；已查询原请求。', { exact: true }).waitFor()
+    assert.deepEqual(calls.slice(before).map(call => call.method), ['queryMobileResourceEdit'])
+    assert.equal(submits('resource.cardOrganize').length, 1)
+  }
+  assert.equal((await context.server.organization.read()).cards['cards/lin.json'], undefined)
+  assert.deepEqual(context.errors, [])
+})
+
+test('重命名对话框绑定打开前版本；期间同路径替换不被重命名', async t => {
+  const context = await mount(t)
+  const { page, server, submits } = context
+  await page.getByRole('button', { name: /林澈/ }).click()
+  await page.getByRole('button', { name: '重命名', exact: true }).click()
+  const prompt = page.locator('dialog[aria-label="重命名人物卡文件"]')
+  await prompt.waitFor()
+  await server.deps.updateCard('cards/lin.json', { name: '被替换的卡' })
+  await prompt.locator('input').fill('must-not-rename.json')
+  await prompt.getByRole('button', { name: '确认', exact: true }).click()
+  await page.getByRole('alert').filter({ hasText: 'MOBILE_RESOURCE_STALE' }).waitFor()
+  assert.equal(server.cards.has('cards/must-not-rename.json'), false)
+  assert.equal(server.cards.get('cards/lin.json').name, '被替换的卡')
+  assert.equal(submits('resource.cardRename').length, 1)
+  assert.deepEqual(context.errors, [])
+})
+
+test('超过200条完整历史：确认前显示限制，仅保留全部历史删除或取消', async t => {
+  const context = await mount(t)
+  const { page, server, submits, confirmDialog, confirmButton } = context
+  server.playChats.clear()
+  for (let index = 0; index < 201; index++) server.playChats.set('chat-' + index, {
+    chatId: 'chat-' + index, sessionId: 'game-' + index, title: '历史' + index, cardPath: 'cards/lin.json', cardName: '林澈', mode: 'story',
+  })
+  // Also verify that stale selection labels are replaced by the reviewed name.
+  await page.getByRole('button', { name: '批量管理', exact: true }).click()
+  await page.getByRole('checkbox', { name: '选择人物卡：林澈（cards/lin.json）', exact: true }).check()
+  await server.deps.updateCard('cards/lin.json', { name: '预览里的新人物' })
+  await page.getByRole('button', { name: '删除（1）', exact: true }).click()
+  await confirmDialog.waitFor()
+  let text = await confirmDialog.textContent()
+  assert.match(text, /200/)
+  assert.match(text, /保留全部游玩记录/)
+  assert.match(text, /预览里的新人物/)
+  await confirmDialog.getByRole('button', { name: '取消', exact: true }).click()
+  assert.equal(submits('resource.cardDelete').length, 0)
+  assert.equal(server.cards.size, 1)
+  await page.getByRole('button', { name: '删除（1）', exact: true }).click()
+  await confirmDialog.waitFor()
+  await confirmButton().click()
+  await page.getByRole('status').filter({ hasText: '已删除 1 张。' }).waitFor()
+  assert.equal(submits('resource.cardDelete').length, 1)
+  assert.equal(submits('resource.cardDelete')[0].args.request.payload.deleteChats, false)
+  assert.deepEqual(submits('resource.cardDelete')[0].args.request.payload.chatIds, [])
+  assert.equal(server.playChats.size, 201)
+  assert.equal(server.cards.size, 0)
+  assert.equal(await confirmDialog.isVisible(), false)
+  assert.deepEqual(context.errors, [])
 })

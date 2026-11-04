@@ -83,22 +83,31 @@ function useCardOrganization(cards, busy, refresh, onError, batch) {
     }, error => { if (active) onError(String(error.message || error)); });
     return () => { active = false; };
   }, [cards]);
-  async function change(input) {
+  async function change(input, reviewedView) {
     if (running.current || busy) return;
     running.current = true; setSaving(true);
     try {
-      const result = await rpc('organizeCards', input);
+      const result = TAVERN_HARMONY_BASIC
+        ? await organizeMobileCards(input, rpc, tavernSubmitMobileResource, reviewedView)
+        : await rpc('organizeCards', input);
       setGroups(result.groups || []);
       await refresh();
       notifyTavernDataChanged(['cards'], 'card-organization');
     } finally { running.current = false; setSaving(false); }
   }
   function submit(input) { void change(input).catch(error => onError(String(error.message || error))); }
+  async function reviewedManagement() {
+    if (!TAVERN_HARMONY_BASIC || await tavernMobileResourceOutbox("resources").restore()) return null;
+    return mobileCardManagementView(rpc);
+  }
   async function nameGroup(group) {
+    let reviewedView;
+    try { reviewedView = await reviewedManagement(); }
+    catch (error) { onError(String(error.message || error)); return; }
     await askTavernText({ title: group !== undefined ? '重命名分组' : '创建分组', maxLength: 80,
       initialValue: group || '',
       onSubmit: async name => {
-        await change({ action: group !== undefined ? 'rename' : 'create', group, name });
+        await change({ action: group !== undefined ? 'rename' : 'create', group, name }, reviewedView);
         setFilter('group:' + name);
       }
     });
@@ -153,7 +162,10 @@ function useCardOrganization(cards, busy, refresh, onError, batch) {
           h('span', null, group),
           h('button', { className: 'dsh-tavern-btn', disabled, 'aria-label': '重命名分组：' + group, onClick: () => nameGroup(group) }, '重命名'),
           h('button', { className: 'dsh-tavern-btn', disabled, 'aria-label': '删除分组：' + group, onClick: async () => {
-            if (await askConfirm('删除分组“' + group + '”？卡片会回到未分组。')) submit({ action: 'delete', group });
+            try {
+              const reviewedView = await reviewedManagement();
+              if (await askConfirm('删除分组“' + group + '”？卡片会回到未分组。')) await change({ action: 'delete', group }, reviewedView);
+            } catch (error) { onError(String(error.message || error)); }
           } }, '删除'))) : h('p', { className: 'dsh-tavern-question-sub' }, '还没有自定义分组'),
         h('div', { className: 'dsh-tavern-group-manager-footer' },
           h('button', { className: 'dsh-tavern-btn', disabled, onClick: () => nameGroup() }, '＋ 创建分组'),

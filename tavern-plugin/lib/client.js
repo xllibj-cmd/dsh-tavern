@@ -14041,6 +14041,122 @@ function bindTavernFontZoom(node, win) {
 			return Object.freeze({ register: register });
 		}
 
+async function mobileCardManagementView(call) {
+  return await call("getMobileCardManagement", {});
+}
+
+async function organizeMobileCards(input, call, submit, reviewedView) {
+  const recovered = await submit.recover?.({ owner: "resources", kind: "resource.cardOrganize", payload: { operation: input } });
+  if (recovered) return recovered.result;
+  const view = reviewedView || await mobileCardManagementView(call);
+  const record = await submit({
+    owner: "resources",
+    kind: "resource.cardOrganize",
+    target: { version: view.version },
+    payload: {
+      operation: input,
+      expectedOrganizationDigest: view.organizationDigest,
+      expectedLibraryDigest: view.libraryDigest
+    }
+  });
+  return record.result;
+}
+
+async function renameMobileCard(cardPath, name, call, submit, reviewedVersion) {
+  const recovered = await submit.recover?.({ owner: "resources", kind: "resource.cardRename", payload: { path: cardPath, name } });
+  if (recovered) return recovered.result;
+  const version = reviewedVersion || await call("getMobileCardVersion", { path: cardPath });
+  const record = await submit({
+    owner: "resources",
+    kind: "resource.cardRename",
+    target: { version: version.version },
+    payload: { path: cardPath, expectedDigest: version.digest, name }
+  });
+  return record.result;
+}
+
+async function deleteMobileCards(cards, askConfirm, call, submit) {
+  const selected = [];
+  const seen = new Set();
+  for (const card of cards) {
+    if (!card?.path || seen.has(card.path)) continue;
+    seen.add(card.path);
+    selected.push(card);
+  }
+  if (!selected.length) return { results: [], chatIds: [], sessionIds: [] };
+  const results = [], chatIds = [], sessionIds = [];
+  function completed(card, record, chats = []) {
+    results.push({ path: card.path, name: card.name, ok: true, result: record.result });
+    for (const id of record.result?.chatsRemoved || []) {
+      chatIds.push(id);
+      const chat = chats.find(item => item.chatId === id);
+      if (chat?.sessionId) sessionIds.push(chat.sessionId);
+    }
+  }
+  function failed(card, error) {
+    const errorCode = String(error?.errorCode || error?.code || "MOBILE_RESOURCE_PENDING");
+    results.push({ path: card.path, name: card.name, ok: false, errorCode, error: String(error?.message || error) });
+  }
+  let remaining = selected;
+  try {
+    const recovered = await submit.recover?.({ owner: "resources", kind: "resource.cardDelete", payload: { paths: selected.map(card => card.path) } });
+    if (recovered) {
+      const card = selected.find(card => card.path === recovered.result.path);
+      completed({ ...card, name: recovered.clientContext?.cardName || card.name }, recovered, recovered.clientContext?.chats || []);
+      remaining = selected.filter(item => item.path !== card.path);
+    }
+  } catch (error) {
+    selected.forEach(card => failed(card, error));
+    return { results, chatIds, sessionIds };
+  }
+  if (!remaining.length) return { results, chatIds, sessionIds };
+  const preview = await call("previewMobileCardDelete", { paths: remaining.map(card => card.path) });
+  const reviewed = new Map((preview.cards || []).map(card => [card.path, card]));
+  if (remaining.some(card => !reviewed.has(card.path))) throw new Error("人物卡删除预览不完整，请刷新后重试");
+  remaining = remaining.map(card => ({ ...card, name: reviewed.get(card.path).name }));
+  const historyLimit = preview.deleteChatsLimit || 200;
+  const preserveOnly = remaining.some(card => {
+    const detail = reviewed.get(card.path);
+    return detail.deleteChatsAvailable === false || (detail.chatIds || []).length > (detail.deleteChatsLimit || historyLimit);
+  });
+  const limitNotice = preserveOnly ? "\n\n部分人物卡的游玩记录超过一起删除上限（每张 " + historyLimit + " 个）。本次只能删除人物卡并保留全部游玩记录；取消则不删除。" : "";
+  const names = remaining.slice(0, 20).map(card => "• " + card.name + "（" + card.path + "）").join("\n");
+  const confirmed = await askConfirm("删除所选的 " + remaining.length + " 张人物卡吗？\n\n" + names + limitNotice + "\n\n此操作不可撤销。");
+  if (!confirmed) return results.length ? { results, chatIds, sessionIds } : null;
+  const previewChats = remaining.flatMap(card => reviewed.get(card.path).chats || []);
+  const chatNames = previewChats.slice(0, 20).map(chat => "• " + (chat.title || chat.cardName || chat.chatId)).join("\n");
+  const deleteChats = !preserveOnly && previewChats.length
+    ? await askConfirm("所选人物卡还有 " + previewChats.length + " 个游玩记录，要一起删除吗？\n\n" + chatNames + (previewChats.length > 20 ? "\n……共 " + previewChats.length + " 个" : "") + "\n\n删除后无法恢复。", { confirmText: "一起删除", cancelText: "保留游玩记录" })
+    : false;
+  for (const card of remaining) {
+    const detail = reviewed.get(card.path);
+    try {
+      const current = await mobileCardManagementView(call);
+      const record = await submit({
+        owner: "resources",
+        clientContext: { chats: previewChats, cardName: card.name },
+        kind: "resource.cardDelete",
+        target: { version: current.version },
+        payload: {
+          path: card.path,
+          expectedDigest: detail.digest,
+          deleteChats: deleteChats === true,
+          chatIds: deleteChats === true ? detail.chatIds || [] : []
+        }
+      });
+      completed(card, record, previewChats);
+    } catch (error) {
+      failed(card, error);
+      // Unknown transport outcome owns the outbox. Leave the rest selected;
+      // do not let another card consume/clear the first card's receipt.
+      if (!error?.code || error.code === "MOBILE_RESOURCE_PENDING") {
+        remaining.slice(remaining.indexOf(card) + 1).forEach(item => failed(item, Object.assign(new Error("请先确认原删除请求"), { code: "MOBILE_RESOURCE_PENDING" })));
+        break;
+      }
+    }
+  }
+  return { results, chatIds, sessionIds };
+}
 		// Module scope keeps row identity stable; a nested component type would remount every thumbnail per parent render.
 		function TavernCardListContent(props) {
 			const card = props.card;
@@ -14219,22 +14335,31 @@ function bindTavernFontZoom(node, win) {
 		    }, error => { if (active) onError(String(error.message || error)); });
 		    return () => { active = false; };
 		  }, [cards]);
-		  async function change(input) {
+		  async function change(input, reviewedView) {
 		    if (running.current || busy) return;
 		    running.current = true; setSaving(true);
 		    try {
-		      const result = await rpc('organizeCards', input);
+		      const result = TAVERN_HARMONY_BASIC
+		        ? await organizeMobileCards(input, rpc, tavernSubmitMobileResource, reviewedView)
+		        : await rpc('organizeCards', input);
 		      setGroups(result.groups || []);
 		      await refresh();
 		      notifyTavernDataChanged(['cards'], 'card-organization');
 		    } finally { running.current = false; setSaving(false); }
 		  }
 		  function submit(input) { void change(input).catch(error => onError(String(error.message || error))); }
+		  async function reviewedManagement() {
+		    if (!TAVERN_HARMONY_BASIC || await tavernMobileResourceOutbox("resources").restore()) return null;
+		    return mobileCardManagementView(rpc);
+		  }
 		  async function nameGroup(group) {
+		    let reviewedView;
+		    try { reviewedView = await reviewedManagement(); }
+		    catch (error) { onError(String(error.message || error)); return; }
 		    await askTavernText({ title: group !== undefined ? '重命名分组' : '创建分组', maxLength: 80,
 		      initialValue: group || '',
 		      onSubmit: async name => {
-		        await change({ action: group !== undefined ? 'rename' : 'create', group, name });
+		        await change({ action: group !== undefined ? 'rename' : 'create', group, name }, reviewedView);
 		        setFilter('group:' + name);
 		      }
 		    });
@@ -14289,7 +14414,10 @@ function bindTavernFontZoom(node, win) {
 		          h('span', null, group),
 		          h('button', { className: 'dsh-tavern-btn', disabled, 'aria-label': '重命名分组：' + group, onClick: () => nameGroup(group) }, '重命名'),
 		          h('button', { className: 'dsh-tavern-btn', disabled, 'aria-label': '删除分组：' + group, onClick: async () => {
-		            if (await askConfirm('删除分组“' + group + '”？卡片会回到未分组。')) submit({ action: 'delete', group });
+		            try {
+		              const reviewedView = await reviewedManagement();
+		              if (await askConfirm('删除分组“' + group + '”？卡片会回到未分组。')) await change({ action: 'delete', group }, reviewedView);
+		            } catch (error) { onError(String(error.message || error)); }
 		          } }, '删除'))) : h('p', { className: 'dsh-tavern-question-sub' }, '还没有自定义分组'),
 		        h('div', { className: 'dsh-tavern-group-manager-footer' },
 		          h('button', { className: 'dsh-tavern-btn', disabled, onClick: () => nameGroup() }, '＋ 创建分组'),
@@ -14362,36 +14490,48 @@ function bindTavernFontZoom(node, win) {
 		  }
 		  return { visible, toolbar, rowMenu, detailSettings, addCardsFooter, renderCards: render => visible.map(render) };
 		}
-
 		function useCardBatchDeletion(cards, busy, setBusy, refresh, archiveSession) {
             const askConfirm = useTavernConfirm();
 			const [managing, setManaging] = React.useState(false);
 			const [paths, setPaths] = React.useState([]);
 			const [notice, setNotice] = React.useState("");
 			const running = React.useRef(false);
-			const selected = cards.filter(card => paths.includes(card.path));
+			// Keep uncertain/failed rows selectable even when the server already deleted
+			// them and a list refresh can no longer return their original paths.
+			const [retained, setRetained] = React.useState([]);
+			const available = React.useMemo(() => cards.concat(retained.filter(item => !cards.some(card => card.path === item.path))), [cards, retained]);
+			const selected = available.filter(card => paths.includes(card.path));
 			function toggle(path) { if (!busy && !running.current) setPaths(previous => previous.includes(path) ? previous.filter(value => value !== path) : previous.concat(path)); }
 			function isSelected(path) { return paths.includes(path); }
-			function reset() { setManaging(false); setPaths([]); setNotice(""); }
+			function reset() { setManaging(false); setPaths([]); setNotice(""); setRetained([]); }
 			async function removeSelected() {
 				if (busy || running.current || !selected.length) return;
-				const names = selected.slice(0, 20).map(card => "• " + card.name + "（" + card.path + "）").join("\n");
-				if (!await askConfirm("删除所选的 " + selected.length + " 张人物卡吗？\n\n" + names + (selected.length > 20 ? "\n……共 " + selected.length + " 张" : "") + "\n\n此操作不可撤销。")) return;
-				let chats;
-				try { chats = archiveSession ? await askTavernCardChatRemoval(selected.map(card => card.path), askConfirm) : []; }
-				catch (error) { setNotice("读取游玩记录失败，未删除人物卡：" + String(error && error.message || error)); return; }
 				running.current = true; setBusy(true); setNotice("");
 				try {
-					const results = await deleteTavernCards(selected, path => rpc("deleteCard", { path }));
-					const failed = results.filter(item => !item.ok);
-					const chatRemoval = await removeTavernCardChats(chats, results, archiveSession);
-					const chatNotice = chatRemoval.notice;
-					announceTavernChatsRemoved(chatRemoval.sessionIds);
-					setPaths(failed.map(item => item.path));
-					setNotice("已删除 " + (results.length - failed.length) + " 张" + (failed.length ? "，" + failed.length + " 张失败，可重试：" + failed.map(item => item.name + "：" + item.error).join("；") : "。") + (chatNotice ? " " + chatNotice + "。" : ""));
+					if (TAVERN_HARMONY_BASIC) {
+						const outcome = await deleteMobileCards(selected, askConfirm, rpc, tavernSubmitMobileResource);
+						if (!outcome) return;
+						const failed = outcome.results.filter(item => !item.ok);
+						announceTavernChatsRemoved(outcome.sessionIds);
+						setPaths(failed.map(item => item.path));
+						setRetained(selected.filter(card => failed.some(item => item.path === card.path)));
+						setNotice("已删除 " + (outcome.results.length - failed.length) + " 张" + (failed.length ? "，" + failed.length + " 张失败，可重试：" + failed.map(item => item.name + "：" + item.errorCode).join("；") : "。") + (outcome.chatIds.length ? " 游玩记录删除 " + outcome.chatIds.length + " 个。" : ""));
+					} else {
+						const names = selected.slice(0, 20).map(card => "• " + card.name + "（" + card.path + "）").join("\n");
+						if (!await askConfirm("删除所选的 " + selected.length + " 张人物卡吗？\n\n" + names + (selected.length > 20 ? "\n……共 " + selected.length + " 张" : "") + "\n\n此操作不可撤销。")) return;
+						let chats;
+						try { chats = archiveSession ? await askTavernCardChatRemoval(selected.map(card => card.path), askConfirm) : []; }
+						catch (error) { setNotice("读取游玩记录失败，未删除人物卡：" + String(error && error.message || error)); return; }
+						const results = await deleteTavernCards(selected, path => rpc("deleteCard", { path }));
+						const failed = results.filter(item => !item.ok);
+						const chatRemoval = await removeTavernCardChats(chats, results, archiveSession);
+						announceTavernChatsRemoved(chatRemoval.sessionIds);
+						setPaths(failed.map(item => item.path));
+						setNotice("已删除 " + (results.length - failed.length) + " 张" + (failed.length ? "，" + failed.length + " 张失败，可重试：" + failed.map(item => item.name + "：" + item.error).join("；") : "。") + (chatRemoval.notice ? " " + chatRemoval.notice + "。" : ""));
+					}
 					await refresh();
 					notifyTavernDataChanged(["cards", "sessions"], "cards");
-				} catch (error) { setNotice(previous => previous + " 刷新失败：" + String(error && error.message || error)); }
+				} catch (error) { setNotice(String(error && error.message || error)); }
 				finally { running.current = false; setBusy(false); }
 			}
 			// One compact bar: select-all, count, actions, done. `extra` holds the
@@ -14426,7 +14566,7 @@ function bindTavernFontZoom(node, win) {
 					onChange: function () { toggle(card.path); }
 				}) : null;
 			}
-			return { managing, toggle, toolbar, checkbox, isSelected, reset, paths, begin: function () { setManaging(true); setPaths([]); setNotice(""); } };
+			return { cards: available, managing, toggle, toolbar, checkbox, isSelected, reset, paths, begin: function () { setManaging(true); setPaths([]); setNotice(""); setRetained([]); } };
 		}
 
 		function tavernHistoryCardKey(item) {
@@ -18709,19 +18849,25 @@ function MobileSystemPromptSidebarTab() {
 			if (tavernMobileResourceOutboxes.has(owner)) return tavernMobileResourceOutboxes.get(owner);
 			const prefix = "dsh-tavern.mobile-resource.v1:" + encodeURIComponent(owner) + ":";
 			let owned = null;
+			let clientContext = null;
+			function readOwned() {
+				const value = owned ? JSON.parse(localStorage.getItem(owned) || "null") : null;
+				if (value) clientContext = value.clientContext || null;
+				return value;
+			}
 			const box = createDialogueOutbox({
 				read: async () => {
-					if (owned && localStorage.getItem(owned)) return JSON.parse(localStorage.getItem(owned));
+					if (owned && localStorage.getItem(owned)) return readOwned();
 					const keys = [];
 					for (let index = 0; index < localStorage.length; index++) {
 						const key = localStorage.key(index);
 						if (key && key.startsWith(prefix)) keys.push(key);
 					}
 					owned = keys.sort()[0] || null;
-					return owned ? JSON.parse(localStorage.getItem(owned)) : null;
+					return readOwned();
 				},
 				write: async (value, expectedRequestId) => {
-					if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(value)); }
+					if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(Object.assign({}, value, { clientContext }))); }
 					else if (owned) {
 						const current = JSON.parse(localStorage.getItem(owned) || "null");
 						if (current && current.requestId === expectedRequestId) localStorage.removeItem(owned);
@@ -18738,6 +18884,8 @@ function MobileSystemPromptSidebarTab() {
 					return result && result.status ? { command: { requestId: result.requestId, status: result.status }, mobileResource: result } : null;
 				}
 			});
+			box.getClientContext = () => clientContext;
+			box.setClientContext = value => { clientContext = value || null; };
 			tavernMobileResourceOutboxes.set(owner, box);
 			return box;
 		}
@@ -18746,19 +18894,58 @@ function MobileSystemPromptSidebarTab() {
 			const command = tavernMobileResourceClean({ sessionId: plan.owner, kind: plan.kind, target: plan.target, payload: plan.payload });
 			const pending = await box.restore();
 			if (pending) {
-				let recovered = await box.recover();
-				if (recovered && recovered.command && recovered.command.status === "pending" && pending.kind === command.kind) recovered = await box.resubmitOriginal();
+				const recovered = await box.recover();
 				const record = recovered && recovered.mobileResource;
-				if (!record || record.status !== "completed") throw new Error(record && record.errorCode || "上次资源操作待确认；已查询原请求。");
+				if (!record || record.status !== "completed") throw tavernMobileResourceError(record, "上次资源操作待确认；已查询原请求。");
 				if (tavernMobileResourceIntent(pending) !== tavernMobileResourceIntent(command)) throw new Error("已查询上次资源操作；请核对其结果后，再重试当前操作。草稿未发送。");
 				return record;
 			}
-			let result = await box.submit(command);
-			if (result && result.command && result.command.status === "pending") result = await box.resubmitOriginal();
+			box.setClientContext(plan.clientContext);
+			let result;
+			try { result = await box.submit(command); }
+			catch (error) {
+				if (!error?.code) {
+					if (["resource.cardOrganize", "resource.cardRename", "resource.cardDelete"].includes(plan.kind)) {
+						throw Object.assign(tavernMobileResourceError(null, "资源操作结果待确认；再次点击同一操作会查询原请求。"), { cause: error });
+					}
+					throw error; // Existing editors retain their network-loss notice.
+				}
+				// A domain rejection may already have a terminal journal entry. Acknowledge
+				// it so a bulk operation can continue, but never resend an uncertain write.
+				const recovered = await box.recover();
+				if (recovered?.mobileResource?.status === "completed") return recovered.mobileResource;
+				throw tavernMobileResourceError(recovered?.mobileResource, "上次资源操作待确认；已查询原请求。");
+			}
 			const record = result && result.mobileResource;
-			if (!record || record.status !== "completed") throw new Error(record && record.errorCode || "资源操作结果待确认；再次点击同一操作会查询原请求。");
+			if (!record || record.status !== "completed") throw tavernMobileResourceError(record, "资源操作结果待确认；再次点击同一操作会查询原请求。");
 			return record;
 		}
+		function tavernMobileResourceError(record, message) {
+			const code = record?.errorCode || "MOBILE_RESOURCE_PENDING";
+			return Object.assign(new Error(record?.errorCode || message), { code });
+		}
+		// Management retries compare user intent, not fresh CAS digests. Query first:
+		// the original path can already have disappeared after a rename or deletion.
+		tavernSubmitMobileResource.recover = async function (intent) {
+			const box = tavernMobileResourceOutbox(intent.owner);
+			const pending = await box.restore();
+			if (!pending) return null;
+			const clientContext = box.getClientContext();
+			let response;
+			try { response = await box.recover(); }
+			catch (error) { throw Object.assign(tavernMobileResourceError(null, "上次资源操作待确认；查询未完成，请重试。"), { cause: error }); }
+			const record = response?.mobileResource;
+			if (!record || record.status !== "completed") throw tavernMobileResourceError(record, "上次资源操作待确认；已查询原请求。");
+			const expected = intent.payload;
+			const matches = pending.kind === intent.kind && (intent.kind === "resource.cardOrganize"
+				? tavernMobileResourceStable(pending.payload.operation) === tavernMobileResourceStable(tavernMobileResourceClean(expected.operation))
+				: intent.kind === "resource.cardRename"
+					? pending.payload.path === expected.path && pending.payload.name === expected.name
+					: expected.paths.includes(pending.payload.path));
+			if (!matches) throw Object.assign(new Error("已查询上次资源操作；请核对其结果后，再重试当前操作。草稿未发送。"), { code: "MOBILE_RESOURCE_CONFLICT" });
+			return Object.assign({}, record, { clientContext });
+		};
+
 		async function tavernMobileCardVersion(path) { return await rpc("getMobileCardVersion", { path: path }); }
 		async function tavernMobileWorldbookVersion(source) { return await rpc("getMobileWorldbookVersion", { source: source }); }
 
@@ -18814,7 +19001,7 @@ function MobileSystemPromptSidebarTab() {
 			const [loading, setLoading] = React.useState(false);
 						const [busy, setBusy] = React.useState(false);
 			const cardBatch = useCardBatchDeletion(cards, busy, setBusy, refreshCards, props.archiveSession);
-			const organization = useCardOrganization(cards, busy, refreshCards, error => setError(error), cardBatch);
+			const organization = useCardOrganization(cardBatch.cards, busy, refreshCards, error => setError(error), cardBatch);
 			const [error, setError] = usePersistentError("人物卡库");
 			const importInput = React.useRef(null);
 			const [importStatus, setImportStatus] = React.useState("");
@@ -18909,25 +19096,43 @@ function MobileSystemPromptSidebarTab() {
 			async function renameCard() {
 				if (!card) return;
 				const current = card.path.split("/").pop();
-				const name = await askTavernText({ title: "重命名人物卡文件", initialValue: current, maxLength: 120 });
-				if (name === null || name === current) return;
 				setBusy(true); setError("");
-				try { const result = await rpc("renameResource", { path: card.path, name: name }); await refreshCards(); await loadCard(result.resource.path); notifyTavernDataChanged(["cards", "sessions"], "cards"); }
+				try {
+					// Bind the edit dialog to its reviewed CAS, unless an original request
+					// already owns the outbox (its old path may no longer exist).
+					const pending = TAVERN_HARMONY_BASIC && await tavernMobileResourceOutbox("resources").restore();
+					const reviewedVersion = TAVERN_HARMONY_BASIC && !pending ? await tavernMobileCardVersion(card.path) : null;
+					const name = await askTavernText({ title: "重命名人物卡文件", initialValue: current, maxLength: 120 });
+					if (name === null || name === current) return;
+					const result = TAVERN_HARMONY_BASIC
+						? await renameMobileCard(card.path, name, rpc, tavernSubmitMobileResource, reviewedVersion)
+						: await rpc("renameResource", { path: card.path, name: name });
+					await refreshCards(); await loadCard(TAVERN_HARMONY_BASIC ? result.path : result.resource.path); notifyTavernDataChanged(["cards", "sessions"], "cards");
+				}
 				catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
 			}
 			async function deleteCardFile() {
-				if (!card || !await askConfirm("从人物卡库删除“" + card.name + "”吗？")) return;
-				let chats;
-				try { chats = await askTavernCardChatRemoval([card.path], askConfirm); }
-				catch (err) { setError("读取游玩记录失败，未删除人物卡：" + String(err && err.message || err)); return; }
+				if (!card) return;
 				setBusy(true); setError("");
 				try {
-					await rpc("deleteCard", { path: card.path });
-					const chatRemoval = await removeTavernCardChats(chats, [{ path: card.path, ok: true }], props.archiveSession);
-					announceTavernChatsRemoved(chatRemoval.sessionIds);
+					if (TAVERN_HARMONY_BASIC) {
+						const outcome = await deleteMobileCards([card], askConfirm, rpc, tavernSubmitMobileResource);
+						if (!outcome) return;
+						const failed = outcome.results.find(item => !item.ok);
+						if (failed) throw Object.assign(new Error(failed.errorCode + "：" + failed.error), { code: failed.errorCode });
+						announceTavernChatsRemoved(outcome.sessionIds);
+					} else {
+						if (!await askConfirm("从人物卡库删除“" + card.name + "”吗？")) return;
+						let chats;
+						try { chats = await askTavernCardChatRemoval([card.path], askConfirm); }
+						catch (err) { setError("读取游玩记录失败，未删除人物卡：" + String(err && err.message || err)); return; }
+						await rpc("deleteCard", { path: card.path });
+						const chatRemoval = await removeTavernCardChats(chats, [{ path: card.path, ok: true }], props.archiveSession);
+						announceTavernChatsRemoved(chatRemoval.sessionIds);
+						if (chatRemoval.notice.indexOf("失败") >= 0) setError(chatRemoval.notice);
+					}
 					setSelectedPath(""); setCard(null); await refreshCards(); notifyTavernDataChanged(["cards", "sessions"], "cards");
-					if (chatRemoval.notice.indexOf("失败") >= 0) setError(chatRemoval.notice);
 				}
 				catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
@@ -18951,13 +19156,13 @@ function MobileSystemPromptSidebarTab() {
 			const h = React.createElement;
 			if (selectedPath) {
 				if (!card) return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" }, h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: clearCard }, "← 返回人物卡库")), loading ? h("div", { className: "dsh-tavern-empty" }, "正在读取人物卡…") : error ? h("div", { className: "dsh-tavern-dock-error" }, error, h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")) : h("div", { className: "dsh-tavern-empty" }, "人物卡读取失败", h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")));
-				return h(React.Fragment, null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
+				return h(React.Fragment, null, error ? h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error) : null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
 			}
 			const visible = organization.visible;
 			// "@" quotes a card into the card workspace conversation; only there does it mean anything.
 			const mentionButton = sessionMode === "card" ? function (item) { return h("button", { type: "button", className: "dsh-tavern-card-mention", title: "在对话中引用", "aria-label": "在对话中引用：" + item.name, onClick: function (event) { event.stopPropagation(); props.appendMention(item.path, item.name); } }, "@"); } : null;
 			return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" },
-				h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "人物卡库"), h("div", { className: "dsh-tavern-question-sub" }, cards.length + " 张人物卡"), h("div", { className: "dsh-tavern-library-head-actions" }, h(MobileCardImportButton, { inputRef: importInput, disabled: busy, onImported: async function (imported) { await refreshCards(); await loadCard(imported.path); notifyTavernDataChanged(["cards"], "cards"); } }), h("input", { ref: importInput, type: "file", multiple: true, accept: ".png,.json,.charx,.dshcard", style: { display: "none" }, onChange: function (event) { const files = Array.from(event.target.files || []); importCardFiles(files); event.target.value = ""; } }))),
+				h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "人物卡库"), h("div", { className: "dsh-tavern-question-sub" }, cards.length + " 张人物卡"), h("div", { className: "dsh-tavern-library-head-actions" }, !TAVERN_HARMONY_BASIC || cardBatch.managing ? null : h("button", { className: "dsh-tavern-btn", disabled: busy || !cards.length, onClick: function () { cardBatch.begin(); } }, "批量管理"), h(MobileCardImportButton, { inputRef: importInput, disabled: busy, onImported: async function (imported) { await refreshCards(); await loadCard(imported.path); notifyTavernDataChanged(["cards"], "cards"); } }), h("input", { ref: importInput, type: "file", multiple: true, accept: ".png,.json,.charx,.dshcard", style: { display: "none" }, onChange: function (event) { const files = Array.from(event.target.files || []); importCardFiles(files); event.target.value = ""; } }))),
 				h("div", { className: "dsh-tavern-question-sub dsh-tavern-card-import-hint", role: "status" }, importStatus || "支持多选 PNG、JSON、CHARX、DSH 人物卡一起导入"),
 				organization.toolbar(),
 				h("div", { className: "dsh-tavern-resource-body" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null, visible.length ? h(TavernCardList, { place: "library", cards: visible, batch: cardBatch, busy: busy, open: function (item) { loadCard(item.path); }, menu: organization.rowMenu, mention: mentionButton, builtin: function () { return organization.renderCards(function (item) { return h("div", { key: item.path, className: "dsh-tavern-library-card-row" },

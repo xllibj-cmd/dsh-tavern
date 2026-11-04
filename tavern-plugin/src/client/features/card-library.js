@@ -28,19 +28,25 @@
 			if (tavernMobileResourceOutboxes.has(owner)) return tavernMobileResourceOutboxes.get(owner);
 			const prefix = "dsh-tavern.mobile-resource.v1:" + encodeURIComponent(owner) + ":";
 			let owned = null;
+			let clientContext = null;
+			function readOwned() {
+				const value = owned ? JSON.parse(localStorage.getItem(owned) || "null") : null;
+				if (value) clientContext = value.clientContext || null;
+				return value;
+			}
 			const box = createDialogueOutbox({
 				read: async () => {
-					if (owned && localStorage.getItem(owned)) return JSON.parse(localStorage.getItem(owned));
+					if (owned && localStorage.getItem(owned)) return readOwned();
 					const keys = [];
 					for (let index = 0; index < localStorage.length; index++) {
 						const key = localStorage.key(index);
 						if (key && key.startsWith(prefix)) keys.push(key);
 					}
 					owned = keys.sort()[0] || null;
-					return owned ? JSON.parse(localStorage.getItem(owned)) : null;
+					return readOwned();
 				},
 				write: async (value, expectedRequestId) => {
-					if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(value)); }
+					if (value) { owned = prefix + value.requestId; localStorage.setItem(owned, JSON.stringify(Object.assign({}, value, { clientContext }))); }
 					else if (owned) {
 						const current = JSON.parse(localStorage.getItem(owned) || "null");
 						if (current && current.requestId === expectedRequestId) localStorage.removeItem(owned);
@@ -57,6 +63,8 @@
 					return result && result.status ? { command: { requestId: result.requestId, status: result.status }, mobileResource: result } : null;
 				}
 			});
+			box.getClientContext = () => clientContext;
+			box.setClientContext = value => { clientContext = value || null; };
 			tavernMobileResourceOutboxes.set(owner, box);
 			return box;
 		}
@@ -65,19 +73,58 @@
 			const command = tavernMobileResourceClean({ sessionId: plan.owner, kind: plan.kind, target: plan.target, payload: plan.payload });
 			const pending = await box.restore();
 			if (pending) {
-				let recovered = await box.recover();
-				if (recovered && recovered.command && recovered.command.status === "pending" && pending.kind === command.kind) recovered = await box.resubmitOriginal();
+				const recovered = await box.recover();
 				const record = recovered && recovered.mobileResource;
-				if (!record || record.status !== "completed") throw new Error(record && record.errorCode || "上次资源操作待确认；已查询原请求。");
+				if (!record || record.status !== "completed") throw tavernMobileResourceError(record, "上次资源操作待确认；已查询原请求。");
 				if (tavernMobileResourceIntent(pending) !== tavernMobileResourceIntent(command)) throw new Error("已查询上次资源操作；请核对其结果后，再重试当前操作。草稿未发送。");
 				return record;
 			}
-			let result = await box.submit(command);
-			if (result && result.command && result.command.status === "pending") result = await box.resubmitOriginal();
+			box.setClientContext(plan.clientContext);
+			let result;
+			try { result = await box.submit(command); }
+			catch (error) {
+				if (!error?.code) {
+					if (["resource.cardOrganize", "resource.cardRename", "resource.cardDelete"].includes(plan.kind)) {
+						throw Object.assign(tavernMobileResourceError(null, "资源操作结果待确认；再次点击同一操作会查询原请求。"), { cause: error });
+					}
+					throw error; // Existing editors retain their network-loss notice.
+				}
+				// A domain rejection may already have a terminal journal entry. Acknowledge
+				// it so a bulk operation can continue, but never resend an uncertain write.
+				const recovered = await box.recover();
+				if (recovered?.mobileResource?.status === "completed") return recovered.mobileResource;
+				throw tavernMobileResourceError(recovered?.mobileResource, "上次资源操作待确认；已查询原请求。");
+			}
 			const record = result && result.mobileResource;
-			if (!record || record.status !== "completed") throw new Error(record && record.errorCode || "资源操作结果待确认；再次点击同一操作会查询原请求。");
+			if (!record || record.status !== "completed") throw tavernMobileResourceError(record, "资源操作结果待确认；再次点击同一操作会查询原请求。");
 			return record;
 		}
+		function tavernMobileResourceError(record, message) {
+			const code = record?.errorCode || "MOBILE_RESOURCE_PENDING";
+			return Object.assign(new Error(record?.errorCode || message), { code });
+		}
+		// Management retries compare user intent, not fresh CAS digests. Query first:
+		// the original path can already have disappeared after a rename or deletion.
+		tavernSubmitMobileResource.recover = async function (intent) {
+			const box = tavernMobileResourceOutbox(intent.owner);
+			const pending = await box.restore();
+			if (!pending) return null;
+			const clientContext = box.getClientContext();
+			let response;
+			try { response = await box.recover(); }
+			catch (error) { throw Object.assign(tavernMobileResourceError(null, "上次资源操作待确认；查询未完成，请重试。"), { cause: error }); }
+			const record = response?.mobileResource;
+			if (!record || record.status !== "completed") throw tavernMobileResourceError(record, "上次资源操作待确认；已查询原请求。");
+			const expected = intent.payload;
+			const matches = pending.kind === intent.kind && (intent.kind === "resource.cardOrganize"
+				? tavernMobileResourceStable(pending.payload.operation) === tavernMobileResourceStable(tavernMobileResourceClean(expected.operation))
+				: intent.kind === "resource.cardRename"
+					? pending.payload.path === expected.path && pending.payload.name === expected.name
+					: expected.paths.includes(pending.payload.path));
+			if (!matches) throw Object.assign(new Error("已查询上次资源操作；请核对其结果后，再重试当前操作。草稿未发送。"), { code: "MOBILE_RESOURCE_CONFLICT" });
+			return Object.assign({}, record, { clientContext });
+		};
+
 		async function tavernMobileCardVersion(path) { return await rpc("getMobileCardVersion", { path: path }); }
 		async function tavernMobileWorldbookVersion(source) { return await rpc("getMobileWorldbookVersion", { source: source }); }
 
@@ -133,7 +180,7 @@
 			const [loading, setLoading] = React.useState(false);
 						const [busy, setBusy] = React.useState(false);
 			const cardBatch = useCardBatchDeletion(cards, busy, setBusy, refreshCards, props.archiveSession);
-			const organization = useCardOrganization(cards, busy, refreshCards, error => setError(error), cardBatch);
+			const organization = useCardOrganization(cardBatch.cards, busy, refreshCards, error => setError(error), cardBatch);
 			const [error, setError] = usePersistentError("人物卡库");
 			const importInput = React.useRef(null);
 			const [importStatus, setImportStatus] = React.useState("");
@@ -228,25 +275,43 @@
 			async function renameCard() {
 				if (!card) return;
 				const current = card.path.split("/").pop();
-				const name = await askTavernText({ title: "重命名人物卡文件", initialValue: current, maxLength: 120 });
-				if (name === null || name === current) return;
 				setBusy(true); setError("");
-				try { const result = await rpc("renameResource", { path: card.path, name: name }); await refreshCards(); await loadCard(result.resource.path); notifyTavernDataChanged(["cards", "sessions"], "cards"); }
+				try {
+					// Bind the edit dialog to its reviewed CAS, unless an original request
+					// already owns the outbox (its old path may no longer exist).
+					const pending = TAVERN_HARMONY_BASIC && await tavernMobileResourceOutbox("resources").restore();
+					const reviewedVersion = TAVERN_HARMONY_BASIC && !pending ? await tavernMobileCardVersion(card.path) : null;
+					const name = await askTavernText({ title: "重命名人物卡文件", initialValue: current, maxLength: 120 });
+					if (name === null || name === current) return;
+					const result = TAVERN_HARMONY_BASIC
+						? await renameMobileCard(card.path, name, rpc, tavernSubmitMobileResource, reviewedVersion)
+						: await rpc("renameResource", { path: card.path, name: name });
+					await refreshCards(); await loadCard(TAVERN_HARMONY_BASIC ? result.path : result.resource.path); notifyTavernDataChanged(["cards", "sessions"], "cards");
+				}
 				catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
 			}
 			async function deleteCardFile() {
-				if (!card || !await askConfirm("从人物卡库删除“" + card.name + "”吗？")) return;
-				let chats;
-				try { chats = await askTavernCardChatRemoval([card.path], askConfirm); }
-				catch (err) { setError("读取游玩记录失败，未删除人物卡：" + String(err && err.message || err)); return; }
+				if (!card) return;
 				setBusy(true); setError("");
 				try {
-					await rpc("deleteCard", { path: card.path });
-					const chatRemoval = await removeTavernCardChats(chats, [{ path: card.path, ok: true }], props.archiveSession);
-					announceTavernChatsRemoved(chatRemoval.sessionIds);
+					if (TAVERN_HARMONY_BASIC) {
+						const outcome = await deleteMobileCards([card], askConfirm, rpc, tavernSubmitMobileResource);
+						if (!outcome) return;
+						const failed = outcome.results.find(item => !item.ok);
+						if (failed) throw Object.assign(new Error(failed.errorCode + "：" + failed.error), { code: failed.errorCode });
+						announceTavernChatsRemoved(outcome.sessionIds);
+					} else {
+						if (!await askConfirm("从人物卡库删除“" + card.name + "”吗？")) return;
+						let chats;
+						try { chats = await askTavernCardChatRemoval([card.path], askConfirm); }
+						catch (err) { setError("读取游玩记录失败，未删除人物卡：" + String(err && err.message || err)); return; }
+						await rpc("deleteCard", { path: card.path });
+						const chatRemoval = await removeTavernCardChats(chats, [{ path: card.path, ok: true }], props.archiveSession);
+						announceTavernChatsRemoved(chatRemoval.sessionIds);
+						if (chatRemoval.notice.indexOf("失败") >= 0) setError(chatRemoval.notice);
+					}
 					setSelectedPath(""); setCard(null); await refreshCards(); notifyTavernDataChanged(["cards", "sessions"], "cards");
-					if (chatRemoval.notice.indexOf("失败") >= 0) setError(chatRemoval.notice);
 				}
 				catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
@@ -270,13 +335,13 @@
 			const h = React.createElement;
 			if (selectedPath) {
 				if (!card) return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" }, h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: clearCard }, "← 返回人物卡库")), loading ? h("div", { className: "dsh-tavern-empty" }, "正在读取人物卡…") : error ? h("div", { className: "dsh-tavern-dock-error" }, error, h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")) : h("div", { className: "dsh-tavern-empty" }, "人物卡读取失败", h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")));
-				return h(React.Fragment, null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
+				return h(React.Fragment, null, error ? h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error) : null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
 			}
 			const visible = organization.visible;
 			// "@" quotes a card into the card workspace conversation; only there does it mean anything.
 			const mentionButton = sessionMode === "card" ? function (item) { return h("button", { type: "button", className: "dsh-tavern-card-mention", title: "在对话中引用", "aria-label": "在对话中引用：" + item.name, onClick: function (event) { event.stopPropagation(); props.appendMention(item.path, item.name); } }, "@"); } : null;
 			return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" },
-				h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "人物卡库"), h("div", { className: "dsh-tavern-question-sub" }, cards.length + " 张人物卡"), h("div", { className: "dsh-tavern-library-head-actions" }, h(MobileCardImportButton, { inputRef: importInput, disabled: busy, onImported: async function (imported) { await refreshCards(); await loadCard(imported.path); notifyTavernDataChanged(["cards"], "cards"); } }), h("input", { ref: importInput, type: "file", multiple: true, accept: ".png,.json,.charx,.dshcard", style: { display: "none" }, onChange: function (event) { const files = Array.from(event.target.files || []); importCardFiles(files); event.target.value = ""; } }))),
+				h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "人物卡库"), h("div", { className: "dsh-tavern-question-sub" }, cards.length + " 张人物卡"), h("div", { className: "dsh-tavern-library-head-actions" }, !TAVERN_HARMONY_BASIC || cardBatch.managing ? null : h("button", { className: "dsh-tavern-btn", disabled: busy || !cards.length, onClick: function () { cardBatch.begin(); } }, "批量管理"), h(MobileCardImportButton, { inputRef: importInput, disabled: busy, onImported: async function (imported) { await refreshCards(); await loadCard(imported.path); notifyTavernDataChanged(["cards"], "cards"); } }), h("input", { ref: importInput, type: "file", multiple: true, accept: ".png,.json,.charx,.dshcard", style: { display: "none" }, onChange: function (event) { const files = Array.from(event.target.files || []); importCardFiles(files); event.target.value = ""; } }))),
 				h("div", { className: "dsh-tavern-question-sub dsh-tavern-card-import-hint", role: "status" }, importStatus || "支持多选 PNG、JSON、CHARX、DSH 人物卡一起导入"),
 				organization.toolbar(),
 				h("div", { className: "dsh-tavern-resource-body" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null, visible.length ? h(TavernCardList, { place: "library", cards: visible, batch: cardBatch, busy: busy, open: function (item) { loadCard(item.path); }, menu: organization.rowMenu, mention: mentionButton, builtin: function () { return organization.renderCards(function (item) { return h("div", { key: item.path, className: "dsh-tavern-library-card-row" },

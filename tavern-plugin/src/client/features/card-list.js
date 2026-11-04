@@ -92,36 +92,48 @@
 		}
 
 		// @include card-organization.js
-
 		function useCardBatchDeletion(cards, busy, setBusy, refresh, archiveSession) {
             const askConfirm = useTavernConfirm();
 			const [managing, setManaging] = React.useState(false);
 			const [paths, setPaths] = React.useState([]);
 			const [notice, setNotice] = React.useState("");
 			const running = React.useRef(false);
-			const selected = cards.filter(card => paths.includes(card.path));
+			// Keep uncertain/failed rows selectable even when the server already deleted
+			// them and a list refresh can no longer return their original paths.
+			const [retained, setRetained] = React.useState([]);
+			const available = React.useMemo(() => cards.concat(retained.filter(item => !cards.some(card => card.path === item.path))), [cards, retained]);
+			const selected = available.filter(card => paths.includes(card.path));
 			function toggle(path) { if (!busy && !running.current) setPaths(previous => previous.includes(path) ? previous.filter(value => value !== path) : previous.concat(path)); }
 			function isSelected(path) { return paths.includes(path); }
-			function reset() { setManaging(false); setPaths([]); setNotice(""); }
+			function reset() { setManaging(false); setPaths([]); setNotice(""); setRetained([]); }
 			async function removeSelected() {
 				if (busy || running.current || !selected.length) return;
-				const names = selected.slice(0, 20).map(card => "• " + card.name + "（" + card.path + "）").join("\n");
-				if (!await askConfirm("删除所选的 " + selected.length + " 张人物卡吗？\n\n" + names + (selected.length > 20 ? "\n……共 " + selected.length + " 张" : "") + "\n\n此操作不可撤销。")) return;
-				let chats;
-				try { chats = archiveSession ? await askTavernCardChatRemoval(selected.map(card => card.path), askConfirm) : []; }
-				catch (error) { setNotice("读取游玩记录失败，未删除人物卡：" + String(error && error.message || error)); return; }
 				running.current = true; setBusy(true); setNotice("");
 				try {
-					const results = await deleteTavernCards(selected, path => rpc("deleteCard", { path }));
-					const failed = results.filter(item => !item.ok);
-					const chatRemoval = await removeTavernCardChats(chats, results, archiveSession);
-					const chatNotice = chatRemoval.notice;
-					announceTavernChatsRemoved(chatRemoval.sessionIds);
-					setPaths(failed.map(item => item.path));
-					setNotice("已删除 " + (results.length - failed.length) + " 张" + (failed.length ? "，" + failed.length + " 张失败，可重试：" + failed.map(item => item.name + "：" + item.error).join("；") : "。") + (chatNotice ? " " + chatNotice + "。" : ""));
+					if (TAVERN_HARMONY_BASIC) {
+						const outcome = await deleteMobileCards(selected, askConfirm, rpc, tavernSubmitMobileResource);
+						if (!outcome) return;
+						const failed = outcome.results.filter(item => !item.ok);
+						announceTavernChatsRemoved(outcome.sessionIds);
+						setPaths(failed.map(item => item.path));
+						setRetained(selected.filter(card => failed.some(item => item.path === card.path)));
+						setNotice("已删除 " + (outcome.results.length - failed.length) + " 张" + (failed.length ? "，" + failed.length + " 张失败，可重试：" + failed.map(item => item.name + "：" + item.errorCode).join("；") : "。") + (outcome.chatIds.length ? " 游玩记录删除 " + outcome.chatIds.length + " 个。" : ""));
+					} else {
+						const names = selected.slice(0, 20).map(card => "• " + card.name + "（" + card.path + "）").join("\n");
+						if (!await askConfirm("删除所选的 " + selected.length + " 张人物卡吗？\n\n" + names + (selected.length > 20 ? "\n……共 " + selected.length + " 张" : "") + "\n\n此操作不可撤销。")) return;
+						let chats;
+						try { chats = archiveSession ? await askTavernCardChatRemoval(selected.map(card => card.path), askConfirm) : []; }
+						catch (error) { setNotice("读取游玩记录失败，未删除人物卡：" + String(error && error.message || error)); return; }
+						const results = await deleteTavernCards(selected, path => rpc("deleteCard", { path }));
+						const failed = results.filter(item => !item.ok);
+						const chatRemoval = await removeTavernCardChats(chats, results, archiveSession);
+						announceTavernChatsRemoved(chatRemoval.sessionIds);
+						setPaths(failed.map(item => item.path));
+						setNotice("已删除 " + (results.length - failed.length) + " 张" + (failed.length ? "，" + failed.length + " 张失败，可重试：" + failed.map(item => item.name + "：" + item.error).join("；") : "。") + (chatRemoval.notice ? " " + chatRemoval.notice + "。" : ""));
+					}
 					await refresh();
 					notifyTavernDataChanged(["cards", "sessions"], "cards");
-				} catch (error) { setNotice(previous => previous + " 刷新失败：" + String(error && error.message || error)); }
+				} catch (error) { setNotice(String(error && error.message || error)); }
 				finally { running.current = false; setBusy(false); }
 			}
 			// One compact bar: select-all, count, actions, done. `extra` holds the
@@ -156,7 +168,7 @@
 					onChange: function () { toggle(card.path); }
 				}) : null;
 			}
-			return { managing, toggle, toolbar, checkbox, isSelected, reset, paths, begin: function () { setManaging(true); setPaths([]); setNotice(""); } };
+			return { cards: available, managing, toggle, toolbar, checkbox, isSelected, reset, paths, begin: function () { setManaging(true); setPaths([]); setNotice(""); setRetained([]); } };
 		}
 
 		function tavernHistoryCardKey(item) {

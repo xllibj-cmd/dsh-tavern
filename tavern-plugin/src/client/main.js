@@ -1036,6 +1036,7 @@ window.__ModuleLoader__.load({
 
 // @include features/assistant-renderer.js
 
+// @include features/card-management-mobile.js
 // @include features/card-list.js
 
 // @include features/mobile-conversations.js
