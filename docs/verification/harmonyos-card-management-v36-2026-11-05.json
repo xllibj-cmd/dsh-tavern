@@ -29,11 +29,10 @@
     "agentInitiatedRealModelRequests": 0,
     "normalLibraryTestWrites": false,
     "pending": [
-      "unlock phone after automatic screen lock",
-      "remaining isolated UI management/batch deletion",
-      "same-device response-loss and restart query recovery",
-      "normal-library human preservation regression",
-      "normal upgrade readiness and five full-integrity cold starts"
+      "reconnect same phone; fresh hardware query reports Huawei USB node absent",
+      "retrieve the timed-out coldStartId metrics before classifying failure",
+      "diagnose and re-run five consecutive full-integrity starts without changing 60-second threshold",
+      "normal-library human preservation confirmation"
     ],
     "installation": {
       "method": "HDC replace install -r",
@@ -50,6 +49,66 @@
       "preserveHistory": "passed",
       "deleteConfirmedHistory": "passed",
       "realModelRequests": 0
+    },
+    "isolatedUiManagement": {
+      "namespace": "reliability-v1",
+      "status": "passed",
+      "steps": [
+        "search-two-remaining-owned-cards",
+        "favorite-real-ui-persisted",
+        "create-and-assign-group-real-ui",
+        "file-rename-preserves-favorite-and-group",
+        "group-rename-migrates-card",
+        "delete-group-preserves-card-and-favorite",
+        "bulk-move-two-owned-cards-real-ui",
+        "bulk-delete-two-owned-cards-after-preview"
+      ],
+      "modelRequestsIssued": 0,
+      "foreignCardsUnchanged": true
+    },
+    "isolatedResponseLoss": {
+      "namespace": "reliability-v1",
+      "status": "passed",
+      "responseDrops": 1,
+      "submits": 1,
+      "queries": 0,
+      "modelRequestsIssued": 0,
+      "cardPath": "cards/v37-response-loss-1793834964204.json",
+      "requestId": "mobile-resource-8c54bbe6-8698-41a6-bda0-fe05066e8211",
+      "serverCommittedBeforeDrop": true,
+      "pendingIdentityAndSelectionPreserved": true,
+      "priorRetryScriptError": "ISOLATED_EVALUATION_FAILED: TypeError: Cannot read properties of undefined (reading 'click')",
+      "retryObservedSubmits": 0,
+      "retryObservedQueries": 2,
+      "originalReceipt": {
+        "requestId": "mobile-resource-8c54bbe6-8698-41a6-bda0-fe05066e8211",
+        "status": "completed",
+        "path": "cards/v37-response-loss-1793834964204.json"
+      },
+      "queryOnlyRetry": true
+    },
+    "isolatedPostRestartQuery": {
+      "status": "passed",
+      "origin": "http://127.0.0.1:9231",
+      "originalRequestId": "mobile-resource-8c54bbe6-8698-41a6-bda0-fe05066e8211",
+      "receiptAfterProcessRestart": true,
+      "noMutationResubmission": true,
+      "deletedCardsStillAbsent": true,
+      "preservedHistoryCount": 1,
+      "deletedHistoryCount": 0,
+      "olderSyntheticSessionsPreserved": 3,
+      "acknowledgedOutboxRemainsClear": true,
+      "modelRequestsIssued": 0
+    },
+    "isolatedRestartReadyMs": 34680.049333,
+    "normalUpgradeReadyMs": 52647.504625,
+    "normalUpgradeRuntimeConfirmed": true,
+    "normalFiveColdStartsAccepted": false,
+    "normalColdStartFirstAttempt": {
+      "status": "timeout",
+      "elapsedMs": 60390.770749999996,
+      "coldStartId": "ae47f9c4-ef9b-4365-9f8f-2419dacaf7b0",
+      "diagnosis": "pending matching boot metrics after USB reconnect; subsequent HDC empty and Huawei USB node absent, causal relationship not established"
     }
   },
   "priorIntermediateV36": {
@@ -64,11 +123,12 @@
     "acceptance": false
   },
   "deviceNow": {
-    "hdc": "same known device online",
+    "hdc": "empty after first normal cold-start timeout",
+    "hardwareUsbNodePresent": false,
     "v37Installed": true,
-    "lastAppLibrary": "reliability-v1 isolation namespace",
-    "normalLibraryRegression": "not performed this round",
-    "currentBlocker": "screen auto-locked; aa start returns10106102; user asked to unlock"
+    "lastVerifiedLibrary": "normal library upgrade confirmed v37 at 52.647504625s",
+    "latestFailedColdStartDiagnosis": "not yet known; matching metrics unavailable after connection loss",
+    "normalLibraryRegression": "human confirmation pending"
   },
   "historyNotReusedAsAcceptance": true,
   "uninstall": false,
@@ -86,6 +146,16 @@
     "uiDeletePreserveHistory": true,
     "uiDeleteWithConfirmedHistory": true,
     "normalLibraryTouched": false,
-    "agentInitiatedRealModelRequests": 0
+    "agentInitiatedRealModelRequests": 0,
+    "isolatedUiManagementPassed": true,
+    "foreignIsolatedCardsUnchanged": true,
+    "responseDroppedAfterServerCommit": true,
+    "originalIdentityAndSelectionPreserved": true,
+    "retryObservedNewSubmits": 0,
+    "retryObservedQueries": 2,
+    "receiptAndHistoryRestoredAfterProcessRestart": true,
+    "olderSyntheticSessionsPreserved": 3,
+    "normalUpgradeReadyMs": 52647.504625,
+    "normalFiveStartAcceptance": false
   }
 }
