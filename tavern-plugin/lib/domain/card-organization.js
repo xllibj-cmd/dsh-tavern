@@ -1,4 +1,12 @@
+import { createHash } from 'node:crypto'
+
 const FILE = 'card-organization.json'
+// Same canonical JSON as the mobile domain; version and receipts are not state.
+const stable = value => Array.isArray(value)
+  ? '[' + value.map(stable).join(',') + ']'
+  : value && typeof value === 'object'
+    ? '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stable(value[key])).join(',') + '}'
+    : JSON.stringify(value ?? null)
 
 function normalize(value) {
   const groups = [...new Set((Array.isArray(value?.groups) ? value.groups : []).filter(name => typeof name === 'string' && name.trim()))]
@@ -12,9 +20,24 @@ function normalize(value) {
 /** Local library organization, kept separate from exported author content. */
 export function createCardOrganization(store) {
   const read = async () => normalize(await store.readJson(FILE))
-  async function update(input, availablePaths) {
-    return store.updateJson(FILE, current => {
+  async function readOperationReceipt(id) {
+    const current = await store.readJson(FILE)
+    return Object.hasOwn(current?.operationReceipts || {}, id) ? structuredClone(current.operationReceipts[id]) : null
+  }
+  async function update(input, availablePaths, operationIdentity) {
+    if (operationIdentity && (typeof operationIdentity.requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(operationIdentity.requestId) || operationIdentity.requestId === 'prototype' || Object.hasOwn(Object.prototype, operationIdentity.requestId) || !/^[a-f0-9]{64}$/.test(operationIdentity.hash) || typeof operationIdentity.kind !== 'string' || !operationIdentity.kind)) throw new Error('整理操作身份无效')
+    const identity = operationIdentity && structuredClone(operationIdentity)
+    return normalize(await store.updateJson(FILE, current => {
+      if (identity && Object.hasOwn(current?.operationReceipts || {}, identity.requestId)) {
+        const receipt = current.operationReceipts[identity.requestId]
+        if (receipt.schema !== 1 || receipt.requestId !== identity.requestId || receipt.hash !== identity.hash || receipt.kind !== identity.kind || receipt.path !== FILE) throw Object.assign(new Error('资源操作身份冲突'), { code: 'MOBILE_RESOURCE_CONFLICT' })
+        return current
+      }
       const state = normalize(current)
+      if (identity?.expectedOrganizationDigest !== undefined) {
+        const digest = createHash('sha256').update(stable({ groups: state.groups, cards: state.cards })).digest('hex')
+        if (digest !== identity.expectedOrganizationDigest) throw Object.assign(new Error('人物卡整理已变化'), { code: 'MOBILE_RESOURCE_STALE' })
+      }
       const name = String(input.name || '').trim()
       const requireName = () => {
         if (!name || name.length > 80) throw new Error('分组名称请填写 1–80 个字符')
@@ -40,17 +63,21 @@ export function createCardOrganization(store) {
           ...(input.starred !== undefined ? { starred: input.starred } : {})
         }
       } else throw new Error('未知的人物卡整理操作')
-      return state
-    })
+      return { ...state, ...(current?.operationReceipts || identity ? { operationReceipts: {
+        ...current?.operationReceipts,
+        ...(identity ? { [identity.requestId]: { schema: 1, requestId: identity.requestId, hash: identity.hash, kind: identity.kind, path: FILE } } : {})
+      } } : {}) }
+    }))
   }
   async function movePath(from, to) {
+    if (from === to) return
     await store.updateJson(FILE, current => {
       const state = normalize(current)
       if (state.cards[from]) {
         if (to) state.cards[to] = state.cards[from]
         delete state.cards[from]
       }
-      return state
+      return { ...state, ...(current?.operationReceipts ? { operationReceipts: current.operationReceipts } : {}) }
     })
   }
   async function project(cards) {
@@ -58,5 +85,5 @@ export function createCardOrganization(store) {
     return cards.map(card => ({ ...card, ...(state.cards[card.path] || { starred: false, group: '' }) }))
       .sort((a, b) => Number(b.starred) - Number(a.starred))
   }
-  return { read, update, movePath, project }
+  return { read, update, movePath, project, readOperationReceipt }
 }

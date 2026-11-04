@@ -142,13 +142,23 @@ export function createFileResourceStore(options = {}) {
 
   const operationScope = new AsyncLocalStorage()
   function operationPath(requestId) {
-    if (typeof requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(requestId)) throw new Error('资源操作身份无效')
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(requestId) || requestId === 'prototype' || Object.hasOwn(Object.prototype, requestId)) throw new Error('资源操作身份无效')
     return path.join(dataRoot, 'mobile-resource-effects', requestId + '.json')
+  }
+  function conflict() { return Object.assign(new Error('资源操作身份冲突'), { code: 'MOBILE_RESOURCE_CONFLICT' }) }
+  async function currentOperationReceipt() {
+    const operation = operationScope.getStore()
+    if (!operation) return null
+    const receipt = await readOperationReceipt(operation.requestId)
+    if (receipt && (receipt.schema !== 1 || receipt.requestId !== operation.requestId || receipt.hash !== operation.hash || receipt.kind !== operation.kind)) throw conflict()
+    return receipt
   }
   async function stageOperationReceipt(plan, relative) {
     const operation = operationScope.getStore()
     if (!operation) return
-    await plan.write(operationPath(operation.requestId), JSON.stringify({ schema: 1, ...operation, path: relative }))
+    const receipt = await currentOperationReceipt()
+    if (receipt && receipt.path !== relative) throw conflict()
+    await plan.write(operationPath(operation.requestId), JSON.stringify({ schema: 1, requestId: operation.requestId, hash: operation.hash, kind: operation.kind, path: relative }))
   }
   async function readOperationReceipt(requestId) {
     await ensure()
@@ -156,9 +166,17 @@ export function createFileResourceStore(options = {}) {
     return bytes === undefined ? null : JSON.parse(bytes.toString('utf8'))
   }
   async function withOperationReceipt(operation, work) {
+    // Graph recovery may run inside a different request's async scope. Never
+    // attribute an older desktop operation to that new request.
+    if (operation === undefined) return operationScope.run(undefined, work)
     operationPath(operation.requestId)
     if (!/^[a-f0-9]{64}$/.test(operation.hash)) throw new Error('资源操作摘要无效')
-    return operationScope.run(structuredClone(operation), work)
+    if (typeof operation.kind !== 'string' || !operation.kind) throw new Error('资源操作类型无效')
+    return operationScope.run({ requestId: operation.requestId, hash: operation.hash, kind: operation.kind }, work)
+  }
+  function operationIdentity() {
+    const operation = operationScope.getStore()
+    return operation && structuredClone(operation)
   }
 
   function absolute(relative, original = false) {
@@ -723,7 +741,14 @@ export function createFileResourceStore(options = {}) {
   }
 
   async function remove(relative) {
+    await mutations.recover()
     const normalized = normalizeResourcePath(relative)
+    const receipt = await currentOperationReceipt()
+    if (receipt) {
+      if (receipt.path !== normalized) throw conflict()
+      return
+    }
+    if (operationScope.getStore() && !await exists(absolute(normalized))) throw new Error('资源不存在: ' + normalized)
     const kind = resourceKind(normalized)
     if (kind === 'source') {
       const boundCards = await cardsForMaterial(normalized)
@@ -776,6 +801,7 @@ export function createFileResourceStore(options = {}) {
       await plan.remove(absolute(normalized))
       for (const target of originals.concat(recoveries)) await plan.remove(target)
       if (worldBookBindingsChanged) await plan.write(worldBookBindingsPath, JSON.stringify(worldBookBindings, null, 2))
+      await stageOperationReceipt(plan, normalized)
     })
   }
 
@@ -790,12 +816,21 @@ export function createFileResourceStore(options = {}) {
     else if (path.extname(newName) === '') newName += path.extname(oldName)
     const parent = path.posix.dirname(oldPath)
     const newPath = parent + '/' + newName
-    if (newPath === oldPath) return { oldPath, path: newPath }
+    const receipt = await currentOperationReceipt()
+    if (receipt && receipt.path !== newPath) throw conflict()
+    if (newPath === oldPath) {
+      if (operationScope.getStore() && !receipt) {
+        if (!await exists(absolute(oldPath))) throw new Error('资源不存在: ' + oldPath)
+        await mutations.run('rename-resource:' + oldPath, plan => stageOperationReceipt(plan, newPath))
+      }
+      return { oldPath, path: newPath }
+    }
     const oldWorking = absolute(oldPath)
     const newWorking = absolute(newPath)
     const oldWorkingExists = await exists(oldWorking)
     const newWorkingExists = await exists(newWorking)
-    if (!oldWorkingExists && newWorkingExists) {
+    if (operationScope.getStore() && !receipt && !oldWorkingExists) throw new Error('资源不存在: ' + oldPath)
+    if (receipt || (!oldWorkingExists && newWorkingExists)) {
       let scriptOldPath
       let scriptPath
       if (kind === 'card') {
@@ -885,6 +920,7 @@ export function createFileResourceStore(options = {}) {
       }
       if (bindingsChanged) await plan.write(bindingsPath, JSON.stringify(bindings, null, 2))
       if (worldBookBindingsChanged) await plan.write(worldBookBindingsPath, JSON.stringify(worldBookBindings, null, 2))
+      await stageOperationReceipt(plan, newPath)
     })
     return { oldPath, path: newPath, scriptOldPath, scriptPath }
   }
@@ -1087,5 +1123,5 @@ export function createFileResourceStore(options = {}) {
     return result
   }
 
-  return Object.freeze({ globalWorldBookSources, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
+  return Object.freeze({ globalWorldBookSources, operationIdentity, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
 }

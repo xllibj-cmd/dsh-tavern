@@ -260,3 +260,68 @@ test('资源内容与操作证明同一mutation提交，中断后不靠猜内容
   assert.equal(await restarted.readOperationReceipt('unknown'), null)
   assert.equal((await restarted.readCard('cards/source.json')).description, 'old')
 })
+
+for (const action of ['rename', 'remove']) {
+  for (const crash of [true, false]) test(`${action} 物理效果与回执一起${crash ? '崩溃恢复提交' : '失败回滚'}`, async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'physical-effect-proof-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const base = createFileResourceStore({ dataRoot: root })
+    const source = await base.importCard({ name: 'old.json', text: '{"original":true}' }, { name: 'old' })
+    const identity = { requestId: 'physical-' + action, hash: 'c'.repeat(64), kind: action === 'rename' ? 'resource.cardRename' : 'resource.cardDelete' }
+    let fired = false
+    const interrupted = createFileResourceStore({ dataRoot: root, mutationFault({ journal, side, index }) {
+      if (!fired && journal.label.startsWith(action + '-resource:') && side === 'after' && index === 1) {
+        fired = true
+        throw Object.assign(new Error('interrupted'), crash ? { code: 'DSH_TAVERN_SIMULATED_CRASH' } : {})
+      }
+    } })
+    const run = store => store.withOperationReceipt(identity, () => action === 'rename' ? store.rename(source, 'new') : store.remove(source))
+    await assert.rejects(run(interrupted), /interrupted/)
+    const restarted = createFileResourceStore({ dataRoot: root })
+    const proof = await restarted.readOperationReceipt(identity.requestId)
+    if (!crash) {
+      assert.equal(proof, null)
+      assert.equal((await restarted.readCard(source)).name, 'old')
+      assert.equal(await readFile(path.join(root, 'originals', source), 'utf8'), '{"original":true}')
+      return
+    }
+    assert.equal(proof.hash, identity.hash)
+    assert.equal(proof.path, action === 'rename' ? 'cards/new.json' : source)
+    assert.equal(await restarted.readCard(source), undefined)
+    if (action === 'rename') {
+      assert.equal((await restarted.readCard(proof.path)).name, 'old')
+      assert.equal(await readFile(path.join(root, 'originals', proof.path), 'utf8'), '{"original":true}')
+    }
+    await run(restarted)
+    await assert.rejects(restarted.withOperationReceipt({ ...identity, hash: 'd'.repeat(64) }, () => restarted[action](source, 'other')), { code: 'MOBILE_RESOURCE_CONFLICT' })
+    assert.equal((await restarted.readOperationReceipt(identity.requestId)).hash, identity.hash)
+  })
+}
+
+test('移动改名或删除不凭路径状态伪造操作证明', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'no-inferred-proof-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = createFileResourceStore({ dataRoot: root })
+  await store.importCard({ name: 'new.json' }, { name: 'unrelated' })
+  for (const action of ['rename', 'remove']) {
+    const identity = { requestId: 'missing-' + action, hash: 'e'.repeat(64), kind: 'resource.card' + action }
+    await assert.rejects(store.withOperationReceipt(identity, () => action === 'rename' ? store.rename('cards/missing.json', 'new') : store.remove('cards/missing.json')))
+    assert.equal(await store.readOperationReceipt(identity.requestId), null)
+  }
+  assert.equal((await store.readCard('cards/new.json')).name, 'unrelated')
+})
+
+test('物理改名凭据重放不再次移动同路径新文件，也拒绝原型身份', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'rename-replay-proof-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = createFileResourceStore({ dataRoot: root })
+  const source = await store.importCard({ name: 'old.json' }, { name: 'old' })
+  const identity = { requestId: 'rename-replay', hash: 'a'.repeat(64), kind: 'resource.cardRename' }
+  await store.withOperationReceipt(identity, () => store.rename(source, 'new'))
+  await store.importCard({ name: 'old.json' }, { name: 'replacement' })
+  assert.equal((await store.withOperationReceipt(identity, () => store.rename(source, 'new'))).path, 'cards/new.json')
+  assert.equal((await store.readCard(source)).name, 'replacement')
+  for (const requestId of ['__proto__', 'constructor', 'prototype', 'toString']) {
+    await assert.rejects(store.withOperationReceipt({ ...identity, requestId }, () => store.rename(source, 'another')))
+  }
+})

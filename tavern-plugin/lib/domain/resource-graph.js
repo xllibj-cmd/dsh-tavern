@@ -22,7 +22,9 @@ export function createResourceGraph(options = {}) {
 
   async function projectRename(operation) {
     const oldPath = operation.path
-    const renamed = await resources.rename(oldPath, operation.name)
+    // A persisted result is evidence from this graph operation, not a guess
+    // based on today's filesystem. Do not repeat an already committed rename.
+    const renamed = operation.result || await resources.rename(oldPath, operation.name)
     operation.result = renamed
     await checkpoint(operation, 'resource-renamed')
     const kind = resourceKind(oldPath)
@@ -77,7 +79,7 @@ export function createResourceGraph(options = {}) {
 
   async function projectRemove(operation) {
     const normalized = normalizeResourcePath(operation.path, operation.expectedKind)
-    await resources.remove(normalized)
+    if (operation.stage === 'prepared') await resources.remove(normalized)
     await checkpoint(operation, 'resource-removed')
     if (resourceKind(normalized) === 'card') await options.cardOrganization?.movePath(normalized, null)
     if (resourceKind(normalized) === 'preset' && presets && typeof presets.remove === 'function') await presets.remove(normalized)
@@ -98,9 +100,12 @@ export function createResourceGraph(options = {}) {
   }
 
   async function execute(operation) {
-    if (operation.kind === 'rename') return await projectRename(operation)
-    if (operation.kind === 'remove') return await projectRemove(operation)
-    throw new Error('未知 Resource Graph operation: ' + str(operation.kind))
+    const work = async () => {
+      if (operation.kind === 'rename') return await projectRename(operation)
+      if (operation.kind === 'remove') return await projectRemove(operation)
+      throw new Error('未知 Resource Graph operation: ' + str(operation.kind))
+    }
+    return resources.withOperationReceipt ? resources.withOperationReceipt(operation.operationIdentity, work) : work()
   }
 
   function serialize(work) {
@@ -117,24 +122,36 @@ export function createResourceGraph(options = {}) {
   }
 
   async function rename(path, name) {
+    const operationIdentity = resources.operationIdentity?.()
     return serialize(async function () {
       const previous = await operations.read()
       if (previous) await execute(previous)
-      const operation = { schemaVersion: 1, kind: 'rename', path: normalizeResourcePath(path), name: str(name), stage: 'prepared' }
+      const operation = { schemaVersion: 1, kind: 'rename', path: normalizeResourcePath(path), name: str(name), stage: 'prepared', ...(operationIdentity ? { operationIdentity } : {}) }
       await operations.write(operation)
       return await execute(operation)
     })
   }
 
   async function remove(path, expectedKind) {
+    const operationIdentity = resources.operationIdentity?.()
     return serialize(async function () {
       const previous = await operations.read()
       if (previous) await execute(previous)
-      const operation = { schemaVersion: 1, kind: 'remove', path: normalizeResourcePath(path, expectedKind), expectedKind: str(expectedKind), stage: 'prepared' }
+      const operation = { schemaVersion: 1, kind: 'remove', path: normalizeResourcePath(path, expectedKind), expectedKind: str(expectedKind), stage: 'prepared', ...(operationIdentity ? { operationIdentity } : {}) }
       await operations.write(operation)
       return await execute(operation)
     })
   }
 
-  return Object.freeze({ recover, rename, remove })
+  // Host receipt lookups must use this boundary: a physical rename receipt
+  // alone does not prove that organization/assets/Chat projections are ready.
+  async function readOperationReceipt(requestId) {
+    return serialize(async () => {
+      const previous = await operations.read()
+      if (previous) await execute(previous)
+      return resources.readOperationReceipt(requestId)
+    })
+  }
+
+  return Object.freeze({ recover, rename, remove, readOperationReceipt })
 }
