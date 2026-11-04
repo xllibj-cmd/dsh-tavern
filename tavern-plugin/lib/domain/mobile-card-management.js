@@ -232,6 +232,7 @@ export function createMobileCardManagement(options) {
         const own = chats.filter(chat => chat.cardPath === path)
         return {
           path, name: card.name, digest: card.digest, chatIds: sortedIds(own.map(chat => chat.chatId)),
+          deleteChatsAvailable: own.length <= 200, deleteChatsLimit: 200,
           chats: own.map(chat => ({ chatId: chat.chatId, sessionId: chat.sessionId, title: chat.title, cardPath: chat.cardPath, cardName: chat.cardName }))
         }
       })

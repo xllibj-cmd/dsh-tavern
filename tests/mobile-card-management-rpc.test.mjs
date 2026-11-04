@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMobileResourceEdits } from '../tavern-plugin/lib/domain/mobile-resource-edits.js'
 
-function fixture() {
+function fixture(options = {}) {
   const files = new Map()
   const store = {
     async readJson(path) { return files.has(path) ? structuredClone(files.get(path)) : undefined },
@@ -10,6 +10,7 @@ function fixture() {
     async updateJson(path, mutate) {
       const next = await mutate(files.has(path) ? structuredClone(files.get(path)) : undefined)
       if (next !== undefined) files.set(path, structuredClone(next))
+      if (options.cutPlanned && Object.values(next?.plans || {}).some(plan => plan.status === 'planned')) { options.cutPlanned = false; throw new Error('cut after planned commit') }
       return files.has(path) ? structuredClone(files.get(path)) : undefined
     }
   }
@@ -75,4 +76,13 @@ test('人物卡重命名和删除请求使用同一事务边界与目标版本',
   assert.equal(deleted.status, 'completed')
   assert.deepEqual(h.calls.filter(call => call[0] === 'execute').map(call => call[1].payload.kind), ['resource.cardRename', 'resource.cardDelete'])
   await assert.rejects(h.service.commit({ requestId: 'bad', sessionId: 'resources', kind: 'resource.cardDelete', target: { version: 2 }, payload: { path: '../a.json', expectedDigest: 'a'.repeat(64), deleteChats: false, chatIds: [] } }), { code: 'MOBILE_RESOURCE_INVALID' })
+})
+
+test('planned 持久化后进程退出，查询收敛为 interrupted 且不执行副作用', async () => {
+  const h = fixture({ cutPlanned: true })
+  await assert.rejects(h.service.commit(organizeRequest('planned-cut')), /cut after planned commit/)
+  const queried = await h.service.query('resources', 'planned-cut')
+  assert.equal(queried.status, 'interrupted')
+  assert.equal(queried.errorCode, 'MOBILE_RESOURCE_INTERRUPTED')
+  assert.equal(h.calls.some(call => call[0] === 'execute'), false)
 })

@@ -623,7 +623,7 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
    if (live.has(owner + ':' + requestId)) return { requestId, status: 'running' }
    if (!plan) return null
    if (owner === 'resources') { const saved = await exclusive(owner, () => recoverLibrary(plan)); if (saved) return saved }
-   if (plan.status === 'running') {
+   if (plan.status === 'running' || plan.status === 'planned') {
     await planWrite(owner, doc => ({ ...doc, plans: { ...doc.plans, [requestId]: { ...doc.plans[requestId], status: 'interrupted', errorCode: 'MOBILE_RESOURCE_INTERRUPTED', updatedAt: now() } } }))
     return { requestId, status: 'interrupted', errorCode: 'MOBILE_RESOURCE_INTERRUPTED' }
    }

@@ -237,3 +237,13 @@ test('组织操作已提交的身份不能接受不同参数摘要', async () =>
   await assert.rejects(h.api.recover(requestOf(payload, 'request', 'f'.repeat(64))), { code: 'MOBILE_RESOURCE_CONFLICT' })
   assert.equal(h.effects.length, 1)
 })
+
+test('超出单卡历史确认上限的预览明确禁用同删，但绝不截断完整集合', async () => {
+  const h = fixture()
+  for (let i = 0; i < 201; i++) h.chats.push({ chatId: 'extra-' + i, cardPath: 'cards/a.json', mode: 'story' })
+  const preview = await h.api.previewDelete(['cards/a.json'])
+  assert.equal(preview.cards[0].chatIds.length, 203)
+  assert.equal(preview.cards[0].deleteChatsAvailable, false)
+  assert.equal(preview.cards[0].deleteChatsLimit, 200)
+  assert.deepEqual(h.effects, [])
+})
