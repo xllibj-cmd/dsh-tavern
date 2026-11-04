@@ -378,7 +378,10 @@ export async function apply(ctx, config = {}) {
     resolve: (chat, record) => mobileCompaction?.resolve(chat, record),
   }) : null
   const dialogueCommands = mobileDialogueCommands ? { ...mobileDialogueCommands,
-    admitInput: (...args) => mobileCardAccess(() => mobileDialogueCommands.admitInput(...args))
+    admitInput: (...args) => mobileCardAccess(async () => {
+      await recoverMobileGraphBeforeMutation()
+      return await mobileDialogueCommands.admitInput(...args)
+    })
   } : null
   if (mobileBasic) ownedProfileData = profileData
 
@@ -1040,6 +1043,9 @@ export async function apply(ctx, config = {}) {
   const { read: readPreset, readDocument: readPresetDocument, preview: previewPreset,
     import: importPreset, editor: presetEditor, runtime: runtimePresets } = presetLibrary
   let resourceGraph
+  async function recoverMobileGraphBeforeMutation() {
+    if (mobileBasic) await resourceGraph.recover()
+  }
   async function renameResource(resourcePath, name) { return await resourceGraph.rename(resourcePath, name) }
   async function deleteLibraryResource(resourcePath, expectedKind) {
     const result = await resourceGraph.remove(resourcePath, expectedKind)
@@ -2106,6 +2112,7 @@ export async function apply(ctx, config = {}) {
     },
     // No library resource is exposed until the publication barrier below.
     resources: async plan => {
+      await recoverMobileGraphBeforeMutation()
       const save = await mobileSource(plan)
       await mobileSaveOwnership.prepare(plan, { cardKind: save.card?.payload?.kind === 'png' ? 'png' : 'text', hasBook: !!save.chat.openingWorldbookSnapshot?.document })
       return { staged: true }
@@ -2145,6 +2152,7 @@ export async function apply(ctx, config = {}) {
       return { saved: true }
     }),
     publish: async plan => {
+      await recoverMobileGraphBeforeMutation()
       mobileImportPublishing = true
       try {
         const save = await mobileSource(plan)
@@ -3139,6 +3147,7 @@ export async function apply(ctx, config = {}) {
   const mobileResourceEdits = mobileBasic ? createMobileResourceEdits({
     store: profileData,
     libraryEffect: async ({ request, hash }, work) => {
+      await recoverMobileGraphBeforeMutation()
       await validateMobileCardMutation(request)
       return await fileResources.withOperationReceipt({ requestId: request.requestId, hash, kind: request.kind }, work)
     },
@@ -3205,7 +3214,10 @@ export async function apply(ctx, config = {}) {
     updateWorldBook: (source, update) => worldBooks.update(source, update),
     importWorldBook: payload => worldBooks.import(payload),
     chatForSession, updateChat,
-    exclusive: async (owner, work) => mobileCardAccess(async () => {
+    exclusive: async (owner, work, kind) => mobileCardAccess(async () => {
+      // Library writes recover in libraryEffect after their plan exists. A
+      // receipt query must not depend on repairing an unrelated graph first.
+      if (kind === 'resource.applyToGame') await recoverMobileGraphBeforeMutation()
       const chat = owner && owner !== 'resources' ? await chatForSession(owner) : null
       if (chat) {
         await assertMobileChat(chat)
@@ -5124,6 +5136,14 @@ export async function apply(ctx, config = {}) {
   })
   effect(() => () => conversationMigration.dispose())
 
+  const mobileGraphMutationMethods = new Set([
+    'importCard', 'importCardUpload', 'importMobileCard', 'importWorldBook',
+    'bindWorldBook', 'setWorldBookBindings', 'unbindWorldBook',
+    'startChat', 'preparePlayStart', 'createOpeningPreparation', 'saveOpeningSelection',
+    'commitMobileFork', 'recoverMobileFork', 'migrateStorage',
+    'submitMobileGuidance', 'submitMobileConversationManagement', 'cancelMobileConversationManagement',
+    'setFailedErrorVisibility', 'stopBackground', 'submitTask'
+  ])
   async function dispatchMethod(method, args, serverTemplate = false, dialogueAccepted = false) {
     // Durable requests must persist their plan before reserving the library.
     // Receipt queries remain readable while a writer waits for polling readers.
@@ -5214,6 +5234,11 @@ export async function apply(ctx, config = {}) {
       if (!dialogueAccepted && ['saveBodyEdit','regenBody','replayTurn','rollbackTurn','undoRollbackTurn','compactContext','restoreContext','applyConversationPreset','setConversationGenerationSettings'].includes(method)) {
         throw new Error('手机写操作必须使用持久请求协议 submitDialogueCommand')
       }
+      // Mutations cannot reuse a renamed path until the prior graph's org,
+      // assets and Chat projections are complete. Polling reads do no extra IO.
+      // Resource requests instead recover inside exclusive/libraryEffect, after
+      // their durable plan exists; never create another pre-journal BUSY gap.
+      if (dialogueAccepted || mobileGraphMutationMethods.has(method)) await recoverMobileGraphBeforeMutation()
       // These routes only return inert text/anchors and verify membership through
       // bounded storage headers. The general card/template guard materializes the
       // complete Chat and must not run for long-history reads. No execution path

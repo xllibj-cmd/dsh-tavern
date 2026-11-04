@@ -538,7 +538,8 @@ const cardManagementSeams = `
     assert.notEqual(source,String(result.source));
     return {...result,source:source + '\\nexport function '+factory+'(...args) {' +
       (filename === 'mobile-card-management.js' ? 'globalThis.managementAdapter=args[0];' : '') +
-      'const real=originalFactory(...args); return Object.fromEntries(Object.entries(real).map(([name,value])=>[name,typeof value!=="function"?value:(...input)=>{const hook=globalThis.managementHooks['+JSON.stringify(filename)+']?.[name];return hook?hook(value,input):value(...input)}]));}'};
+      'const real=originalFactory(...args);' + (filename === 'file-resources.js' ? 'globalThis.managementResources=real;' : '') +
+      'return Object.fromEntries(Object.entries(real).map(([name,value])=>[name,typeof value!=="function"?value:(...input)=>{const hook=globalThis.managementHooks['+JSON.stringify(filename)+']?.[name];return hook?hook(value,input):value(...input)}]));}'};
   }});
 `;
 
@@ -551,7 +552,7 @@ test('card management host forwards organization identity and orders receipt rec
   assert.equal(stored.operationReceipts[identity.requestId].hash,identity.hash);
   const events = [];
   managementHooks['resource-graph.js'] = {readOperationReceipt:async (real,args) => {events.push('graph');return real(...args);}};
-  managementHooks['file-resources.js'] = {readOperationReceipt:async () => {events.push('physical');return {schema:1,path:'cards/physical.json'};}};
+  managementHooks['file-resources.js'] = {readOperationReceipt:async () => {events.push('physical');return {schema:1,requestId:'physical-request',hash:'f'.repeat(64),kind:'resource.cardRename',path:'cards/physical.json'};}};
   const proof = await deps.readOperationReceipt(identity.requestId);
   assert.equal(proof.hash,identity.hash);
   assert.deepEqual(events,[],'organization proof takes precedence over physical proof');
@@ -726,3 +727,40 @@ test('reviewed deletion persists identity while a polling read drains and remain
   assert.deepEqual(await host.rpc('submitMobileResourceEdit',{request}),completed.result);
   assert.equal((await host.rpc('listCards')).cards.some(row=>row.path===card.path),false);
 `, undefined, {}, null, null, cardManagementSeams));
+
+test('phone path reuse, new starts and native input wait for the owned graph projection', () => profile(`
+  globalThis.nativeGraphPromptCalls=0;
+  const card=(await host.rpc('importCard',{payload:payload('guarded-old',{name:'Original',first_mes:'Hi'})})).card;
+  await host.rpc('startChat',{path:card.path,sessionId:'graph-old',mode:'story'});
+  const originalChat=(await host.rpc('previewMobileCardDelete',{paths:[card.path]})).cards[0].chatIds[0];
+  const identity={requestId:'guarded-rename',hash:'d'.repeat(64),kind:'resource.cardRename'};
+  managementHooks['file-resources.js']={rename:async(real,args)=>{await real(...args);throw new Error('cut after physical rename');}};
+  await assert.rejects(managementResources.withOperationReceipt(identity,()=>managementAdapter.renameCard(card.path,'guarded-new')),/cut after physical/);
+  managementHooks['file-resources.js']={};
+  let recoveries=0;
+  managementHooks['resource-graph.js']={recover:async()=>{recoveries++;throw new Error('projection temporarily blocked');}};
+  await assert.rejects(host.rpc('importCard',{payload:payload('guarded-old',{name:'Replacement',first_mes:'New'})}),/projection temporarily blocked/);
+  assert.equal(await managementResources.readCard(card.path),undefined);
+  await assert.rejects(host.rpc('startChat',{path:'cards/guarded-new.json',sessionId:'graph-new',mode:'story'}),/projection temporarily blocked/);
+  await assert.rejects(host.services.get('sessionController').prompt({sessionId:'graph-old'}),/projection temporarily blocked/);
+  assert.equal(globalThis.nativeGraphPromptCalls,0);
+  const view=await host.rpc('getMobileCardManagement');
+  const request={requestId:'blocked-graph-resource',kind:'resource.cardOrganize',target:{version:view.version},payload:{operation:{action:'create',name:'Must wait'},expectedOrganizationDigest:view.organizationDigest,expectedLibraryDigest:view.libraryDigest}};
+  await assert.rejects(host.rpc('submitMobileResourceEdit',{request}),/MOBILE_RESOURCE_FAILED/);
+  const failed=await host.rpc('queryMobileResourceEdit',{requestId:request.requestId});
+  assert.equal(failed.status,'failed','recovery rejection must retain the new durable request identity');
+  assert.ok(recoveries>=4);
+  managementHooks['resource-graph.js']={};
+  const replacement=(await host.rpc('importCard',{payload:payload('guarded-old',{name:'Replacement',first_mes:'New'})})).card;
+  assert.equal(replacement.path,card.path);
+  await host.rpc('startChat',{path:replacement.path,sessionId:'graph-new',mode:'story'});
+  const before=(await host.rpc('previewMobileCardDelete',{paths:[card.path,'cards/guarded-new.json']})).cards;
+  assert.deepEqual(before.find(c=>c.path==='cards/guarded-new.json').chatIds,[originalChat]);
+  const replacementChat=before.find(c=>c.path===card.path).chatIds[0];
+  assert.ok(replacementChat&&replacementChat!==originalChat);
+  assert.equal((await managementAdapter.readOperationReceipt(identity.requestId)).path,'cards/guarded-new.json');
+  const after=(await host.rpc('previewMobileCardDelete',{paths:[card.path,'cards/guarded-new.json']})).cards;
+  assert.deepEqual(after.find(c=>c.path===card.path).chatIds,[replacementChat]);
+  assert.deepEqual(after.find(c=>c.path==='cards/guarded-new.json').chatIds,[originalChat]);
+`, undefined, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
+  `{hostServices:{sessionController:{prompt:async()=>{globalThis.nativeGraphPromptCalls++;return {accepted:true};}},sessions:(()=>{const map=new Map();return {get:id=>{if(!['graph-old','graph-new'].includes(id))return undefined;if(!map.has(id)){const events=[];map.set(id,{id,header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}});}return map.get(id);},flush:async()=>{}};})()}}`, cardManagementSeams));
