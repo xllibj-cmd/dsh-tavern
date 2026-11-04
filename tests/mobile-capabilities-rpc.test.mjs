@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 
 // Real apply + real HTTP RPC. Only host services/dependency resolution are adapted.
 // Every child gets a private synthetic DSH_HOME; no installed user profile is read.
-async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' }, hostOptions = {}, configExpr = null, hostOptionsExpr = null) {
+async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' }, hostOptions = {}, configExpr = null, hostOptionsExpr = null, setup = '') {
   const root = await mkdtemp(join(tmpdir(), 'tavern-mobile-rpc-'))
   try {
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -26,6 +26,7 @@ async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' },
       const { createPluginHost } = await import('./tests/fixtures/plugin-host.mjs');
       const data = join(process.env.DSH_HOME,'profile-data/tavern/data');
       const payload = (name, raw) => ({kind:'text',name:name+'.json',text:JSON.stringify(raw)});
+      ${setup}
       const host = await createPluginHost({config:${configExpr ?? JSON.stringify(config)},...${hostOptionsExpr ?? JSON.stringify(hostOptions)}});
       try { ${body} } finally { await host.dispose(); }
     `], { env: { ...process.env, DSH_HOME: root }, encoding: 'utf8', timeout: 60000 })
@@ -309,7 +310,7 @@ test('phone foreground completion persists prose and explicitly skips dynamic ba
   const {createStoryTimeline}=await import('./tavern-plugin/lib/domain/story-timeline.js');
   const {createChatJournalStore}=await import('./tavern-plugin/lib/domain/chat-journal-store.js');
   const {createChatPersistence}=await import('./tavern-plugin/lib/domain/chat-persistence.js');
-  const writer=createChatPersistence({store:createChatJournalStore({dataRoot:data})});
+  const writer=createChatPersistence({store:createChatJournalStore({dataRoot:data,newConversations:true})});
   const timeline=createStoryTimeline();
   const fence=String.fromCharCode(96).repeat(3);
   const staticProse='<script>globalThis.executed=true</script>'+fence+'js run() '+fence+' @@INJECT';
@@ -317,6 +318,7 @@ test('phone foreground completion persists prose and explicitly skips dynamic ba
   const begun=timeline.apply({chat:initial,intent:{kind:'body.begin',turn:2,userText:'继续'}});
   const completed=timeline.complete({chat:begun.chat,operationId:begun.value.operationId,basedOn:begun.value.basedOn,outcome:{status:'success'},apply(draft){draft.messages.push({role:'user',text:'继续'},{role:'assistant',text:staticProse,turn:2});draft.settleStatus='pending'}});
   await writer.write(completed.chat);
+  assert.match(await writer.version('static-round'),/^native:/);
   await writeFile(join(data,'sessions.json'),JSON.stringify({'native-static':'static-round'}));
   const end=async()=>{
     for(const handler of host.eventHandlers.get('session/event')) await handler({id:'native-static'},{type:'turn/end',data:{turn:2,reason:{kind:'completed'}}});
@@ -355,7 +357,13 @@ test('phone durable command RPC persists identity and rejects mismatched retries
   const card=(await host.rpc('importCard',{payload:payload('command-card',{name:'命令测试',first_mes:'开场'})})).card;
   await mkdir(join(data,'chats'),{recursive:true});
   await writeFile(join(data,'sessions.json'),JSON.stringify({'command-session':'command-contract'}));
-  await writeFile(join(data,'chats/command-contract.json'),JSON.stringify({id:'command-contract',sessionId:'command-session',mode:'story',requestMode:'dsh',cardPath:card.path,messages:[{role:'assistant',greeting:true,text:'开场',turn:1}],mvu:{enabled:false},_storageRevision:1}));
+  await writeFile(join(data,'chats/command-contract.json'),JSON.stringify({id:'command-contract',sessionId:'command-session',mode:'story',requestMode:'dsh',cardPath:card.path,messages:[{role:'assistant',greeting:true,text:'开场',turn:1}],mvu:{enabled:false},backgroundConfigVersion:1,conversationFeaturesVersion:1,_storageRevision:1}));
+  // This fixture is created after apply(), so explicitly perform the same
+  // opt-in conversion required of a real legacy save before opening it.
+  const {createChatJournalStore}=await import('./tavern-plugin/lib/domain/chat-journal-store.js');
+  const fixtureStore=createChatJournalStore({dataRoot:data});
+  assert.equal((await fixtureStore.migrateNative('command-contract')).status,'native');
+  assert.match(await fixtureStore.version('command-contract'),/^native:/);
   const opened=(await host.rpc('getSession',{sessionId:'command-session'})).view;
   assert.ok(opened.dialogueTarget);
   const sessionId=opened.dialogueTarget.sessionId;
@@ -510,3 +518,170 @@ test('phone card management uses durable reviewed transactions and optional chat
   }
 `, {mobileCapabilities:'harmonyos-basic'}, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
     `{hostServices:{sessions:{get:id=>id=='management-game'?(()=>{const events=[];return {id:'management-game',header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}}})():undefined,flush:async()=>{}}}}`))
+
+// Expose only host adapter seams; real domain logic, persistence and HTTP stay in use.
+const cardManagementSeams = `
+  globalThis.managementHooks = {};
+  registerHooks({load(url, context, next) {
+    const result = next(url, context);
+    const factories = {
+      'mobile-card-management.js':'createMobileCardManagement',
+      'file-resources.js':'createFileResourceStore',
+      'resource-graph.js':'createResourceGraph',
+      'chat-persistence.js':'createChatPersistence',
+      'game-footprint.js':'createGameFootprint',
+      'tavern-conversation-registry.js':'createTavernConversationRegistry'
+    };
+    const filename = url.split('/').pop(), factory = factories[filename];
+    if (!factory) return result;
+    const source = String(result.source).replace('export function '+factory+'(', 'function originalFactory(');
+    assert.notEqual(source,String(result.source));
+    return {...result,source:source + '\\nexport function '+factory+'(...args) {' +
+      (filename === 'mobile-card-management.js' ? 'globalThis.managementAdapter=args[0];' : '') +
+      'const real=originalFactory(...args); return Object.fromEntries(Object.entries(real).map(([name,value])=>[name,typeof value!=="function"?value:(...input)=>{const hook=globalThis.managementHooks['+JSON.stringify(filename)+']?.[name];return hook?hook(value,input):value(...input)}]));}'};
+  }});
+`;
+
+test('card management host forwards organization identity and orders receipt recovery', () => profile(`
+  const deps = globalThis.managementAdapter;
+  const identity = {requestId:'adapter-organize',hash:'a'.repeat(64),kind:'resource.cardOrganize'};
+  const current = await host.rpc('getMobileCardManagement');
+  await deps.updateOrganization({action:'create',name:'Adapter group'},[],{...identity,expectedOrganizationDigest:current.organizationDigest});
+  const stored = JSON.parse(await readFile(join(data,'card-organization.json'),'utf8'));
+  assert.equal(stored.operationReceipts[identity.requestId].hash,identity.hash);
+  const events = [];
+  managementHooks['resource-graph.js'] = {readOperationReceipt:async (real,args) => {events.push('graph');return real(...args);}};
+  managementHooks['file-resources.js'] = {readOperationReceipt:async () => {events.push('physical');return {schema:1,path:'cards/physical.json'};}};
+  const proof = await deps.readOperationReceipt(identity.requestId);
+  assert.equal(proof.hash,identity.hash);
+  assert.deepEqual(events,[],'organization proof takes precedence over physical proof');
+  assert.equal((await deps.readOperationReceipt('physical-request')).path,'cards/physical.json');
+  assert.deepEqual(events,['graph','physical']);
+  events.length=0;
+  managementHooks['resource-graph.js'].readOperationReceipt = async () => {throw new Error('projection repair failed');};
+  await assert.rejects(deps.readOperationReceipt('broken-projection'),/projection repair failed/);
+  assert.deepEqual(events,[],'physical proof cannot bypass failed graph recovery');
+`, undefined, {}, null, null, cardManagementSeams));
+
+test('card deletion host preserves read and unbind failures and checks confirmed Chat ownership', () => profile(`
+  const deps = globalThis.managementAdapter;
+  const readError = new Error('card read failed');
+  managementHooks['file-resources.js'] = {readCard:async () => {throw readError;}};
+  await assert.rejects(deps.deleteCard('cards/confirmed.json'),error=>error===readError);
+  managementHooks['file-resources.js'] = {unbindMaterial:async () => {throw new Error('unbind failed');}};
+  await assert.rejects(deps.finalizeCardDeletion('cards/confirmed.json'),/unbind failed/);
+  managementHooks['file-resources.js'] = {};
+  assert.deepEqual(await deps.deleteChat('missing-chat','cards/confirmed.json'),{removed:false});
+  const readChatError = new Error('chat read failed');
+  managementHooks['chat-persistence.js'] = {read:async () => {throw readChatError;}};
+  await assert.rejects(deps.deleteChat('broken-chat','cards/confirmed.json'),error=>error===readChatError);
+  const reassigned = {id:'reassigned',sessionId:'other',cardPath:'cards/unrelated.json',mode:'story',messages:[]};
+  managementHooks['chat-persistence.js'].read = async () => reassigned;
+  await assert.rejects(deps.deleteChat('reassigned','cards/confirmed.json'),/改绑/);
+  await assert.rejects(deps.deleteChat('reassigned'),/确认的人物卡路径/);
+  managementHooks['chat-persistence.js'].read = async () => ({...reassigned,cardPath:'cards/confirmed.json',regenInProgress:true});
+  await assert.rejects(deps.deleteChat('reassigned','cards/confirmed.json'),/正在处理/);
+  managementHooks['chat-persistence.js'] = {};
+`, undefined, {}, null, null, cardManagementSeams));
+
+test('reviewed card mutations exclude concurrent starts and native foreground admission in both directions', () => profile(`
+  const card = (await host.rpc('importCard',{payload:payload('admission',{name:'Admission',first_mes:'Hi'})})).card;
+  const initial = await host.rpc('getMobileCardManagement');
+  let release, entered;
+  const held = new Promise(resolve=>{release=resolve;});
+  const ready = new Promise(resolve=>{entered=resolve;});
+  managementHooks['mobile-card-management.js'] = {execute:async (real,args) => {entered();await held;return real(...args);}};
+  const request = {requestId:'held-organize',kind:'resource.cardOrganize',target:{version:initial.version},
+    payload:{operation:{action:'create',name:'Reserved'},expectedOrganizationDigest:initial.organizationDigest,expectedLibraryDigest:initial.libraryDigest}};
+  const mutation = host.rpc('submitMobileResourceEdit',{request});
+  await ready;
+  try {
+    await assert.rejects(host.rpc('startChat',{path:card.path,mode:'story'}),/进行中/);
+    await assert.rejects(host.services.get('sessionController').prompt({sessionId:'not-created'}),/进行中/);
+  } finally {release();}
+  assert.equal((await mutation).status,'completed');
+  let releaseRead, enteredRead;
+  const heldRead = new Promise(resolve=>{releaseRead=resolve;});
+  const readyRead = new Promise(resolve=>{enteredRead=resolve;});
+  managementHooks['file-resources.js'] = {readCard:async (real,args)=>{enteredRead();await heldRead;return real(...args);}};
+  const opening = host.rpc('startChat',{path:card.path,mode:'story'});
+  await readyRead;
+  try {await assert.rejects(host.rpc('queryMobileResourceEdit',{requestId:request.requestId}),/进行中/);}
+  finally {releaseRead();}
+  await opening;
+`, undefined, {}, null, `{hostServices:{sessionController:{prompt:async()=>{throw new Error('unexpected native prompt');}}}}`, cardManagementSeams));
+
+test('busy associated Chats block reviewed rename and history deletion before physical effects', () => profile(`
+  const card = (await host.rpc('importCard',{payload:payload('busy-card',{name:'Busy card',first_mes:'Hi'})})).card;
+  await host.rpc('startChat',{path:card.path,sessionId:'busy-card-game',mode:'story'});
+  const preview = await host.rpc('previewMobileCardDelete',{paths:[card.path]});
+  const chatId = preview.cards[0].chatIds[0];
+  assert.ok(chatId);
+  managementHooks['chat-persistence.js'] = {read:async (real,args) => {
+    const chat = await real(...args);
+    return chat?.id===chatId ? {...chat,regenInProgress:true} : chat;
+  }};
+  const renameRequest = {requestId:'busy-rename',kind:'resource.cardRename',target:{version:preview.version},
+    payload:{path:card.path,expectedDigest:preview.cards[0].digest,name:'Must not rename'}};
+  await assert.rejects(host.rpc('submitMobileResourceEdit',{request:renameRequest}),/正在处理|MOBILE_RESOURCE_BUSY/);
+  const deleteRequest = {requestId:'busy-delete',kind:'resource.cardDelete',target:{version:preview.version},
+    payload:{path:card.path,expectedDigest:preview.cards[0].digest,deleteChats:true,chatIds:[chatId]}};
+  await assert.rejects(host.rpc('submitMobileResourceEdit',{request:deleteRequest}),/正在处理|MOBILE_RESOURCE_BUSY/);
+  managementHooks['chat-persistence.js'] = {};
+  assert.equal((await host.rpc('getCard',{path:card.path})).card.path,card.path);
+  const after = await host.rpc('previewMobileCardDelete',{paths:[card.path]});
+  assert.deepEqual(after.cards[0].chatIds,[chatId]);
+  assert.equal(after.version,preview.version);
+  const rows = (await host.rpc('listCards')).cards;
+  assert.equal(rows.some(row=>row.name==='Must not rename'),false);
+  // A native generation admitted before this RPC is also busy, not only regen.
+  host.services.get('agents').set('busy-card-game',{phase:{kind:'running'}});
+  try {
+    await assert.rejects(host.rpc('submitMobileResourceEdit',{request:{...renameRequest,requestId:'native-busy-rename'}}),/正在处理|MOBILE_RESOURCE_BUSY/);
+  } finally {host.services.get('agents').delete('busy-card-game');}
+`, undefined, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
+  `{hostServices:{sessions:{get:id=>id==='busy-card-game'?(()=>{const events=[];return {id,header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}}})():undefined,flush:async()=>{}}}}`, cardManagementSeams));
+
+test('mobile Chat cleanup queues native deletion only after registry removal and resumes interrupted cleanup', () => profile(`
+  const {createHash} = await import('node:crypto');
+  const card = (await host.rpc('importCard',{payload:payload('cleanup',{name:'Cleanup',first_mes:'Hi'})})).card;
+  await host.rpc('startChat',{path:card.path,sessionId:'cleanup-game',mode:'story'});
+  const preview = await host.rpc('previewMobileCardDelete',{paths:[card.path]});
+  const chatId = preview.cards[0].chatIds[0];
+  const checkpoint = join(data,'mobile-card-chat-deletions',createHash('sha256').update(chatId).digest('hex')+'.json');
+  const nativePath = join(data,'..','sessions','project','cleanup-game');
+  await mkdir(nativePath,{recursive:true});
+  await writeFile(join(nativePath,'owned.json'),'owned session');
+  let failCleanup = true, sawPrepared = false;
+  managementHooks['tavern-conversation-registry.js'] = {remove:async () => {throw new Error('registry removal failed');}};
+  managementHooks['game-footprint.js'] = {
+    deferSessionDeletion:async (real,args) => {
+      if(args[0].some(item=>item.sessionId==='cleanup-game')) {
+        const saved = JSON.parse(await readFile(checkpoint,'utf8'));
+        assert.equal(saved.expectedPath,card.path);
+        sawPrepared=true;
+      }
+      return real(...args);
+    },
+    removeLeftovers:async (real,args) => failCleanup ? {failures:[{path:nativePath,error:'injected failure'}]} : real(...args)
+  };
+  await assert.rejects(managementAdapter.deleteChat(chatId,card.path),/registry removal failed/);
+  assert.equal(sawPrepared,false,'checkpoint alone must not publish destructive native cleanup');
+  assert.equal(JSON.parse(await readFile(checkpoint,'utf8')).chatId,chatId);
+  await assert.rejects(readFile(join(data,'pending-session-deletions.json')),{code:'ENOENT'});
+  assert.equal((await host.rpc('listSessions')).sessions.some(row=>row.chatId===chatId),true);
+  assert.equal(await readFile(join(nativePath,'owned.json'),'utf8'),'owned session');
+  managementHooks['tavern-conversation-registry.js'] = {};
+  await assert.rejects(managementAdapter.deleteChat(chatId,card.path),/清理未完成/);
+  assert.equal(sawPrepared,true);
+  assert.equal((await host.rpc('listSessions')).sessions.some(row=>row.chatId===chatId),false);
+  assert.equal(await readFile(join(nativePath,'owned.json'),'utf8'),'owned session');
+  const deferred = JSON.parse(await readFile(join(data,'pending-session-deletions.json'),'utf8'));
+  assert.ok(deferred.includes(nativePath));
+  await assert.rejects(managementAdapter.deleteChat(chatId,'cards/unrelated.json'),/身份不匹配/);
+  failCleanup=false;
+  assert.deepEqual(await managementAdapter.deleteChat(chatId,card.path),{removed:true});
+  await assert.rejects(readFile(checkpoint),{code:'ENOENT'});
+  await assert.rejects(readFile(join(nativePath,'owned.json')),{code:'ENOENT'});
+`, undefined, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
+  `{hostServices:{sessions:{get:id=>id==='cleanup-game'?(()=>{const events=[];return {id,header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}}})():undefined,flush:async()=>{}}}}`, cardManagementSeams));

@@ -277,6 +277,24 @@ export async function apply(ctx, config = {}) {
   // Profile-owned, validated before startup effects; RPC input cannot override it.
   const mobileCapabilities = createMobileCapabilities(config.mobileCapabilities)
   const mobileBasic = mobileCapabilities.declaration.restricted
+  // Reserve before the first await. A reviewed library transaction must not
+  // race a new game, a foreground admission, or another phone RPC mutation.
+  const mobileCardAccessScope = new AsyncLocalStorage()
+  let mobileCardReaders = 0
+  let mobileCardWriter = false
+  async function mobileCardAccess(work, exclusive = false) {
+    if (!mobileBasic || mobileCardAccessScope.getStore()?.active) return await work()
+    if (mobileCardWriter || exclusive && mobileCardReaders) throw Object.assign(new Error('人物卡管理或游玩操作进行中，请稍后重试'), { code: 'MOBILE_RESOURCE_BUSY' })
+    if (exclusive) mobileCardWriter = true
+    else mobileCardReaders++
+    const scope = { active: true }
+    try { return await mobileCardAccessScope.run(scope, work) }
+    finally {
+      scope.active = false
+      if (exclusive) mobileCardWriter = false
+      else mobileCardReaders--
+    }
+  }
   // Cordis disposes effects concurrently. The phone's one storage owner must
   // outlive every producer and final journal/diagnostic flush, including on a
   // failed apply(). Desktop effects retain their existing lifecycle.
@@ -335,7 +353,7 @@ export async function apply(ctx, config = {}) {
   // Reject a second backend before migrations, user-plugin sync or any other writer.
   const profileData = createProfileDataStore({ dataRoot, mobileCapabilities: mobileBasic ? 'harmonyos-basic' : undefined })
   let mobileCompaction = null
-  const dialogueCommands = mobileBasic ? createDialogueCommands({
+  const mobileDialogueCommands = mobileBasic ? createDialogueCommands({
     read: id => readChat(id), forSession: id => chatForSession(id), update: (...args) => updateChat(...args),
     session: id => ctx.get('agents')?.get(id)?.session || sessionStore.get(id),
     isRunning: id => ctx.get('agents')?.get(id)?.phase?.kind === 'running',
@@ -343,6 +361,9 @@ export async function apply(ctx, config = {}) {
     project: (sessionId, chatId, record) => projectDialogueCommand(sessionId, chatId, record),
     resolve: (chat, record) => mobileCompaction?.resolve(chat, record),
   }) : null
+  const dialogueCommands = mobileDialogueCommands ? { ...mobileDialogueCommands,
+    admitInput: (...args) => mobileCardAccess(() => mobileDialogueCommands.admitInput(...args))
+  } : null
   if (mobileBasic) ownedProfileData = profileData
 
   const persistence = ctx.get('sessionPersistence')
@@ -1659,11 +1680,34 @@ export async function apply(ctx, config = {}) {
       try { return handle.header?.parentSession === chat.sessionId } finally { await handle.close() }
     } catch { return false }
   }
-  async function deleteChat(chatId) {
+  async function deleteChat(chatId, expectedPath) {
+    const confirmed = async () => {
+      const chat = await readChat(str(chatId))
+      if (chat && expectedPath !== undefined && (chat.cardPath !== expectedPath || groupOfMode(chat.mode) !== 'play')) {
+        throw Object.assign(new Error('游玩记录已改绑，未删除'), { code: 'MOBILE_RESOURCE_STALE' })
+      }
+      return chat
+    }
+    if (expectedPath !== undefined && !await confirmed()) return { removed: false }
     await stopChatForDeletion(chatId)
-    const chat = await readChat(str(chatId))
+    const chat = await confirmed()
+    if (expectedPath !== undefined && !chat) return { removed: false }
     const footprint = chat ? await gameFootprint.describe(chat, { ownsSession: id => ownsBackgroundSession(chat, id) }) : null
+    if (expectedPath !== undefined && !await confirmed()) return { removed: false }
+    if (expectedPath !== undefined) {
+      // Save ownership evidence before removing the Chat registry. This is not
+      // a destructive queue: publish native deletion only after registry removal.
+      await writeJson(mobileCardChatDeletionPath(chatId), { schema: 1, chatId, expectedPath, footprint })
+    }
     const result = await conversationRegistry.remove(chatId)
+    await finishChatDeletion(chatId, chat, footprint, expectedPath !== undefined)
+    return result
+  }
+  function mobileCardChatDeletionPath(chatId) {
+    return 'mobile-card-chat-deletions/' + createHash('sha256').update(str(chatId)).digest('hex') + '.json'
+  }
+  async function finishChatDeletion(chatId, chat, footprint, durable = false) {
+    if (durable) await gameFootprint.deferSessionDeletion((footprint?.items || []).filter(item => item.category === 'subsession'))
     deletedChatIds.add(chatId)
     await pluginMedia.removeChat(chatId).catch(() => console.warn('dsh-tavern: 插件媒体记录清理失败', chatId))
     await pluginData.removeChat(chatId).catch(() => console.warn('dsh-tavern: 插件数据清理失败', chatId))
@@ -1679,9 +1723,12 @@ export async function apply(ctx, config = {}) {
       footprint.items = footprint.items.filter(item => !live.includes(item))
       await gameFootprint.deferSessionDeletion(live)
       const cleanup = await gameFootprint.removeLeftovers(footprint)
-      if (cleanup.failures.length) console.warn('dsh-tavern: 删除游戏后有残留未清理', chatId, cleanup.failures.slice(0, 5))
+      if (cleanup.failures.length) {
+        if (durable) throw Object.assign(new Error('游玩记录清理未完成，请查询原请求重试'), { code: 'MOBILE_CARD_CHAT_DELETE_FAILED' })
+        console.warn('dsh-tavern: 删除游戏后有残留未清理', chatId, cleanup.failures.slice(0, 5))
+      }
     }
-    return result
+    if (durable) await profileData.remove(mobileCardChatDeletionPath(chatId))
   }
   async function exportConversation(chatId, sessionId, title) {
     const chat = str(chatId) === '' ? await chatForSession(str(sessionId)) : await readChat(str(chatId))
@@ -3005,18 +3052,42 @@ export async function apply(ctx, config = {}) {
   const playCardSnapshots = createPlayCardSnapshots({ worldBooks, planner: contextPlanner, readCard: readChatCard, writeChat, captureSceneWorldbook, userPreferenceProfile })
   const ensurePlayCardSnapshot = playCardSnapshots.ensure
   const mobileResourceJobs = new Map()
+  function assertMobileCardChatIdle(chat) {
+    const participants = [chat.sessionId, ...Object.values(storyTimeline.inspect({ chat }).participants || {}).map(item => item.sessionId)]
+    if (participants.some(id => agentRegistry.get(id)?.phase?.kind === 'running') || chat.regenInProgress || backgroundTasks.activity(chat).busy ||
+      Object.values(chat.dialogueCommands?.entries || {}).some(record => !['completed', 'failed', 'interrupted'].includes(record.status))) {
+      throw Object.assign(new Error('游玩记录正在处理，请等待完成后再删除'), { code: 'MOBILE_RESOURCE_BUSY' })
+    }
+  }
+  async function validateMobileCardMutation(request) {
+    if (request.kind === 'resource.cardRename') {
+      const rows = await mobileVisibility.filterSessions(await listTavernSessions())
+      for (const row of rows.filter(item => item.cardPath === request.payload.path)) {
+        const chat = await readChat(row.chatId)
+        if (chat) assertMobileCardChatIdle(chat)
+      }
+      return
+    }
+    if (request.kind !== 'resource.cardDelete' || !request.payload.deleteChats) return
+    for (const id of request.payload.chatIds) {
+      const chat = await readChat(id)
+      if (!chat) continue
+      if (chat.cardPath !== request.payload.path || groupOfMode(chat.mode) !== 'play') throw Object.assign(new Error('游玩记录已改绑，未删除'), { code: 'MOBILE_RESOURCE_STALE' })
+      assertMobileCardChatIdle(chat)
+    }
+  }
   const mobileCardManagement = mobileBasic ? createMobileCardManagement({
     readOrganization: () => cardOrganization.read(),
-    updateOrganization: (input, availablePaths) => cardOrganization.update(input, availablePaths),
+    updateOrganization: (input, availablePaths, identity) => cardOrganization.update(input, availablePaths, identity),
     listCards,
     readCard,
     renameCard: (cardPath, name) => resourceGraph.rename(cardPath, name),
     deleteCard: async cardPath => {
-      if (await readCard(cardPath).catch(() => undefined)) return await deleteCard(cardPath)
+      if (await readCard(cardPath)) return await deleteCard(cardPath)
       return { deleted: true, cardPath }
     },
     finalizeCardDeletion: async cardPath => {
-      await fileResources.unbindMaterial(cardPath).catch(() => {})
+      await fileResources.unbindMaterial(cardPath)
       await cardOrganization.movePath(cardPath, null)
     },
     listPlayChats: async paths => {
@@ -3024,20 +3095,40 @@ export async function apply(ctx, config = {}) {
       const rows = await mobileVisibility.filterSessions(await listTavernSessions())
       return rows.filter(chat => wanted.has(String(chat.cardPath || '')) && groupOfMode(chat.mode) === 'play')
     },
-    deleteChat: async chatId => {
-      if (!(await readChat(chatId).catch(() => undefined))) return { removed: false }
-      const outcome = await deleteChats([chatId])
-      const result = outcome.results[0]
-      if (!result?.ok) throw Object.assign(new Error(result?.error || '游玩记录删除失败'), { code: 'MOBILE_CARD_CHAT_DELETE_FAILED' })
-      return { removed: true }
+    deleteChat: async (chatId, expectedPath) => {
+      if (typeof expectedPath !== 'string' || !expectedPath) throw Object.assign(new Error('缺少确认的人物卡路径'), { code: 'MOBILE_RESOURCE_TARGET' })
+      const chat = await readChat(chatId)
+      if (!chat) {
+        const pending = await readJson(mobileCardChatDeletionPath(chatId))
+        if (!pending) return { removed: false }
+        if (pending.schema !== 1 || pending.chatId !== chatId || pending.expectedPath !== expectedPath || !pending.footprint) throw Object.assign(new Error('游玩记录删除身份不匹配'), { code: 'MOBILE_RESOURCE_CONFLICT' })
+        await conversationRegistry.remove(chatId)
+        await finishChatDeletion(chatId, null, pending.footprint, true)
+        return { removed: true }
+      }
+      if (chat.cardPath !== expectedPath || groupOfMode(chat.mode) !== 'play') throw Object.assign(new Error('游玩记录已改绑，未删除'), { code: 'MOBILE_RESOURCE_STALE' })
+      assertMobileCardChatIdle(chat)
+      return await dialogueCommands.admitResource(chat.sessionId, async () => {
+        const result = await deleteChat(chatId, expectedPath)
+        return { removed: result?.removed !== false }
+      })
     },
-    readOperationReceipt: requestId => fileResources.readOperationReceipt(requestId)
+    readOperationReceipt: async requestId => {
+      const organizationProof = await cardOrganization.readOperationReceipt(requestId)
+      if (organizationProof) return organizationProof
+      // A physical rename receipt is not proof of repaired Chat/index/assets.
+      return await resourceGraph.readOperationReceipt(requestId)
+    }
   }) : null
   const mobileResourceEdits = mobileBasic ? createMobileResourceEdits({
     store: profileData,
-    libraryEffect: ({ request, hash }, work) => fileResources.withOperationReceipt({ requestId: request.requestId, hash, kind: request.kind }, work),
+    libraryEffect: async ({ request, hash }, work) => {
+      await validateMobileCardMutation(request)
+      return await fileResources.withOperationReceipt({ requestId: request.requestId, hash, kind: request.kind }, work)
+    },
     recoverLibraryEffect: async ({ request, hash }) => {
       if (['resource.cardOrganize', 'resource.cardRename', 'resource.cardDelete'].includes(request.kind)) {
+        await validateMobileCardMutation(request)
         return await mobileCardManagement.recover({ requestId: request.requestId, hash, payload: request.payload })
       }
       const proof = await fileResources.readOperationReceipt(request.requestId)
@@ -5018,6 +5109,10 @@ export async function apply(ctx, config = {}) {
   effect(() => () => conversationMigration.dispose())
 
   async function dispatchMethod(method, args, serverTemplate = false, dialogueAccepted = false) {
+    return await mobileCardAccess(() => dispatchMethodOwned(method, args, serverTemplate, dialogueAccepted),
+      ['submitMobileResourceEdit', 'queryMobileResourceEdit'].includes(method))
+  }
+  async function dispatchMethodOwned(method, args, serverTemplate = false, dialogueAccepted = false) {
     if (mobileBasic) {
       const boundedHistoryRead = validateMobileHistoryRequest(method, args)
       validateMobileConversationManagementRequest(method, args)
