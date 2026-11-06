@@ -60,3 +60,31 @@
 - 随后的连续五次冷启尝试在第1次超时：60.391秒，没有匹配就绪回执，立即停止，不继续凑样本。失败文件保留为`normal-five-cold-starts-failed-first-attempt.json`，原预算仍60秒。不能把正常升级或隔离成绩替代五次正常冷启。
 - 之后HDC逐步丢失；当前新查HDC为空，Mac IOUSB也无华为节点。读取失败指标前路径保护正确拒绝了非路径的离线返回。没有放宽路径保护、没有扩大超时。**尚不能证明这次冷启超时由断连导致，也不能直接归为应用故障或历史问题。**已请求用户重新插拔/换USB口或数据线并解锁；恢复后先读取该coldStartId的原始允许指标，再诊断/复测。
 - 仍未完成：本次冷启动失败诊断与连续5次达标、正常库人工保留性确认。阶段保持未完成，之前v32等独立故障矩阵不因本轮替代验收。
+
+## 2026-11-06 重连后核验真实超时
+
+- 已重新核对同一设备在线，只读取得失败coldStartId匹配指标；保存normal-cold-failure-metrics.json。该轮最终86.770秒业务就绪，插件阶段79.469秒、全量校验3.609秒。原60.391秒采样超时是真实门槛失败，不归因于后续USB断连，不撤销失败。
+- 插件阶段内具体慢点仍未定位，不能宣称修复；先不改包/源码/手机设置，保持60秒门槛复测，逐轮保存bootId、冷启身份、阶段耗时和全量校验。最终五次及正常库人工确认尚待。
+
+## Latest verified state - 2026-11-06 (supersedes historical pending items below)
+
+Same installed v37 / product source 0361dad9. Normal upgrade: 52.648s.
+Five consecutive normal cold starts: 34.617 / 27.712 / 27.516 / 28.664 / 27.882s.
+Each passed fresh process and matched bootId/coldStartId checks, v37 confirmed,
+and full code verification (17456 / 12075 / 11550 / 12223 / 13430ms).
+Evidence: daily-v37/normal-five-cold-starts-attempt-2-passed.json.
+
+The first failed attempt is retained. Matching persisted metrics show actual
+business readiness at 86.770s, with plugins stage 79.469s and verification 3.609s.
+It is a real over-budget start, not dismissed as a later USB disconnection.
+The internal plugin-stage root cause remains unproven; the unchanged-code
+repeat did not reproduce it. No performance fix is claimed.
+
+Only final normal-library HUMAN preservation confirmation is pending (asked).
+App remains in normal library; do not repeat destructive isolated test scripts.
+Keep stageComplete=false until user confirms old cards, worldbooks, history,
+draft, groups, fullscreen, rotation, keyboard and diagnostics return.
+No push, uninstall, data clearing, keys or automatic model calls.
+Old independent v32 failure matrix remains incomplete, not superseded here.
+
+---

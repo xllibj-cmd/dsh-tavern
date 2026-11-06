@@ -29,9 +29,6 @@
     "agentInitiatedRealModelRequests": 0,
     "normalLibraryTestWrites": false,
     "pending": [
-      "reconnect same phone; fresh hardware query reports Huawei USB node absent",
-      "retrieve the timed-out coldStartId metrics before classifying failure",
-      "diagnose and re-run five consecutive full-integrity starts without changing 60-second threshold",
       "normal-library human preservation confirmation"
     ],
     "installation": {
@@ -103,13 +100,413 @@
     "isolatedRestartReadyMs": 34680.049333,
     "normalUpgradeReadyMs": 52647.504625,
     "normalUpgradeRuntimeConfirmed": true,
-    "normalFiveColdStartsAccepted": false,
+    "normalFiveColdStartsAccepted": true,
     "normalColdStartFirstAttempt": {
       "status": "timeout",
       "elapsedMs": 60390.770749999996,
       "coldStartId": "ae47f9c4-ef9b-4365-9f8f-2419dacaf7b0",
-      "diagnosis": "pending matching boot metrics after USB reconnect; subsequent HDC empty and Huawei USB node absent, causal relationship not established"
-    }
+      "diagnosis": "Matched persisted boot metrics prove late business readiness at 86770ms; plugins stage 79469ms, full validation 3609ms. Genuine over-budget sample, not explained away as USB loss. Root cause within plugin stage unproven; unchanged-condition repetition in progress.",
+      "matchedFrontendReadyMs": 86770,
+      "pluginsStageMs": 79469,
+      "verifyMs": 3609
+    },
+    "normalFiveColdStarts": {
+      "schema": 1,
+      "measuredAt": "2026-11-06T01:16:40.109Z",
+      "runtimeSequence": 37,
+      "budgetMs": 60000,
+      "requiredRuns": 5,
+      "clock": "developer-host monotonic, aa start through matching bootId/coldStartId business receipt; fresh PID checked",
+      "accepted": true,
+      "samples": [
+        {
+          "status": "passed",
+          "coldStartId": "e7861ff6-617d-40c5-a99b-d91b647b9d09",
+          "elapsedMs": 34616.718916000005,
+          "frontendReady": true,
+          "manualReconnect": false,
+          "processStopped": true,
+          "processStarted": true,
+          "processIds": [
+            "46943"
+          ],
+          "metricsColdStartId": "e7861ff6-617d-40c5-a99b-d91b647b9d09",
+          "stage": "ready",
+          "bootId": "b6dbd8c1-6a71-445a-a35d-7a80f1d9f91c",
+          "nodeToFrontendMs": 33055,
+          "stages": {
+            "compat": {
+              "startedMs": 1,
+              "durationMs": 127
+            },
+            "runtime-install": {
+              "startedMs": 128,
+              "durationMs": 17475
+            },
+            "runtime-manifest": {
+              "startedMs": 17603,
+              "durationMs": 4
+            },
+            "dsh-tree": {
+              "startedMs": 17607,
+              "durationMs": 1
+            },
+            "home": {
+              "startedMs": 17608,
+              "durationMs": 1
+            },
+            "profile": {
+              "startedMs": 17609,
+              "durationMs": 62
+            },
+            "profile-resolution": {
+              "startedMs": 17671,
+              "durationMs": 1
+            },
+            "plugins": {
+              "startedMs": 17672,
+              "durationMs": 11505
+            },
+            "client-graph": {
+              "startedMs": 29177,
+              "durationMs": 3
+            },
+            "authentication": {
+              "startedMs": 29180,
+              "durationMs": 1054
+            },
+            "ready": {
+              "startedMs": 30234
+            }
+          },
+          "runtime": {
+            "node": "v24.2.0",
+            "platform": "openharmony",
+            "arch": "arm64"
+          },
+          "runtimeInstall": {
+            "phase": "confirmed",
+            "currentRuntimeDirectory": "dsh-tavern-runtime-v37-a4e4ef75",
+            "previousRuntimeDirectory": "dsh-tavern-runtime-v35-b6191590",
+            "candidateRuntimeDirectory": "",
+            "errorCode": "",
+            "attempts": 19,
+            "verifyMs": 17456
+          },
+          "expectedRuntimeConfirmed": true,
+          "fullValidationConfirmed": true
+        },
+        {
+          "status": "passed",
+          "coldStartId": "79d0b7d2-3c27-46b5-b219-daa933200b8f",
+          "elapsedMs": 27712.157333000003,
+          "frontendReady": true,
+          "manualReconnect": false,
+          "processStopped": true,
+          "processStarted": true,
+          "processIds": [
+            "48306"
+          ],
+          "metricsColdStartId": "79d0b7d2-3c27-46b5-b219-daa933200b8f",
+          "stage": "ready",
+          "bootId": "3d91a8cc-35d4-4da1-9ff9-1f6e6ba74292",
+          "nodeToFrontendMs": 26406,
+          "stages": {
+            "compat": {
+              "startedMs": 1,
+              "durationMs": 136
+            },
+            "runtime-install": {
+              "startedMs": 137,
+              "durationMs": 12095
+            },
+            "runtime-manifest": {
+              "startedMs": 12232,
+              "durationMs": 2
+            },
+            "dsh-tree": {
+              "startedMs": 12234,
+              "durationMs": 1
+            },
+            "home": {
+              "startedMs": 12235,
+              "durationMs": 0
+            },
+            "profile": {
+              "startedMs": 12235,
+              "durationMs": 58
+            },
+            "profile-resolution": {
+              "startedMs": 12293,
+              "durationMs": 1
+            },
+            "plugins": {
+              "startedMs": 12294,
+              "durationMs": 10666
+            },
+            "client-graph": {
+              "startedMs": 22960,
+              "durationMs": 1
+            },
+            "authentication": {
+              "startedMs": 22961,
+              "durationMs": 930
+            },
+            "ready": {
+              "startedMs": 23891
+            }
+          },
+          "runtime": {
+            "node": "v24.2.0",
+            "platform": "openharmony",
+            "arch": "arm64"
+          },
+          "runtimeInstall": {
+            "phase": "confirmed",
+            "currentRuntimeDirectory": "dsh-tavern-runtime-v37-a4e4ef75",
+            "previousRuntimeDirectory": "dsh-tavern-runtime-v35-b6191590",
+            "candidateRuntimeDirectory": "",
+            "errorCode": "",
+            "attempts": 19,
+            "verifyMs": 12075
+          },
+          "expectedRuntimeConfirmed": true,
+          "fullValidationConfirmed": true
+        },
+        {
+          "status": "passed",
+          "coldStartId": "1e0ffc3a-5c32-4d60-87d4-d5b0c0c20d16",
+          "elapsedMs": 27515.764583000004,
+          "frontendReady": true,
+          "manualReconnect": false,
+          "processStopped": true,
+          "processStarted": true,
+          "processIds": [
+            "49487"
+          ],
+          "metricsColdStartId": "1e0ffc3a-5c32-4d60-87d4-d5b0c0c20d16",
+          "stage": "ready",
+          "bootId": "85e465be-e5fd-462a-99a9-5cdf034868e3",
+          "nodeToFrontendMs": 26202,
+          "stages": {
+            "compat": {
+              "startedMs": 1,
+              "durationMs": 132
+            },
+            "runtime-install": {
+              "startedMs": 133,
+              "durationMs": 11568
+            },
+            "runtime-manifest": {
+              "startedMs": 11701,
+              "durationMs": 5
+            },
+            "dsh-tree": {
+              "startedMs": 11706,
+              "durationMs": 2
+            },
+            "home": {
+              "startedMs": 11708,
+              "durationMs": 0
+            },
+            "profile": {
+              "startedMs": 11708,
+              "durationMs": 84
+            },
+            "profile-resolution": {
+              "startedMs": 11792,
+              "durationMs": 2
+            },
+            "plugins": {
+              "startedMs": 11794,
+              "durationMs": 11064
+            },
+            "client-graph": {
+              "startedMs": 22858,
+              "durationMs": 2
+            },
+            "authentication": {
+              "startedMs": 22860,
+              "durationMs": 947
+            },
+            "ready": {
+              "startedMs": 23807
+            }
+          },
+          "runtime": {
+            "node": "v24.2.0",
+            "platform": "openharmony",
+            "arch": "arm64"
+          },
+          "runtimeInstall": {
+            "phase": "confirmed",
+            "currentRuntimeDirectory": "dsh-tavern-runtime-v37-a4e4ef75",
+            "previousRuntimeDirectory": "dsh-tavern-runtime-v35-b6191590",
+            "candidateRuntimeDirectory": "",
+            "errorCode": "",
+            "attempts": 19,
+            "verifyMs": 11550
+          },
+          "expectedRuntimeConfirmed": true,
+          "fullValidationConfirmed": true
+        },
+        {
+          "status": "passed",
+          "coldStartId": "c6443de6-558a-4626-8590-1a91b4806122",
+          "elapsedMs": 28663.955292,
+          "frontendReady": true,
+          "manualReconnect": false,
+          "processStopped": true,
+          "processStarted": true,
+          "processIds": [
+            "50484"
+          ],
+          "metricsColdStartId": "c6443de6-558a-4626-8590-1a91b4806122",
+          "stage": "ready",
+          "bootId": "f3d61463-70d1-4b74-b0a8-e7f9996cbb99",
+          "nodeToFrontendMs": 27203,
+          "stages": {
+            "compat": {
+              "startedMs": 1,
+              "durationMs": 125
+            },
+            "runtime-install": {
+              "startedMs": 126,
+              "durationMs": 12255
+            },
+            "runtime-manifest": {
+              "startedMs": 12381,
+              "durationMs": 2
+            },
+            "dsh-tree": {
+              "startedMs": 12383,
+              "durationMs": 1
+            },
+            "home": {
+              "startedMs": 12384,
+              "durationMs": 0
+            },
+            "profile": {
+              "startedMs": 12384,
+              "durationMs": 60
+            },
+            "profile-resolution": {
+              "startedMs": 12444,
+              "durationMs": 1
+            },
+            "plugins": {
+              "startedMs": 12445,
+              "durationMs": 11346
+            },
+            "client-graph": {
+              "startedMs": 23791,
+              "durationMs": 2
+            },
+            "authentication": {
+              "startedMs": 23793,
+              "durationMs": 899
+            },
+            "ready": {
+              "startedMs": 24692
+            }
+          },
+          "runtime": {
+            "node": "v24.2.0",
+            "platform": "openharmony",
+            "arch": "arm64"
+          },
+          "runtimeInstall": {
+            "phase": "confirmed",
+            "currentRuntimeDirectory": "dsh-tavern-runtime-v37-a4e4ef75",
+            "previousRuntimeDirectory": "dsh-tavern-runtime-v35-b6191590",
+            "candidateRuntimeDirectory": "",
+            "errorCode": "",
+            "attempts": 19,
+            "verifyMs": 12223
+          },
+          "expectedRuntimeConfirmed": true,
+          "fullValidationConfirmed": true
+        },
+        {
+          "status": "passed",
+          "coldStartId": "d945089c-54f6-4fb8-abec-94a93f56beeb",
+          "elapsedMs": 27882.245792,
+          "frontendReady": true,
+          "manualReconnect": false,
+          "processStopped": true,
+          "processStarted": true,
+          "processIds": [
+            "51328"
+          ],
+          "metricsColdStartId": "d945089c-54f6-4fb8-abec-94a93f56beeb",
+          "stage": "ready",
+          "bootId": "b7da01dd-b279-42c6-82bb-63fb8903c4f7",
+          "nodeToFrontendMs": 26889,
+          "stages": {
+            "compat": {
+              "startedMs": 1,
+              "durationMs": 124
+            },
+            "runtime-install": {
+              "startedMs": 125,
+              "durationMs": 13457
+            },
+            "runtime-manifest": {
+              "startedMs": 13582,
+              "durationMs": 2
+            },
+            "dsh-tree": {
+              "startedMs": 13584,
+              "durationMs": 2
+            },
+            "home": {
+              "startedMs": 13586,
+              "durationMs": 1
+            },
+            "profile": {
+              "startedMs": 13587,
+              "durationMs": 66
+            },
+            "profile-resolution": {
+              "startedMs": 13653,
+              "durationMs": 1
+            },
+            "plugins": {
+              "startedMs": 13654,
+              "durationMs": 9704
+            },
+            "client-graph": {
+              "startedMs": 23358,
+              "durationMs": 1
+            },
+            "authentication": {
+              "startedMs": 23359,
+              "durationMs": 920
+            },
+            "ready": {
+              "startedMs": 24279
+            }
+          },
+          "runtime": {
+            "node": "v24.2.0",
+            "platform": "openharmony",
+            "arch": "arm64"
+          },
+          "runtimeInstall": {
+            "phase": "confirmed",
+            "currentRuntimeDirectory": "dsh-tavern-runtime-v37-a4e4ef75",
+            "previousRuntimeDirectory": "dsh-tavern-runtime-v35-b6191590",
+            "candidateRuntimeDirectory": "",
+            "errorCode": "",
+            "attempts": 19,
+            "verifyMs": 13430
+          },
+          "expectedRuntimeConfirmed": true,
+          "fullValidationConfirmed": true
+        }
+      ]
+    },
+    "coldStartObservation": "Original 86.770-second business readiness remains a genuine failed attempt. Five unchanged-code repeat starts passed consecutively; intermittent plugin-stage slowdown was not reproduced and root cause is not established."
   },
   "priorIntermediateV36": {
     "installed": true,
@@ -123,12 +520,12 @@
     "acceptance": false
   },
   "deviceNow": {
-    "hdc": "empty after first normal cold-start timeout",
-    "hardwareUsbNodePresent": false,
+    "hdc": "same known device reconnected; fresh matching failure metrics read",
+    "hardwareUsbNodePresent": null,
     "v37Installed": true,
-    "lastVerifiedLibrary": "normal library upgrade confirmed v37 at 52.647504625s",
-    "latestFailedColdStartDiagnosis": "not yet known; matching metrics unavailable after connection loss",
-    "normalLibraryRegression": "human confirmation pending"
+    "lastVerifiedLibrary": "normal library; v37 confirmed in five consecutive full-integrity starts on 2026-11-06",
+    "latestFailedColdStartDiagnosis": "Matched persisted boot metrics prove late business readiness at 86770ms; plugins stage 79469ms, full validation 3609ms. Genuine over-budget sample, not explained away as USB loss. Root cause within plugin stage unproven; unchanged-condition repetition in progress.",
+    "normalLibraryRegression": "human confirmation requested; pending"
   },
   "historyNotReusedAsAcceptance": true,
   "uninstall": false,
@@ -156,6 +553,7 @@
     "receiptAndHistoryRestoredAfterProcessRestart": true,
     "olderSyntheticSessionsPreserved": 3,
     "normalUpgradeReadyMs": 52647.504625,
-    "normalFiveStartAcceptance": false
-  }
+    "normalFiveStartAcceptance": true
+  },
+  "updatedOn": "2026-11-06"
 }

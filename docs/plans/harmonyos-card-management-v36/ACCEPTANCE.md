@@ -1,3 +1,26 @@
+## Latest verified state - 2026-11-06 (supersedes historical pending items below)
+
+Same installed v37 / product source 0361dad9. Normal upgrade: 52.648s.
+Five consecutive normal cold starts: 34.617 / 27.712 / 27.516 / 28.664 / 27.882s.
+Each passed fresh process and matched bootId/coldStartId checks, v37 confirmed,
+and full code verification (17456 / 12075 / 11550 / 12223 / 13430ms).
+Evidence: daily-v37/normal-five-cold-starts-attempt-2-passed.json.
+
+The first failed attempt is retained. Matching persisted metrics show actual
+business readiness at 86.770s, with plugins stage 79.469s and verification 3.609s.
+It is a real over-budget start, not dismissed as a later USB disconnection.
+The internal plugin-stage root cause remains unproven; the unchanged-code
+repeat did not reproduce it. No performance fix is claimed.
+
+Only final normal-library HUMAN preservation confirmation is pending (asked).
+App remains in normal library; do not repeat destructive isolated test scripts.
+Keep stageComplete=false until user confirms old cards, worldbooks, history,
+draft, groups, fullscreen, rotation, keyboard and diagnostics return.
+No push, uninstall, data clearing, keys or automatic model calls.
+Old independent v32 failure matrix remains incomplete, not superseded here.
+
+---
+
 # 人物卡管理迁移验收（原计划 v36，修复候选 v37）
 
 当前：**未完成。v36中间包已安装且发现真实界面问题；v37已构建验签并同机覆盖安装，验收进行中。**
