@@ -1,3 +1,23 @@
+# v37 card-management stage completed - 2026-11-06
+
+User confirmed preservation of old cards, worldbooks, history, draft and existing
+groups, plus fullscreen, rotation, keyboard and diagnostics return.
+All mandatory checks for this card-management stage are now recorded as passed:
+211 related local tests, same-device isolated management/deletion/recovery,
+normal upgrade 52.648s, and five consecutive full-integrity cold starts
+34.617 / 27.712 / 27.516 / 28.664 / 27.882s.
+Product source: 0361dad9ff12d849248f30d64f0faebf2eafe6c7; installed signed v37.
+
+The original 86.770s late-ready failure remains retained. Its plugin-stage
+root cause remains unproven; completion does not claim that intermittent
+slowdown was fixed. No old failure evidence is removed or reclassified.
+Old independent v32 fault-matrix work remains incomplete and outside this closure.
+No push, data clearing, uninstall, secrets access or automatic model calls.
+App remains in normal library. Do not replay destructive isolated test scripts.
+The records below are historical; this completion entry supersedes pending states.
+
+---
+
 ## Latest verified state - 2026-11-06 (supersedes historical pending items below)
 
 Same installed v37 / product source 0361dad9. Normal upgrade: 52.648s.

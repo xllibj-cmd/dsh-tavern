@@ -25,12 +25,10 @@
       "skipped": 0
     },
     "installed": true,
-    "stageComplete": false,
+    "stageComplete": true,
     "agentInitiatedRealModelRequests": 0,
     "normalLibraryTestWrites": false,
-    "pending": [
-      "normal-library human preservation confirmation"
-    ],
+    "pending": [],
     "installation": {
       "method": "HDC replace install -r",
       "status": "passed",
@@ -506,7 +504,25 @@
         }
       ]
     },
-    "coldStartObservation": "Original 86.770-second business readiness remains a genuine failed attempt. Five unchanged-code repeat starts passed consecutively; intermittent plugin-stage slowdown was not reproduced and root cause is not established."
+    "coldStartObservation": "Original 86.770-second business readiness remains a genuine failed attempt. Five unchanged-code repeat starts passed consecutively; intermittent plugin-stage slowdown was not reproduced and root cause is not established.",
+    "completedOn": "2026-11-06",
+    "normalLibraryHumanRegression": {
+      "status": "passed",
+      "confirmedBy": "user",
+      "confirmedOn": "2026-11-06",
+      "items": [
+        "old cards",
+        "static worldbooks",
+        "saved history",
+        "draft",
+        "existing groups",
+        "fullscreen",
+        "rotation",
+        "keyboard",
+        "diagnostics return"
+      ],
+      "modelRequestRequired": false
+    }
   },
   "priorIntermediateV36": {
     "installed": true,
@@ -525,7 +541,7 @@
     "v37Installed": true,
     "lastVerifiedLibrary": "normal library; v37 confirmed in five consecutive full-integrity starts on 2026-11-06",
     "latestFailedColdStartDiagnosis": "Matched persisted boot metrics prove late business readiness at 86770ms; plugins stage 79469ms, full validation 3609ms. Genuine over-budget sample, not explained away as USB loss. Root cause within plugin stage unproven; unchanged-condition repetition in progress.",
-    "normalLibraryRegression": "human confirmation requested; pending"
+    "normalLibraryRegression": "passed; user confirmed all requested preservation and UI checks on 2026-11-06"
   },
   "historyNotReusedAsAcceptance": true,
   "uninstall": false,
@@ -553,7 +569,9 @@
     "receiptAndHistoryRestoredAfterProcessRestart": true,
     "olderSyntheticSessionsPreserved": 3,
     "normalUpgradeReadyMs": 52647.504625,
-    "normalFiveStartAcceptance": true
+    "normalFiveStartAcceptance": true,
+    "normalLibraryHumanRegressionPassed": true
   },
-  "updatedOn": "2026-11-06"
+  "updatedOn": "2026-11-06",
+  "stageComplete": true
 }
