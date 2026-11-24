@@ -5226,7 +5226,7 @@ export async function apply(ctx, config = {}) {
         'listMobileForkTargets','prepareMobileFork','commitMobileFork','queryMobileFork','recoverMobileFork',
         'getStorageMigration','migrateStorage',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
-        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
+        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileCardCompatibility', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit', 'generateMobileCardDraft',
         'getConversationBackgroundModel', 'getConversationGenerationSettings', 'getMobileGenerationModelDetails', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
@@ -5441,6 +5441,21 @@ export async function apply(ctx, config = {}) {
         } }
       }
       case 'setUserPreferenceProfileDefaultEnabled': return { userProfile: presentUserPreferenceProfile(await userPreferenceProfile.setDefaultEnabled(args && args.enabled === true, args?.profileId)) }
+      case 'getMobileCardCompatibility': {
+        if (!mobileBasic) throw new Error('仅用于手机角色卡兼容性检查')
+        if (!args || typeof args.path !== 'string' || Object.keys(args).some(key => key !== 'path')) throw new Error('MOBILE_CARD_COMPATIBILITY_ARGUMENTS')
+        const path = normalizeResourcePath(args.path, 'card')
+        try {
+          if (!await fileResources.readCard(path)) return { status: 'invalid' }
+          await assertMobilePlay(path)
+        } catch (error) {
+          if (error instanceof SyntaxError) return { status: 'invalid' }
+          if (error.code !== 'TAVERN_MOBILE_CAPABILITY_DENIED') return { status: 'unavailable' }
+          return { status: 'blocked', reason: error.message.slice(0, 400),
+            ...(typeof error.fieldPath === 'string' ? { fieldPath: error.fieldPath.slice(0, 400) } : {}) }
+        }
+        return { status: 'playable' }
+      }
       case 'getCard': {
         const cardPath = normalizeResourcePath(args && args.path, 'card')
         const workspace = await readCardWorkspace(cardPath)

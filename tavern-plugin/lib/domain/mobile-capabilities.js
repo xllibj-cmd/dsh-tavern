@@ -73,7 +73,7 @@ export function createMobileCapabilities(mode) {
       if (++nodes > 100000 || depth > 64) deny('内容结构超出静态检查范围')
       if (typeof item === 'string') {
         if (item.length > 2 * 1024 * 1024) deny('文本过大')
-        if (executableContentPattern.test(item)) deny('包含 JS/HTML/EJS 或动态世界书内容')
+        if (executableContentPattern.test(item)) deny('包含 JS/HTML/EJS 或动态世界书内容', { capability: 'executable-content', fieldPath: route })
         return
       }
       if (!item || typeof item !== 'object') return
@@ -96,11 +96,11 @@ export function createMobileCapabilities(mode) {
             if (!cardExtension && ((extension === 'outlet_name' && setting === '') ||
               (extension === 'ignore_budget' && setting === false))) continue
             if (cardExtension) {
-              if (!staticCardExtensions.has(extension)) deny('未知或非静态扩展 ' + extension)
+              if (!staticCardExtensions.has(extension)) deny('未知或非静态扩展 ' + extension, { capability: 'unknown-extension', fieldPath: route + '.extensions.' + extension })
               assertStaticExtension(extension, setting)
               continue
             }
-            if (!staticEntryExtensions.has(extension)) deny('未知或非静态扩展 ' + extension)
+            if (!staticEntryExtensions.has(extension)) deny('未知或非静态扩展 ' + extension, { capability: 'unknown-extension', fieldPath: route + '.extensions.' + extension })
             assertStaticExtension(extension, setting)
           }
         }

@@ -481,6 +481,25 @@
 			);
 		}
 
+		function MobileCardCompatibility({ path }) {
+			const h = React.createElement;
+			const [result, setResult] = React.useState(null);
+			const [checking, setChecking] = React.useState(false);
+			async function check() {
+				setChecking(true); setResult(null);
+				try { setResult(await rpc("getMobileCardCompatibility", { path })); }
+				catch { setResult({ status: "unavailable" }); }
+				finally { setChecking(false); }
+			}
+			const text = result?.status === "playable" ? "本次检查：通过手机开局的静态准入" :
+				result?.status === "blocked" ? "依赖本机未支持的能力；原卡未改动。" :
+				result?.status === "invalid" ? "人物卡或绑定资源缺失、格式无效。" : "暂时无法完成检查。";
+			return h("div", { className: "dsh-tavern-worldbook-note" },
+				h("button", { className: "dsh-tavern-btn", disabled: checking, onClick: check }, checking ? "正在检查…" : "检查本机开局兼容性"),
+				result && h("div", { role: "status" }, text,
+					result.reason && h("p", null, result.reason),
+					result.fieldPath && h("code", null, result.fieldPath)));
+		}
 		function CardFieldsPanel(props) {
             const askConfirm = useTavernConfirm(props.sessionId || props.scope?.sessionId);
 			const [draft, setDraft] = React.useState({});
@@ -879,6 +898,7 @@
 					props.library ? h("div", { className: "dsh-tavern-library-head-actions" }, props.onAttach ? h("button", { className: "dsh-tavern-btn", onClick: props.onAttach }, "在对话中引用") : null, h("button", { className: "dsh-tavern-btn", onClick: props.onRename }, "重命名"), h("button", { className: "dsh-tavern-btn", onClick: props.onExport, title: "SillyTavern 人物卡 JSON" }, "导出 JSON"), props.onExportCharx ? h("button", { className: "dsh-tavern-btn", onClick: props.onExportCharx, title: "Character Card V3，带头像、立绘、背景等角色素材" }, "导出 CHARX") : null, h("button", { className: "dsh-tavern-btn danger", onClick: props.onDelete }, "删除")) : null
 				),
 				props.organizationSettings,
+				phoneMode && props.library ? h(MobileCardCompatibility, { key: cardPath, path: cardPath }) : null,
 				scriptHero,
 				h("div", { className: "dsh-tavern-card-fields" },
 					h("details", { ref: worldBookDetailsRef, open: true, className: "dsh-tavern-card-advanced dsh-tavern-card-worldbook", onToggle: function (event) { if (event.currentTarget.open) loadWorldBookCatalog(); } }, h("summary", null, "世界书 · " + boundWorldBooks.length + " 本"), worldBookPanel),

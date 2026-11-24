@@ -803,3 +803,17 @@ test('real phone text crafting generates an inert draft and writes no card befor
     yield {type:'finish',reason:{kind:'stop'}};
   }})}
 }`, null, 'let calls=0;'));
+
+test('phone compatibility preview locates the first blocking source field without changing cards or opening a game', () => profile(`
+  const plain = (await host.rpc('importCard',{payload:payload('plain-preview',{name:'Plain',first_mes:'Hello'})})).card;
+  assert.equal((await host.rpc('getMobileCardCompatibility',{path:plain.path})).status,'playable');
+  const source = payload('complex-preview',{name:'Complex',first_mes:'Hello',extensions:{opening_setup:{version:2}}});
+  const complex = (await host.rpc('importCard',{payload:source})).card;
+  const checked = await host.rpc('getMobileCardCompatibility',{path:complex.path});
+  assert.equal(checked.status,'blocked');
+  assert.equal(checked.fieldPath,'$.extensions.opening_setup');
+  assert.equal(await readFile(join(data,'originals',complex.path),'utf8'),source.text);
+  assert.equal((await host.rpc('getMobileCardCompatibility',{path:'cards/missing.json'})).status,'invalid');
+  await assert.rejects(host.rpc('getMobileCardCompatibility',{path:'cards/../missing.json'}),/路径不合法/);
+  assert.equal((await readdir(join(data,'chats')).catch(e => e.code === 'ENOENT' ? [] : Promise.reject(e))).length,0);
+`));
