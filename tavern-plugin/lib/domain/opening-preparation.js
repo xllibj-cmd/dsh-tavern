@@ -182,12 +182,12 @@ export function createOpeningPreparation({ readCard, worldBooks, generate, gener
       draft.document = updateWorldBookDocument(draft.document, { operations }).document
       return present(draft)
     },
-    resolve(id, cardPath, openingId) {
+    resolve(id, cardPath, openingId, { allowBlank = false } = {}) {
       const draft = requireDraft(id)
       if (draft.cardPath !== cardPath) throw new Error('开局草稿与人物卡不匹配')
-      const selected = openingId || 'primary'
+      const selected = openingId || (allowBlank ? draft.openings[0]?.id || '' : 'primary')
       const selectedIndex = draft.openings.findIndex(opening => opening.id === selected)
-      if (selectedIndex < 0) throw new Error('人物卡开场白不存在')
+      if (selectedIndex < 0 && !(allowBlank && !selected && !draft.openings.length)) throw new Error('人物卡开场白不存在')
       return copy({ startCommand: draft.startCommand?.openingId === selected ? draft.startCommand : undefined, openingMessages: Object.fromEntries(draft.openings.map((opening,index)=>[opening.id,draft.chat.messages[0]?.swipes?.[index] ?? opening.text])), openingVariables: Object.fromEntries(draft.openings.map((opening, index) => [opening.id, draft.chat.messages[0]?.variables?.[index] || {}])), variables: draft.chat.variables || {}, messageVariables: draft.chat.messages[0]?.variables?.[selectedIndex] || {}, openingId: selected, sourceSessionId: draft.sourceSessionId, sourceLifecycleRevision: draft.sourceLifecycleRevision, worldbookSnapshot: { version: 1, libraryDigest: draft.libraryDigest, source: draft.source, document: draft.document } })
     }
   }

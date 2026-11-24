@@ -6,7 +6,9 @@ import vm from 'node:vm'
 async function loadExports() {
   const source = await readFile(new URL('../tavern-plugin/lib/client.js', import.meta.url), 'utf8')
   let descriptor
-  const sandbox = { window: { __ModuleLoader__: { load(value) { descriptor = value } } }, console }
+  const window = new EventTarget()
+  window.__ModuleLoader__ = { load(value) { descriptor = value } }
+  const sandbox = { window, console }
   vm.runInNewContext(source, sandbox)
   return descriptor.factory(function () { return {} })
 }
@@ -44,4 +46,15 @@ test('刷新页面后可复用失败 Session，打开失败不重复初始化，
   assert.equal(values.size, 0)
   await second.module.start(request)
   assert.equal(second.calls.filter(item => item.startsWith('connect:')).length, 1)
+})
+
+test('同一开局草稿文字的不同审阅结果不会共用未完成 Session', async () => {
+  let number = 0
+  const { module } = harness({
+    connectWorkspace: async () => 'session-' + (++number),
+    finishOpen: async () => { throw new Error('打开失败') }
+  })
+  const request = { kind:'play', targetMode:'story', card:{path:'cards/form.json'}, pending:{mobileOpeningDraft:'同一句开局'} }
+  for (const review of ['left', 'left', 'right']) await assert.rejects(module.start({ ...request, mobileOpening:{review} }), /打开失败/)
+  assert.equal(number,2)
 })

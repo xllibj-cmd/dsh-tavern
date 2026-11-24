@@ -162,8 +162,11 @@
             function start(request) {
                 // Preview tokens are ephemeral; retries after re-opening the picker
                 // must still find the Session belonging to the same user choice.
+                // Reviewed options can differ even when they yield the same
+                // first player message. Use the review digest, not draft prose.
+                const openingIdentity = request.mobileOpening ? { review: request.mobileOpening.review } : request.pending;
                 const key = JSON.stringify([request.kind, request.targetMode, request.card && request.card.path,
-                    request.openingId, request.userName, request.requestMode, request.task, request.pending]);
+                    request.openingId, request.userName, request.requestMode, request.task, openingIdentity]);
                 if (running.has(key)) return running.get(key);
                 const work = run(request, key).finally(() => running.delete(key));
                 running.set(key, work);

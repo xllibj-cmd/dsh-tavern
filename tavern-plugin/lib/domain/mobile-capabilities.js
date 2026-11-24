@@ -1,3 +1,5 @@
+import { readMobileOpeningSetup } from './mobile-opening-setup.js'
+
 /** JSON-only declarations: safe to serialize to clients; profile config is server-owned. */
 export function createMobileCapabilities(mode) {
   if (mode !== undefined && mode !== 'harmonyos-basic') {
@@ -96,11 +98,22 @@ export function createMobileCapabilities(mode) {
             if (!cardExtension && ((extension === 'outlet_name' && setting === '') ||
               (extension === 'ignore_budget' && setting === false))) continue
             if (cardExtension) {
-              if (!staticCardExtensions.has(extension)) deny('未知或非静态扩展 ' + extension, { capability: 'unknown-extension', fieldPath: route + '.extensions.' + extension })
+              if (extension === 'dsh_tavern' && (route === '$' || route === '$.data' ||
+                (value?.kind === 'dsh-tavern-character-workspace' && (route === '$.raw' || route === '$.raw.data')))) {
+                const at = route + '.extensions.dsh_tavern'
+                if (!setting || typeof setting !== 'object' || Array.isArray(setting)
+                  || Object.keys(setting).length !== 1 || !Object.hasOwn(setting, 'openingSetup')) {
+                  deny('dsh_tavern 仅支持声明式开局设置', { fieldPath: at })
+                }
+                try { readMobileOpeningSetup({ extensions: { dsh_tavern: setting } }) }
+                catch (error) { deny(error.message, { fieldPath: at + '.openingSetup' }) }
+                continue
+              }
+              if (!staticCardExtensions.has(extension)) deny('未知或非静态扩展 ' + extension + '（' + route + '）', { capability: 'unknown-extension', fieldPath: route + '.extensions.' + extension })
               assertStaticExtension(extension, setting)
               continue
             }
-            if (!staticEntryExtensions.has(extension)) deny('未知或非静态扩展 ' + extension, { capability: 'unknown-extension', fieldPath: route + '.extensions.' + extension })
+            if (!staticEntryExtensions.has(extension)) deny('未知或非静态扩展 ' + extension + '（' + route + '）', { capability: 'unknown-extension', fieldPath: route + '.extensions.' + extension })
             assertStaticExtension(extension, setting)
           }
         }

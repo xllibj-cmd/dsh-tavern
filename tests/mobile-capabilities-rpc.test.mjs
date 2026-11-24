@@ -817,3 +817,50 @@ test('phone compatibility preview locates the first blocking source field withou
   await assert.rejects(host.rpc('getMobileCardCompatibility',{path:'cards/../missing.json'}),/路径不合法/);
   assert.equal((await readdir(join(data,'chats')).catch(e => e.code === 'ENOENT' ? [] : Promise.reject(e))).length,0);
 `));
+
+test('real mobile declarative opening previews without writing and rechecks changed worldbooks before starting', () => profile(`
+  const raw = {spec:'chara_card_v3',spec_version:'3.0',data:{name:'守灯人',first_mes:'{{user}}，灯已点亮。',
+    extensions:{dsh_tavern:{openingSetup:{version:2,fields:[
+      {key:'who',type:'name',label:'玩家'},
+      {key:'route',type:'choice',label:'分支',options:[{value:'river',label:'河路',variables:{points:2},worldbook:{'河':false}},'陆路']}
+    ],message:'{{user}}沿{route.label}走来。'}}}}};
+  const card = (await host.rpc('importCard',{payload:payload('form-play',raw)})).card;
+  assert.equal(card.compatibility.playable,true);
+  const book = (await host.rpc('importWorldBook',{payload:payload('river-book',{entries:{0:{uid:0,comment:'河口',content:'河口记录'}}})})).worldBook;
+  await host.rpc('bindWorldBook',{cardPath:card.path,source:{kind:'standalone',path:book.path}});
+  const open = await host.rpc('getCardOpenings',{path:card.path});
+  const input = {digest:open.mobileOpening.digest,values:{who:'阿禾',route:'river'}};
+  const args = {path:card.path,openingId:'primary',mode:'story'};
+  const previewArgs = {path:card.path,openingId:'primary',...input};
+  const preview = await host.rpc('previewMobileOpening',previewArgs);
+  assert.equal(preview.result.message,'阿禾沿河路走来。');
+  assert.deepEqual(preview.result.variables,{points:2});
+  assert.equal((await readdir(join(data,'chats')).catch(e => e.code === 'ENOENT' ? [] : Promise.reject(e))).length,0);
+  await assert.rejects(host.rpc('startChat',args),/先预览/);
+  await writeFile(join(data,'resources',book.path),JSON.stringify({entries:{0:{uid:0,comment:'河口',content:'河口更新'}}}));
+  await assert.rejects(host.rpc('startChat',{...args,mobileOpening:{...input,review:preview.review}}),/变化/);
+  const fresh = await host.rpc('previewMobileOpening',previewArgs);
+  const result = await host.rpc('startChat',{...args,mobileOpening:{...input,review:fresh.review}});
+  assert.equal(result.view.playerName,'阿禾');
+  assert.equal(result.view.tavernMvuRuntime,null);
+  const { createChatJournalStore } = await import('./tavern-plugin/lib/domain/chat-journal-store.js');
+  const persisted = await createChatJournalStore({dataRoot:data}).read(result.view.chatId);
+  assert.equal(persisted.variables.stat_data.points,2);
+  assert.equal(persisted.messages[0].variables[0].stat_data.points,2);
+  assert.equal(persisted.openingWorldbookSnapshot.document.entries[0].disable,true);
+  assert.deepEqual(result.view.tavernHelperScripts,[]);
+  const source = JSON.parse(await readFile(join(data,'resources',book.path),'utf8'));
+  assert.equal(source.entries[0].disable,undefined);
+
+  const blankRaw = structuredClone(raw);
+  blankRaw.data.first_mes = '';
+  const blank = (await host.rpc('importCard',{payload:payload('blank-form',blankRaw)})).card;
+  const blankOpen = await host.rpc('getCardOpenings',{path:blank.path});
+  assert.deepEqual(blankOpen.openings,[]);
+  const blankInput = {digest:blankOpen.mobileOpening.digest,values:{who:'阿禾',route:'river'}};
+  const blankPreview = await host.rpc('previewMobileOpening',{path:blank.path,openingId:'',...blankInput});
+  const blankStarted = await host.rpc('startChat',{path:blank.path,openingId:'',mode:'story',mobileOpening:{...blankInput,review:blankPreview.review}});
+  const blankSaved = await createChatJournalStore({dataRoot:data}).read(blankStarted.view.chatId);
+  assert.equal(blankSaved.variables.stat_data.points,2);
+  assert.equal(blankSaved.messages.length,0);
+`));

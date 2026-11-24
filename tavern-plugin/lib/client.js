@@ -3159,8 +3159,11 @@ window.__ModuleLoader__.load({
             function start(request) {
                 // Preview tokens are ephemeral; retries after re-opening the picker
                 // must still find the Session belonging to the same user choice.
+                // Reviewed options can differ even when they yield the same
+                // first player message. Use the review digest, not draft prose.
+                const openingIdentity = request.mobileOpening ? { review: request.mobileOpening.review } : request.pending;
                 const key = JSON.stringify([request.kind, request.targetMode, request.card && request.card.path,
-                    request.openingId, request.userName, request.requestMode, request.task, request.pending]);
+                    request.openingId, request.userName, request.requestMode, request.task, openingIdentity]);
                 if (running.has(key)) return running.get(key);
                 const work = run(request, key).finally(() => running.delete(key));
                 running.set(key, work);
@@ -14749,6 +14752,69 @@ function createMobileConversationLibraryComponent(React, call, client) {
 		// sidebar remounts); reopening then would cover the tab the player brought forward, such as the stage.
 		const tavernSettingsTabsOpened = new Set();
 
+		function MobileOpeningForm({ form, path, openingId, userName, busy, start }) {
+			const h = React.createElement;
+			const [edits, setEdits] = React.useState({});
+			const [preview, setPreview] = React.useState(null);
+			const [checking, setChecking] = React.useState(false);
+			const [error, setError] = React.useState("");
+			const active = new Map();
+			const optionsOf = field => (field.options || []).map(option => typeof option === "string"
+				? { value: option, label: option } : { value: option.value ?? option.label, label: option.label ?? String(option.value) });
+			const enabled = busy || checking;
+			function change(key, value) { setEdits(current => ({ ...current, [key]: value })); setPreview(null); }
+			const fields = form.spec.fields.map((field, index) => {
+				if (field.type === "group") return h("h4", { key: index }, field.label, field.points === undefined ? null : " · 上限 " + field.points + " 点");
+				if (field.when && !Object.entries(field.when).every(([key, expected]) => {
+					if (!active.has(key)) return false;
+					const candidates = Array.isArray(expected) ? expected : [expected];
+					const current = active.get(key);
+					return Array.isArray(current) ? current.some(value => candidates.includes(value)) : candidates.includes(current);
+				})) return null;
+				if (field.type === "note") return h("p", { key: index }, field.text);
+				const options = optionsOf(field);
+				const defaults = { name: userName, text: "", choice: options[0]?.value, multi: [], slider: field.min, toggle: false };
+				const value = Object.hasOwn(edits, field.key) ? edits[field.key] : field.default ?? defaults[field.type];
+				active.set(field.key, field.type === "name" || field.type === "text" ? value.trim() : value);
+				const label = field.label + (field.required || field.type === "name" ? " *" : "");
+				const common = { disabled: enabled, "aria-label": field.label };
+				let control;
+				if (field.type === "choice") control = h("select", { ...common, value: options.findIndex(item => item.value === value),
+					onChange: event => change(field.key, options[Number(event.target.value)].value) }, options.map((item, position) => h("option", { key: position, value: position }, item.label)));
+				else if (field.type === "multi") return h("fieldset", { key: index, disabled: enabled },
+					h("legend", null, label), options.map((item, position) => h("label", { key: position },
+						h("input", { type: "checkbox", checked: value.includes(item.value),
+							onChange: event => change(field.key, event.target.checked ? [...value, item.value] : value.filter(old => old !== item.value)) }), item.label)),
+					field.help ? h("small", null, field.help) : null);
+				else if (field.type === "toggle") control = h("input", { ...common, type: "checkbox", checked: value, onChange: event => change(field.key, event.target.checked) });
+				else if (field.type === "slider") control = h("input", { ...common, type: "number", min: field.min, max: field.max, step: field.step || 1, value, onChange: event => {
+					if (Number.isFinite(event.target.valueAsNumber)) change(field.key, event.target.valueAsNumber);
+				} });
+				else control = h(field.multiline ? "textarea" : "input", { ...common, value, placeholder: field.placeholder,
+					maxLength: field.maxLength || (field.type === "name" ? 40 : 200), onChange: event => change(field.key, event.target.value) });
+				return h("label", { key: index, className: "dsh-tavern-player-name" }, h("span", null, label), control, field.help ? h("small", null, field.help) : null);
+			});
+			async function review() {
+				setChecking(true); setError(""); setPreview(null);
+				const input = { digest: form.digest, values: Object.fromEntries(active) };
+				try {
+					const response = await rpc("previewMobileOpening", { path, openingId, userName, ...input });
+					setPreview({ input: { ...input, review: response.review }, result: response.result });
+				} catch (cause) { setError(String(cause?.message || cause)); }
+				finally { setChecking(false); }
+			}
+			return h("section", { className: "dsh-tavern-greeting-preview", "aria-label": "声明式开局设置" },
+				h("h3", null, form.spec.title || "开局设置"), form.spec.intro ? h("p", null, form.spec.intro) : null,
+				...fields, error ? h("p", { role: "alert" }, error) : null,
+				h("button", { className: "dsh-tavern-btn", disabled: enabled, onClick: review }, checking ? "正在预览…" : "预览开局设置"),
+				preview ? h("div", null,
+					h("p", null, "玩家：" + preview.result.playerName + "。开局输入仅填入草稿，不自动发送。"),
+					h("textarea", { readOnly: true, value: preview.result.message, "aria-label": "首条玩家输入预览" }),
+					Object.keys(preview.result.variables).length ? h("pre", null, JSON.stringify(preview.result.variables, null, 2)) : null,
+					preview.result.worldbook ? h("pre", null, JSON.stringify(preview.result.worldbook, null, 2)) : null,
+					h("button", { className: "dsh-tavern-question-primary", disabled: enabled, onClick: () => start(preview) }, "确认并开始新游戏")) : null);
+		}
+
 		function TavernSidebar(props) {
             const askConfirm = useTavernConfirm(props.sessionId || props.scope?.sessionId);
 			const collapsed = props.collapsed;
@@ -15046,7 +15112,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
 							const openings = response.openings || [];
 							const selected = current.openings && current.openings[current.index];
 							const selectedIndex = selected ? openings.findIndex(function (item) { return item.id === selected.id; }) : -1;
-							return Object.assign({}, current, { preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: selectedIndex >= 0 ? selectedIndex : 0, trustedCardMode: response.trustedCardMode });
+							return Object.assign({}, current, { preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: selectedIndex >= 0 ? selectedIndex : 0, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening });
 						});
 					} catch (err) { if (!stopped) setError(String(err && err.message || err)); }
 				}, 250);
@@ -15181,6 +15247,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
 			}
 			async function finishPendingOpen(pending) {
 				await openSessionWhenReady(pending.sessionId);
+				if (pending.mobileOpeningDraft) props.fillOpeningDraft(pending.sessionId, pending.mobileOpeningDraft);
 				setPendingOpen(null);
 				setUiMode(groupOfMode(pending.targetMode));
 				publishSessionMode(pending.sessionId, pending.targetMode);
@@ -15228,7 +15295,8 @@ function createMobileConversationLibraryComponent(React, call, client) {
 						openingId: request.openingId || "",
 						preparationId: request.preparationId || "",
 						userName: request.userName || "你",
-						requestMode: compatibilityAvailable && request.requestMode === "sillytavern" ? "sillytavern" : "dsh"
+						requestMode: compatibilityAvailable && request.requestMode === "sillytavern" ? "sillytavern" : "dsh",
+						...(request.mobileOpening ? { mobileOpening: request.mobileOpening } : {})
 					});
 				},
 				rememberPending: setPendingOpen,
@@ -15403,7 +15471,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
 				} catch (error) { setError("导入失败：" + String(error.message || error)); }
 				finally { setBusy(false); }
 			}
-			async function newConversation(card, requestedMode, openingId, userName, initialMessage) {
+			async function newConversation(card, requestedMode, openingId, userName, initialMessage, reviewedOpening) {
 				const targetMode = requestedMode || (uiMode === "play" ? playModeOfCard(card) : "card");
 				const startedAt = Date.now();
                 const timing = openingPerformance.begin("startClick");
@@ -15418,7 +15486,8 @@ function createMobileConversationLibraryComponent(React, call, client) {
 					let preparedWorkspaceId = "";
 					try { preparedWorkspaceId = await timing.measure("claimPrewarm", () => playPrewarmRef.current.claim(card && card.path)); }
 					catch (prewarmError) { console.warn("dsh-tavern: 工作区预热不可用，改为正常创建", prewarmError); }
-					created = await conversationLifecycle.start({ kind: "play", targetMode: targetMode, card: card, preparationId: previousOpeningPicker && previousOpeningPicker.preparationId || "", openingId: openingId || "", userName: resolvedUserName, requestMode: compatibilityAvailable && requestMode === "sillytavern" ? "sillytavern" : "dsh", preparedWorkspaceId: preparedWorkspaceId });
+					created = await conversationLifecycle.start({ kind: "play", targetMode: targetMode, card: card, preparationId: previousOpeningPicker && previousOpeningPicker.preparationId || "", openingId: openingId || "", userName: resolvedUserName, requestMode: compatibilityAvailable && requestMode === "sillytavern" ? "sillytavern" : "dsh", preparedWorkspaceId: preparedWorkspaceId,
+						...(reviewedOpening ? { mobileOpening: reviewedOpening.input, pending: { mobileOpeningDraft: reviewedOpening.result.message } } : {}) });
 					if (initialMessage) await timing.measure("submitInitialMessage", () => props.executeSlash("/send " + substituteTavernIdentityMacros(initialMessage, { playerName: resolvedUserName, characterName: card && card.name }) + "|/trigger", created.sessionId));
 					if (targetMode !== "card") window.localStorage.setItem("dsh-tavern-player-name", resolvedUserName);
 					successful = true;
@@ -15438,7 +15507,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
 					setOpeningPicker({ card: card, requestMode: requestMode, openings: [], index: 0, userName: userName, preparing: true });
 					const response = await initializeFullOpeningTemplate(await call("getCardOpenings", { previewTransport: "deferred-v1", path: card.path, userName: userName, requestMode: compatibilityAvailable && requestMode === "sillytavern" ? "sillytavern" : "dsh" }));
 					const openings = response.openings || [];
-					setOpeningPicker({ card: card, requestMode: requestMode, preparing: false, preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: 0, userName: userName, trustedCardMode: response.trustedCardMode });
+					setOpeningPicker({ card: card, requestMode: requestMode, preparing: false, preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: 0, userName: userName, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening });
 				successful = true;
 				} catch (err) { setOpeningPicker(null); playPrewarmRef.current.cancel(); setError(String(err && err.message || err)); }
 				finally { if (timing) timing.finish(successful); setBusy(false); }
@@ -15792,7 +15861,12 @@ function createMobileConversationLibraryComponent(React, call, client) {
 					},
 					trustedCardMode: openingPicker.trustedCardMode
 				})) : null,
-				h("div", { className: "dsh-tavern-picker-foot", style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "24px", flexWrap: "wrap" } }, h("input", { ref: chatImportFile, type: "file", accept: ".jsonl", style: { display: "none" }, onChange: function (event) { previewChatImport(event.target.files && event.target.files[0]); event.target.value = ""; } }), h("div", { style: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "6px" } }, h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { chatImportFile.current.click(); } }, "导入 SillyTavern 聊天记录"), h("small", { style: { opacity: .7 } }, "（必须和人物卡匹配）")), h("button", { className: "dsh-tavern-question-primary", disabled: busy || openingPicker.preparing || (openingPicker.openings.length > 0 && !selectedOpening), onClick: function () { newConversation(openingPicker.card, null, selectedOpening ? selectedOpening.id : "", openingPicker.userName || "你"); } }, "开始新游戏"))
+				openingPicker.mobileOpening ? h(MobileOpeningForm, {
+					key: JSON.stringify([openingPicker.card.path, openingPicker.mobileOpening.digest, selectedOpening?.id, openingPicker.userName]),
+					form: openingPicker.mobileOpening, path: openingPicker.card.path, openingId: selectedOpening?.id || "",
+					userName: openingPicker.userName || "你", busy,
+					start: reviewed => newConversation(openingPicker.card, "story", selectedOpening?.id || "", openingPicker.userName || "你", null, reviewed)
+				}) : h("div", { className: "dsh-tavern-picker-foot", style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "24px", flexWrap: "wrap" } }, h("input", { ref: chatImportFile, type: "file", accept: ".jsonl", style: { display: "none" }, onChange: function (event) { previewChatImport(event.target.files && event.target.files[0]); event.target.value = ""; } }), h("div", { style: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "6px" } }, h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { chatImportFile.current.click(); } }, "导入 SillyTavern 聊天记录"), h("small", { style: { opacity: .7 } }, "（必须和人物卡匹配）")), h("button", { className: "dsh-tavern-question-primary", disabled: busy || openingPicker.preparing || (openingPicker.openings.length > 0 && !selectedOpening), onClick: function () { newConversation(openingPicker.card, null, selectedOpening ? selectedOpening.id : "", openingPicker.userName || "你"); } }, "开始新游戏"))
 			) : null;
 			const playPicker = h("div", { ref: openingLayoutRef, className: "dsh-tavern-card-picker", role: "dialog", "aria-modal": "true", "aria-label": openingPicker ? "游戏准备" : "选择人物卡开始游玩" }, pickerError, openingPicker ? h(React.Fragment, null, importChoice, h("div", { style: { display: importChoice ? "none" : "contents" } }, openingChoice)) : h(React.Fragment, null,
 				h("div", { className: "dsh-tavern-card-picker-head" }, h("span", null, "选择人物卡 · 开始游玩"), h("span", { className: "dsh-tavern-spacer" }), cardBatch.managing ? null : h("button", { className: "dsh-tavern-btn", disabled: busy || !cards.length, onClick: function () { cardBatch.begin(); } }, "批量管理"), h(MobileCardImportButton, { inputRef: fileRef, disabled: busy, onImported: async function () { await refresh(); notifyDataChanged(["cards"]); } }),
@@ -16044,6 +16118,13 @@ function createMobileConversationLibraryComponent(React, call, client) {
 					openPresetLibraryTab: function (sessionId) { if (narrowLayout()) return closeNarrowSidebar(); return openTavernSidebarTab(ctx, { type: "dsh-tavern:presets" }, { sessionId: sessionId }); },
 					openWorldBookLibraryTab: function (sessionId) { if (narrowLayout()) return closeNarrowSidebar(); return openTavernSidebarTab(ctx, { type: "dsh-tavern:worldbooks" }, { sessionId: sessionId }); },
 					openResourcesTab: function (sessionId) { if (narrowLayout()) return closeNarrowSidebar(); return openTavernSidebarTab(ctx, { type: "dsh-tavern:resources" }, { sessionId: sessionId }); },
+					fillOpeningDraft: function (sessionId, text) {
+						const scope = ctx.sessions.scope(sessionId);
+						const conversation = ctx.get("conversation");
+						if (!scope || !conversation) throw new Error("当前对话输入框不可用，请恢复打开以填入开局草稿");
+						const composer = conversation.input.for(scope);
+						if (!String(composer.state.getSnapshot().draft || "").trim()) composer.setDraft(text);
+					},
 					appendMention: input.appendMention,
 					injectTaskPrompt: input.injectTaskPrompt,
 					cleanWorkspaceDraft: input.cleanWorkspaceDraft

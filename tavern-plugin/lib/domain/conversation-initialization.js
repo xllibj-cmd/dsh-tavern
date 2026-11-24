@@ -216,7 +216,12 @@ export function createConversationInitialization(options) {
     if (preparation && groupOfMode(chatMode) === 'play') {
       chat.variables = structuredClone(preparation.variables || {});
       const opening = chat.messages.find(message => message.greeting);
-      if (usesMvu && opening) {
+      if (preparation.mobileDeclarative && opening) {
+        opening.swipeId = selectedOpeningIndex
+        opening.swipes = openingChoices.map(choice => choice.text)
+        opening.variables = openingChoices.map(() => ({}))
+        opening.variables[opening.swipeId || 0] = structuredClone(preparation.messageVariables || {})
+      } else if (usesMvu && opening) {
         if (preparation.openingVariables) {
           opening.variables = openingChoices.map(choice => structuredClone(preparation.openingVariables[choice.id] || {}));
         }

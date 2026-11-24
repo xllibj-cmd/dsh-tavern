@@ -1,3 +1,4 @@
+import { applyMobileOpening, readMobileOpeningSetup, resolveMobileOpening } from './domain/mobile-opening-setup.js'
 import { createMobileSystemPrompts, installMobilePromptStepScope } from './domain/mobile-system-prompts.js'
 import { installMobileChatWindowClientModules } from './domain/mobile-chat-window-client.js'
 import { createMobileChatOpeningWindow } from './domain/mobile-chat-opening-window.js'
@@ -1583,11 +1584,13 @@ export async function apply(ctx, config = {}) {
           preparationId: preparation.id, characterName: card.name, ...openingPreviewPayload(preparation, previewTransport) }
       }
     }
+    const form = mobileBasic ? readMobileOpeningSetup(card) : null
     success = true
     return {
       preparationId: preparation?.id || '',
       previewTransport: previewTransport === 'deferred-v1' ? previewTransport : undefined,
       openings: previews.openings,
+      ...(form ? { mobileOpening: form } : {}),
       diagnostics: previews.diagnostics,
       trustedCardMode: settings.trustedCardMode
     }
@@ -2890,18 +2893,58 @@ export async function apply(ctx, config = {}) {
     // presets, plugins and explicit script fields, checked by assertMobilePlay.
     await assertMobilePlay(chat.cardPath)
   }
-  async function startChat(cardPath, sessionId, mode, openingId, userName, requestMode, preparationId, cardTask) {
+  function reviewedMobileOpening(card, form, input, userName, preparation) {
+    const result = resolveMobileOpening(form, { digest: input?.digest, values: input?.values },
+      { userName: str(userName).trim().slice(0, 80) || '你', charName: card.name })
+    mobileCapabilities.assertContent({ message: result.message, variables: result.variables })
+    const review = createHash('sha256').update(JSON.stringify([card.path, card, preparation.openingId, form.digest,
+      result, preparation.worldbookSnapshot])).digest('hex')
+    return { result, review }
+  }
+
+  async function previewMobileOpening(args) {
+    if (!mobileBasic) throw new Error('仅用于手机声明式开局预览')
+    if (!args || typeof args.path !== 'string' || Object.keys(args).some(key => !['path', 'openingId', 'userName', 'digest', 'values'].includes(key))) {
+      throw new Error('手机开局预览请求无效')
+    }
+    const path = normalizeResourcePath(args.path, 'card')
+    await assertMobilePlay(path)
+    const card = await readCard(path)
+    const form = readMobileOpeningSetup(card)
+    // Temporary in-memory draft only. No Chat, model request or persisted edits.
+    const draft = await openingPreparation.create(path, { card, userName: args.userName })
+    try {
+      const preparation = openingPreparation.resolve(draft.id, path, args.openingId, { allowBlank:true })
+      return reviewedMobileOpening(card, form, args, args.userName, preparation)
+    } finally { openingPreparation.release(draft.id) }
+  }
+
+  async function startChat(cardPath, sessionId, mode, openingId, userName, requestMode, preparationId, cardTask, mobileOpening) {
+    let form, openingCard
+
     if (mobileBasic) {
       if (mode && !['story', 'play'].includes(mode) || requestMode && requestMode !== 'dsh' || preparationId) mobileCapabilities.deny('仅支持普通卡开局，不接受执行模式或外部准备草稿')
       await assertMobilePlay(cardPath)
+      openingCard = await readCard(cardPath)
+      form = readMobileOpeningSetup(openingCard)
+      if (form && (!mobileOpening || Object.keys(mobileOpening).some(key => !['digest','values','review'].includes(key)))) throw new Error('请先预览并确认声明式开局')
+      if (!form && mobileOpening) throw new Error('人物卡已变化，请重新打开开局预览')
       if (sessionId) await assertMobileChat(await chatForSession(sessionId))
     }
-    // Plain greetings have no interactive preview draft, but need the same
-    // game-local worldbook snapshot as scripted openings.
+    // Plain greetings have no interactive preview draft, but need a
+    // game-local worldbook snapshot. Dispose the internal scratch draft.
+    let preparation
     if (!preparationId && groupOfMode(mode || 'story') === 'play') {
-      preparationId = (await requestPerformance.stage('openingDraft', () => openingPreparation.create(cardPath, { userName }))).id
+      const draft = await requestPerformance.stage('openingDraft', () => openingPreparation.create(cardPath, { userName }))
+      try { preparation = openingPreparation.resolve(draft.id, cardPath, openingId, { allowBlank: !!form }) }
+      finally { openingPreparation.release(draft.id) }
+    } else if (preparationId) preparation = openingPreparation.resolve(preparationId, cardPath, openingId)
+    if (form) {
+      const { result, review } = reviewedMobileOpening(openingCard, form, mobileOpening, userName, preparation)
+      if (review !== mobileOpening.review) throw new Error('开局人物卡、选项或世界书已变化，请重新预览')
+      userName = result.playerName
+      preparation = applyMobileOpening(preparation, result)
     }
-    const preparation = preparationId ? openingPreparation.resolve(preparationId, cardPath, openingId) : undefined
     if (preparation?.sourceSessionId) {
       const source = await chatForSession(preparation.sourceSessionId)
       if (!source || !sessionOpeningDescriptor(source, await readChatCard(source)) || Number(source.tavernHelperLifecycleRevision || 0) !== preparation.sourceLifecycleRevision) throw new Error('原对话已变化，请重新选择开场')
@@ -5230,7 +5273,7 @@ export async function apply(ctx, config = {}) {
         'submitMobileResourceEdit', 'queryMobileResourceEdit', 'generateMobileCardDraft',
         'getConversationBackgroundModel', 'getConversationGenerationSettings', 'getMobileGenerationModelDetails', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
-        'startChat', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
+        'startChat', 'previewMobileOpening', 'preparePlayStart', 'listMobileCardImports', 'getOpeningPreparation',
         'createOpeningPreparation', 'retainOpeningPreparation', 'releaseOpeningPreparation', 'saveOpeningSelection',
         'submitTask', 'applyConversationPreset', 'setConversationGenerationSettings', 'getBodyEdit', 'saveBodyEdit', 'regenBody', 'replayTurn', 'rollbackTurn',
         'undoRollbackTurn', 'stopBackground', 'getBackgroundProgress', 'setFailedErrorVisibility',
@@ -5401,6 +5444,7 @@ export async function apply(ctx, config = {}) {
       case 'retainOpeningPreparation': return openingPreparation.retain(args && args.id)
       case 'releaseOpeningPreparation': fullTemplateRuntime.cancel('opening:' + args.id); return openingPreparation.release(args && args.id)
       case 'replaceOpeningWorldbook': return await openingPreparation.replaceWorldbook(args && args.id, args && args.entries, args && args.expectedEntries)
+      case 'previewMobileOpening': return await previewMobileOpening(args)
       case 'getCardOpenings': return await getCardOpenings(args && args.path, args && args.userName, args && args.requestMode, args && args.previewTransport)
       case 'preparePlayStart': {
         await requestPerformance.stage('preparePreset', () => runtimePresets.prepareFullSnapshot())
@@ -5939,7 +5983,7 @@ export async function apply(ctx, config = {}) {
       case 'importChatHistory': return await chatHistoryImporter.import(args || {})
       case 'startChat': {
         try {
-          return { view: await startChat(args && args.path, args && args.sessionId, args && args.mode, args && args.openingId, args && args.userName, args && args.requestMode, args && args.preparationId, args && args.cardTask) }
+          return { view: await startChat(args && args.path, args && args.sessionId, args && args.mode, args && args.openingId, args && args.userName, args && args.requestMode, args && args.preparationId, args && args.cardTask, args?.mobileOpening) }
         } catch (error) {
           console.error('dsh-tavern: 创建对话失败', {
             cardPath: str(args && args.path),
