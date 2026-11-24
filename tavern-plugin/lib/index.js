@@ -243,8 +243,8 @@ import { canonicalTavernSkillName, createTavernSkillModule } from './domain/tave
 import { readZipEntries, writeZipEntries } from './domain/zip-entries.js'
 import { createGameFootprint } from './domain/game-footprint.js'
 import { buildGameSave, collectSaveRevisions, readGameSave } from './domain/game-save.js'
-import { readFileSync } from 'node:fs'
-import { readdir, readFile, rm, lstat, stat, statfs } from 'node:fs/promises'
+import { constants as fileFlags, readFileSync } from 'node:fs'
+import { readdir, readFile, rm, lstat, open, stat, statfs } from 'node:fs/promises'
 import path from 'node:path'
 
 const TAVERN_PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
@@ -1010,6 +1010,66 @@ export async function apply(ctx, config = {}) {
     if (source === undefined) return undefined
     return { path: scriptPath, title: scriptPath.split('/').pop(), sourceChars: source.length, ...scriptChunkLayout(source) }
   }
+  async function readMobileTextScript(relative) {
+    if (!/^materials\/[^/]+\.(txt|md)$/i.test(relative || '')) mobileCapabilities.deny('仅支持 TXT / Markdown 剧本')
+    const normalized = normalizeResourcePath(relative, 'source')
+    const target = fileResources.absolute(normalized)
+    const dir = path.dirname(target)
+    if (!(await lstat(dir)).isDirectory() || !(await lstat(path.dirname(dir))).isDirectory() || !(await lstat(target)).isFile()) {
+      mobileCapabilities.deny('剧本不是库中的常规文件')
+    }
+    const handle = await open(target, fileFlags.O_RDONLY | (fileFlags.O_NOFOLLOW || 0))
+    let text
+    try {
+      const info = await handle.stat()
+      if (!info.isFile() || info.size > 100000) mobileCapabilities.deny('剧本超过 100 KB')
+      const buffer = Buffer.alloc(100001)
+      let length = 0
+      while (length < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length)
+        if (!bytesRead) break
+        length += bytesRead
+      }
+      if (length >= buffer.length) mobileCapabilities.deny('剧本超过 100 KB')
+      try { text = new TextDecoder('utf-8', { fatal:true }).decode(buffer.subarray(0,length)) }
+      catch { mobileCapabilities.deny('剧本不是 UTF-8 文本') }
+    } finally { await handle.close() }
+    if (!text.trim() || text.includes('\u0000')) mobileCapabilities.deny('剧本文本无效')
+    mobileCapabilities.assertContent(text)
+    return { path: normalized, text }
+  }
+  async function currentMobileScript(cardPath) {
+    const path = await fileResources.mobileScriptForCard(cardPath)
+    if (!path) return null
+    return { version: 1, ...await readMobileTextScript(path) }
+  }
+  function layoutMobileScript(snapshot) {
+    if (snapshot?.version !== 1 || !/^materials\/[^/]+\.(txt|md)$/i.test(snapshot.path || '') ||
+      typeof snapshot.text !== 'string' || !snapshot.text.trim() || Buffer.byteLength(snapshot.text) > 100000) mobileCapabilities.deny('本局剧本快照无效')
+    return { path: snapshot.path, title: snapshot.path.split('/').pop(), sourceChars:snapshot.text.length, ...scriptChunkLayout(snapshot.text) }
+  }
+  async function readGameScript(cardPath, chat) {
+    if (!mobileBasic || !chat) return readScript(cardPath)
+    const snapshot = chat.mobileScriptSnapshot ?? (await chatPersistence.readSlice(chat.id, [], ['mobileScriptSnapshot']))?.chat.mobileScriptSnapshot
+    return layoutMobileScript(snapshot)
+  }
+  async function mobileScriptLibrary(cardPath) {
+    const path = normalizeResourcePath(cardPath, 'card')
+    if (!await fileResources.readCard(path)) throw new Error('人物卡不存在')
+    // The RPC owns a mobile library reader; mutations hold the exclusive lock.
+    const { current, scripts } = await fileResources.mobileScriptCatalog(path)
+    let binding = null
+    if (current) {
+      binding = { path: current, title: current.split('/').pop(), available: false }
+      try {
+        const info = await readMobileTextScript(current)
+        binding = { ...binding, available: true, chunkCount: scriptChunkLayout(info.text).chunks.length, sourceChars: info.text.length }
+      } catch { /* expose only the identity so the user can repair this binding */ }
+    }
+    const visible = []
+    for (const script of scripts) if (await isMobileSaveResourceVisible(script.path)) visible.push(script)
+    return { binding, scripts: visible, version: await mobileResourceEdits.libraryVersion() }
+  }
   function prepareTextImport(payload, emptyMessage) {
     const source = payload !== null && typeof payload === 'object' ? payload : {}
     const name = str(source.name).trim()
@@ -1585,12 +1645,14 @@ export async function apply(ctx, config = {}) {
       }
     }
     const form = mobileBasic ? readMobileOpeningSetup(card) : null
+    const script = mobileBasic ? await currentMobileScript(cardPath) : null
     success = true
     return {
       preparationId: preparation?.id || '',
       previewTransport: previewTransport === 'deferred-v1' ? previewTransport : undefined,
       openings: previews.openings,
       ...(form ? { mobileOpening: form } : {}),
+      ...(script ? { mobileScript: { title:script.path.split('/').pop(), chunkCount:layoutMobileScript(script).chunks.length, digest:createHash('sha256').update(JSON.stringify(script)).digest('hex') } } : {}),
       diagnostics: previews.diagnostics,
       trustedCardMode: settings.trustedCardMode
     }
@@ -2654,7 +2716,7 @@ export async function apply(ctx, config = {}) {
     const runtimeSettings = await requestPerformance.stage('settings', () => readTavernSettings())
     let scriptProgress = null
     if ((chat.mode || 'story') === 'script') {
-      const script = await readScript(chat.cardPath)
+      const script = await readGameScript(chat.cardPath, chat)
       if (script !== undefined && Array.isArray(script.chunks)) {
         scriptProgress = scriptContinuity.inspect({ script: script, state: chat.scriptState, request: { kind: 'progress' } })
       }
@@ -2881,30 +2943,38 @@ export async function apply(ctx, config = {}) {
     }
     mobileCapabilities.assertContent(await runtimePresets.fullSnapshot())
     mobileCapabilities.assertContent({ plugins: (await castAssets.read(cardPath)).plugins || [] })
-    if (await readScript(cardPath)) mobileCapabilities.deny('基础模式暂不支持绑定剧本')
   }
   async function assertMobileChat(chat) {
     if (!mobileBasic || !chat) return
     if (chat.mobileArchived === true) throw new Error('会话已归档，请先恢复再继续游玩')
-    if (chat.mode !== 'story' || chat.requestMode && chat.requestMode !== 'dsh') mobileCapabilities.deny('不支持该存档执行模式')
+    if (!['story','script'].includes(chat.mode) || chat.requestMode && chat.requestMode !== 'dsh') mobileCapabilities.deny('不支持该存档执行模式')
+    if (chat.mode === 'script') await readGameScript(chat.cardPath, chat)
     // Chat prose is inert data: the browser renders it as escaped text with
     // script-src 'none'. Rejecting HTML/code fragments here would make a normal
     // model reply unopenable. Execution surfaces are the bound card, worldbooks,
     // presets, plugins and explicit script fields, checked by assertMobilePlay.
     await assertMobilePlay(chat.cardPath)
   }
-  function reviewedMobileOpening(card, form, input, userName, preparation) {
-    const result = resolveMobileOpening(form, { digest: input?.digest, values: input?.values },
-      { userName: str(userName).trim().slice(0, 80) || '你', charName: card.name })
+  function reviewedMobileOpening(card, form, input, userName, preparation, script) {
+    const playerName = str(userName).trim().slice(0, 80) || '你'
+    const scriptDigest = script ? createHash('sha256').update(JSON.stringify(script)).digest('hex') : ''
+    if (!form && (!script || input?.digest !== scriptDigest || !input.values || typeof input.values !== 'object' || Array.isArray(input.values) || Object.keys(input.values).length)) throw new Error('剧本或选项已变化，请重新预览')
+    const result = form ? resolveMobileOpening(form, { digest: input?.digest, values: input?.values }, { userName:playerName, charName:card.name })
+      : { playerName, message:'', variables:{} }
     mobileCapabilities.assertContent({ message: result.message, variables: result.variables })
-    const review = createHash('sha256').update(JSON.stringify([card.path, card, preparation.openingId, form.digest,
-      result, preparation.worldbookSnapshot])).digest('hex')
-    return { result, review }
+    if (result.scriptStart?.chunk && !script) throw new Error('该选项需要先绑定剧本')
+    if (input.chunk !== undefined && (!script || result.scriptStart || !Number.isSafeInteger(input.chunk))) throw new Error('剧本起点参数无效')
+    const mode = script && result.scriptStart?.mode !== 'story' ? 'script' : 'story'
+    const chunk = result.scriptStart?.chunk ?? input.chunk ?? 1
+    if (mode === 'script' && (chunk < 1 || chunk > layoutMobileScript(script).chunks.length)) throw new Error('剧本起点超出范围')
+    const review = createHash('sha256').update(JSON.stringify([card.path, card, preparation.openingId, form?.digest,
+      result, preparation.worldbookSnapshot, scriptDigest, mode, chunk])).digest('hex')
+    return { result: { ...result, mode, ...(mode === 'script' ? { chunk } : {}) }, review }
   }
 
   async function previewMobileOpening(args) {
     if (!mobileBasic) throw new Error('仅用于手机声明式开局预览')
-    if (!args || typeof args.path !== 'string' || Object.keys(args).some(key => !['path', 'openingId', 'userName', 'digest', 'values'].includes(key))) {
+    if (!args || typeof args.path !== 'string' || Object.keys(args).some(key => !['path', 'openingId', 'userName', 'digest', 'values', 'chunk'].includes(key))) {
       throw new Error('手机开局预览请求无效')
     }
     const path = normalizeResourcePath(args.path, 'card')
@@ -2915,20 +2985,22 @@ export async function apply(ctx, config = {}) {
     const draft = await openingPreparation.create(path, { card, userName: args.userName })
     try {
       const preparation = openingPreparation.resolve(draft.id, path, args.openingId, { allowBlank:true })
-      return reviewedMobileOpening(card, form, args, args.userName, preparation)
+      return reviewedMobileOpening(card, form, args, args.userName, preparation, await currentMobileScript(path))
     } finally { openingPreparation.release(draft.id) }
   }
 
   async function startChat(cardPath, sessionId, mode, openingId, userName, requestMode, preparationId, cardTask, mobileOpening) {
-    let form, openingCard
+    let form, openingCard, mobileScript
 
     if (mobileBasic) {
-      if (mode && !['story', 'play'].includes(mode) || requestMode && requestMode !== 'dsh' || preparationId) mobileCapabilities.deny('仅支持普通卡开局，不接受执行模式或外部准备草稿')
+      if (mode && !['story', 'play', 'script'].includes(mode) || requestMode && requestMode !== 'dsh' || preparationId) mobileCapabilities.deny('仅支持普通卡开局，不接受执行模式或外部准备草稿')
       await assertMobilePlay(cardPath)
       openingCard = await readCard(cardPath)
       form = readMobileOpeningSetup(openingCard)
-      if (form && (!mobileOpening || Object.keys(mobileOpening).some(key => !['digest','values','review'].includes(key)))) throw new Error('请先预览并确认声明式开局')
-      if (!form && mobileOpening) throw new Error('人物卡已变化，请重新打开开局预览')
+      mobileScript = await currentMobileScript(cardPath)
+      if ((form || mobileScript) && (!mobileOpening || Object.keys(mobileOpening).some(key => !['digest','values','review','chunk'].includes(key)))) throw new Error('请先预览并确认声明式开局或剧本')
+      if (mode === 'script' && !mobileScript) throw new Error('该人物卡尚未绑定可用剧本')
+      if (!form && !mobileScript && mobileOpening) throw new Error('人物卡已变化，请重新打开开局预览')
       if (sessionId) await assertMobileChat(await chatForSession(sessionId))
     }
     // Plain greetings have no interactive preview draft, but need a
@@ -2936,14 +3008,18 @@ export async function apply(ctx, config = {}) {
     let preparation
     if (!preparationId && groupOfMode(mode || 'story') === 'play') {
       const draft = await requestPerformance.stage('openingDraft', () => openingPreparation.create(cardPath, { userName }))
-      try { preparation = openingPreparation.resolve(draft.id, cardPath, openingId, { allowBlank: !!form }) }
+      try { preparation = openingPreparation.resolve(draft.id, cardPath, openingId, { allowBlank: !!(form || mobileScript) }) }
       finally { openingPreparation.release(draft.id) }
     } else if (preparationId) preparation = openingPreparation.resolve(preparationId, cardPath, openingId)
-    if (form) {
-      const { result, review } = reviewedMobileOpening(openingCard, form, mobileOpening, userName, preparation)
+    if (mobileBasic && !mobileScript) preparation = { ...preparation, mobileStoryOnly:true }
+    if (form || mobileScript) {
+      const { result, review } = reviewedMobileOpening(openingCard, form, mobileOpening, userName, preparation, mobileScript)
       if (review !== mobileOpening.review) throw new Error('开局人物卡、选项或世界书已变化，请重新预览')
       userName = result.playerName
-      preparation = applyMobileOpening(preparation, result)
+      if (form) preparation = applyMobileOpening(preparation, result)
+      mode = result.mode
+      preparation = { ...preparation, mobileStoryOnly: result.mode === 'story',
+        ...(result.mode === 'script' ? { mobileScriptSnapshot:mobileScript, mobileScript:layoutMobileScript(mobileScript), mobileScriptCursor:result.chunk - 1 } : {}) }
     }
     if (preparation?.sourceSessionId) {
       const source = await chatForSession(preparation.sourceSessionId)
@@ -2954,7 +3030,7 @@ export async function apply(ctx, config = {}) {
 
   async function scriptPreviewOf(chat) {
     if ((chat.mode || 'story') !== 'script') return null
-    const script = await readScript(chat.cardPath)
+    const script = await readGameScript(chat.cardPath, chat)
     if (script === undefined || !Array.isArray(script.chunks)) return null
     return scriptContinuity.inspect({ script: script, state: chat.scriptState, request: { kind: 'preview' } })
   }
@@ -2999,7 +3075,7 @@ export async function apply(ctx, config = {}) {
   // The volatile fields reset it; every partial projection of a script game recomputes it.
   async function scriptProgressOf(chat) {
     return await requestPerformance.stage('scriptProgress', async () => {
-      const script = await readScript(chat.cardPath)
+      const script = await readGameScript(chat.cardPath, chat)
       return script !== undefined && Array.isArray(script.chunks)
         ? scriptContinuity.inspect({ script: script, state: chat.scriptState, request: { kind: 'progress' } })
         : null
@@ -3234,6 +3310,10 @@ export async function apply(ctx, config = {}) {
        return { kind: 'preset', mode, path: proof.path, name: preset.title,
         preset: inspectMobilePreset(exported.text, proof.path, group === undefined ? {} : { orderGroupIndex: group }), created: mode !== 'original', recovered: true }
       }
+      if (request.kind === 'resource.scriptChange') {
+        if (proof.path !== request.payload.cardPath || proof.result?.cardPath !== proof.path || proof.result.action !== request.payload.action) throw new Error('剧本操作证明损坏')
+        return proof.result
+      }
       if (request.kind === 'resource.cardCreate') {
         if (proof.result?.mode !== 'create' || proof.result.path !== proof.path || proof.result.name !== request.payload.fields.name || proof.result.created !== true) {
           throw new Error('建卡证明损坏，请核对')
@@ -3253,6 +3333,15 @@ export async function apply(ctx, config = {}) {
     }, true),
     readCard: async cardPath => await readCard(cardPath),
     updateCard: (cardPath, patch) => updateCard(cardPath, patch),
+    changeScript: async payload => {
+      try {
+        if (payload.action === 'importAndBind') mobileCapabilities.assertContent(payload.text)
+        if (payload.action === 'bind') await readMobileTextScript(payload.scriptPath)
+      } catch (cause) {
+        throw Object.assign(new Error('剧本没有通过手机纯文本检查'), { code: 'MOBILE_RESOURCE_INVALID', cause })
+      }
+      return await fileResources.changeMobileScript(payload)
+    },
     createCard: async fields => {
       const workspace = cardPreparation.create({ kind: 'draft', draft: fields, allowMissingPlayer: true })
       mobileCapabilities.assertContent(workspace.raw)
@@ -4180,7 +4269,7 @@ export async function apply(ctx, config = {}) {
       readChat: mobileBasic ? readChat : candidateContextReader.read,
       readCard: (path, chat) => chat ? readChatCard(chat) : readCard(path),
       readCardExtensions: readCardExtensions,
-      readScript: readScript,
+      readScript: readGameScript,
       writeChat: writeChat
     },
     model: {
@@ -4229,7 +4318,7 @@ export async function apply(ctx, config = {}) {
     isBusy: chat => backgroundTasks.activity(chat).busy || Boolean(chat.regenInProgress) || agentRegistry.get(chat.sessionId)?.phase?.kind === 'running'
   })
   const scriptNavigation = createScriptNavigation({
-    chats: { forSession: chatForSession, update: updateChat }, readScript, scripts: scriptContinuity,
+    chats: { forSession: chatForSession, update: updateChat }, readScript: readGameScript, scripts: scriptContinuity,
     exclusive: backgroundTasks.exclusive,
     isBusy: chat => backgroundTasks.activity(chat).busy || Boolean(chat.regenInProgress)
       || agentRegistry.get(chat.sessionId)?.phase?.kind === 'running'
@@ -4981,7 +5070,7 @@ export async function apply(ctx, config = {}) {
       stateForSession: sessionStateForSession,
       readCard,
       readCardExtensions,
-      readScript,
+      readScript: readGameScript,
       writeChat,
       writeChatHeader,
       updateChat,
@@ -5136,7 +5225,7 @@ export async function apply(ctx, config = {}) {
       getSession: sessionId => sessionStore.get(sessionId),
       resume: sessionId => agentRegistry.resume({ resumeSessionId: sessionId }),
       flush: session => sessionStore.flush(session) },
-    scripts: { read: readScript, continuity: scriptContinuity,
+    scripts: { read: readGameScript, continuity: scriptContinuity,
       dispatchEvent: function (event) { return tavernScriptHostAdapter.dispatchEvent(event) } },
     timeline: storyTimeline,
     queueSettlement,
@@ -5269,7 +5358,7 @@ export async function apply(ctx, config = {}) {
         'listMobileForkTargets','prepareMobileFork','commitMobileFork','queryMobileFork','recoverMobileFork',
         'getStorageMigration','migrateStorage',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
-        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileCardCompatibility', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
+        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileCardCompatibility', 'getMobileScriptLibrary', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit', 'generateMobileCardDraft',
         'getConversationBackgroundModel', 'getConversationGenerationSettings', 'getMobileGenerationModelDetails', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
@@ -5293,7 +5382,7 @@ export async function apply(ctx, config = {}) {
             throw Object.assign(new Error('资源操作与当前会话不匹配'), { code: 'MOBILE_RESOURCE_TARGET' })
           }
         }
-        for (const resourcePath of [payload.sourcePath, payload.targetPath, payload.source?.path, payload.source?.cardPath,
+        for (const resourcePath of [payload.cardPath, payload.scriptPath, payload.sourcePath, payload.targetPath, payload.source?.path, payload.source?.cardPath,
           ...(Array.isArray(payload.sources) ? payload.sources.flatMap(source => [source?.path, source?.cardPath]) : [])].filter(Boolean)) {
           if (!await isMobileSaveResourceVisible(resourcePath)) {
             throw Object.assign(new Error('该导入资源尚未发布'), { code: 'TAVERN_MOBILE_SAVE_NOT_VISIBLE' })
@@ -5492,6 +5581,7 @@ export async function apply(ctx, config = {}) {
         try {
           if (!await fileResources.readCard(path)) return { status: 'invalid' }
           await assertMobilePlay(path)
+          await currentMobileScript(path)
         } catch (error) {
           if (error instanceof SyntaxError) return { status: 'invalid' }
           if (error.code !== 'TAVERN_MOBILE_CAPABILITY_DENIED') return { status: 'unavailable' }
@@ -5650,6 +5740,10 @@ export async function apply(ctx, config = {}) {
       case 'assignSkill': return { skill: await tavernSkills.assign(args.name, args.agents) }
       case 'deleteSkill': await tavernSkills.remove(args.name); return { deleted: true }
       case 'importSkill': return await tavernSkills.importBundle({ files: skillImportFiles(args), overwrite: args.overwrite === true })
+      case 'getMobileScriptLibrary': {
+        if (!mobileBasic || !args || typeof args.cardPath !== 'string' || Object.keys(args).some(key => key !== 'cardPath')) throw new Error('手机剧本库参数无效')
+        return mobileScriptLibrary(args.cardPath)
+      }
       case 'getScriptInfo': {
         const script = await readScript(args && args.path)
         const info = scriptContinuity.inspect({ script: script, state: null, request: { kind: 'info' } })
@@ -6858,7 +6952,7 @@ export async function apply(ctx, config = {}) {
 
     registerScriptTool({
       chatForSession,
-      readScript,
+      readScript: (path, chat) => mobileBasic && !chat ? undefined : readGameScript(path, chat),
       scriptContinuity,
       str,
       tools,

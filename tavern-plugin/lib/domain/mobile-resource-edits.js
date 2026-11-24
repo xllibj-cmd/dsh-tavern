@@ -40,7 +40,7 @@ function resourcePath(value) {
 const CARD_FIELDS = Object.freeze(['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes','tags'])
 const WORLD_BOOK_UPDATE_FIELDS = Object.freeze(['name','description','scanDepth','tokenBudget','recursiveScanning','operations'])
 const WORLD_BOOK_ENTRY_FIELDS = Object.freeze(WORLD_BOOK_PATCH_FIELDS)
-const KINDS = new Set(['resource.cardCreate','resource.cardSave','resource.worldbookSave','resource.presetImport','resource.presetSave','resource.applyToGame','resource.cardOrganize','resource.cardRename','resource.cardDelete'])
+const KINDS = new Set(['resource.scriptChange','resource.cardCreate','resource.cardSave','resource.worldbookSave','resource.presetImport','resource.presetSave','resource.applyToGame','resource.cardOrganize','resource.cardRename','resource.cardDelete'])
 
 
 function cardPatchOf(raw) {
@@ -136,7 +136,30 @@ function requestOf(raw) {
  const kind = request.kind, target = request.target ?? {}, payload = request.payload ?? {}
  if (kind === 'resource.applyToGame') applyTargetOf(target)
  else { keys(target, ['version']); integer(target.version) }
- if (kind === 'resource.cardCreate') {
+ if (kind === 'resource.scriptChange') {
+  const action = payload.action
+  if (!['importAndBind','bind','unbind'].includes(action)) invalid()
+  keys(payload, ['action','cardPath','expectedPath', ...(action === 'bind' ? ['scriptPath'] : action === 'importAndBind' ? ['name','text'] : [])])
+  payload.cardPath = resourcePath(payload.cardPath).normalize('NFC')
+  if (!/^cards\/[^/]+\.json$/i.test(payload.cardPath)) invalid()
+  const materialPath = /^materials\/[^/]+\.(?:txt|md)$/i
+  if (payload.expectedPath !== null) {
+   payload.expectedPath = resourcePath(payload.expectedPath).normalize('NFC')
+   if (!/^materials\/[^/]+(?:\/[^/]+)*$/i.test(payload.expectedPath) &&
+       !/^scripts\/[^/]+(?:\/[^/]+)+$/i.test(payload.expectedPath)) invalid()
+  }
+  if (action === 'bind') {
+   payload.scriptPath = resourcePath(payload.scriptPath).normalize('NFC')
+   if (!materialPath.test(payload.scriptPath)) invalid()
+  }
+  if (action === 'importAndBind') {
+   const name = text(payload.name,120).trim().normalize('NFC')
+   if (!name || Buffer.byteLength(name) > 240 || name.includes('..') || /[<>:"/\\|?*\u0000-\u001f]/.test(name) || !/\.(txt|md)$/i.test(name)) invalid()
+   const body = text(payload.text,100000)
+   if (!body.trim() || Buffer.byteLength(body) > 100000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(body)) invalid()
+   payload.name = name
+  }
+ } else if (kind === 'resource.cardCreate') {
   keys(payload, ['fields'])
   keys(payload.fields, ['name','description','first_mes'])
   payload.fields = cardPatchOf(payload.fields)
@@ -238,7 +261,7 @@ function bookEntryChanges(before, after) {
  * same atomic update, library journals persist operation intent separately; interrupted effects require reconciliation).
  * Digests bind the reviewed resource and the reviewed game target; a stale target
  * never silently merges. No body text is ever globally searched or replaced. */
-export function createMobileResourceEdits({ store, readCard, updateCard, importCard, createCard, readWorldBook, updateWorldBook, importWorldBook,
+export function createMobileResourceEdits({ store, readCard, updateCard, importCard, createCard, changeScript, readWorldBook, updateWorldBook, importWorldBook,
  readPreset, writePreset, importPreset, preparePresetEdit, readPresetUpload,
  chatForSession, updateChat, libraryEffect = (_plan, work) => work(), recoverLibraryEffect = async () => null, synchronize = async () => {}, exclusive = async (_owner, work) => work(), applyCardReplacement, cardManagement = null, now = Date.now }) {
  for (const name of ['readJson','writeJson','updateJson']) {
@@ -517,6 +540,10 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
        if (!cardManagement) throw error('MOBILE_RESOURCE_DEPS')
        return cardManagement.execute({ requestId: id, hash, payload: request.payload })
       }
+      if (request.kind === 'resource.scriptChange') {
+       if (!changeScript) throw error('MOBILE_RESOURCE_DEPS')
+       return changeScript(request.payload)
+      }
       if (request.kind === 'resource.cardCreate') {
        if (!createCard) throw error('MOBILE_RESOURCE_DEPS')
        return createCard(validateMobileCardDraft(request.payload.fields))
@@ -616,6 +643,7 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
   return { ...preview, version: versionOf(await load('resources')) }
  }
  return Object.freeze({
+  libraryVersion: async () => versionOf(await load('resources')),
   cardVersion, worldbookVersion, presetVersion, previewPresetUpload, previewApplyToGame, cardManagementView, previewCardDelete,
   query: async (owner, requestId) => {
    assertOpen(); identity(owner); identity(requestId)

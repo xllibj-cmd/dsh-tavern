@@ -864,3 +864,109 @@ test('real mobile declarative opening previews without writing and rechecks chan
   assert.equal(blankSaved.variables.stat_data.points,2);
   assert.equal(blankSaved.messages.length,0);
 `));
+
+test('phone text script import and binding are durable, versioned and never overwrite source files', () => profile(`
+  const card = (await host.rpc('importCard',{payload:payload('café-script-owner',{name:'Act I',first_mes:'开幕。'})})).card;
+  const state = await host.rpc('getMobileScriptLibrary',{cardPath:card.path});
+  assert.equal(state.binding,null);
+  const request = {requestId:'script-import-one',kind:'resource.scriptChange',target:{version:state.version},
+    payload:{action:'importAndBind',cardPath:card.path,expectedPath:null,name:'第一幕.md',text:'第一幕\\n\\n庭院。'}};
+  const saved = await host.rpc('submitMobileResourceEdit',{request:{...request,payload:{...request.payload,cardPath:card.path.normalize('NFD')}}});
+  assert.equal(saved.result.scriptPath,'materials/第一幕.md');
+  assert.deepEqual(await host.rpc('queryMobileResourceEdit',{requestId:request.requestId}),saved);
+  assert.deepEqual(await host.rpc('submitMobileResourceEdit',{request}),saved);
+  const bound = await host.rpc('getMobileScriptLibrary',{cardPath:card.path});
+  assert.equal(bound.binding.path,saved.result.scriptPath);
+  const unbind = {requestId:'script-unbind-one',kind:request.kind,target:{version:bound.version},
+    payload:{action:'unbind',cardPath:card.path,expectedPath:bound.binding.path}};
+  await host.rpc('submitMobileResourceEdit',{request:unbind});
+  const after = await host.rpc('getMobileScriptLibrary',{cardPath:card.path});
+  assert.equal(after.binding,null);
+  assert.equal(after.scripts[0].path,bound.binding.path);
+  const duplicate = {...request,requestId:'script-import-two',target:{version:after.version}};
+  await assert.rejects(host.rpc('submitMobileResourceEdit',{request:{...duplicate,payload:{...request.payload,text:'不要覆盖'}}}),/同名|NAME_TAKEN/);
+  assert.equal(await readFile(join(data,'resources',bound.binding.path),'utf8'),'第一幕\\n\\n庭院。');
+  await assert.rejects(host.rpc('importScript',{cardPath:card.path,payload:{name:'hidden.md',text:'test'}}),/harmonyos-basic/);
+`));
+
+test('phone catalog permits removing unsupported legacy bindings without touching the source', () => profile(`
+  const card=(await host.rpc('importCard',{payload:payload('legacy-script-card',{name:'旧剧本',first_mes:'开幕。'})})).card;
+  const stem=card.path.slice(6,-5);
+  const dir=join(data,'resources','scripts',stem);
+  await mkdir(dir,{recursive:true});
+  await writeFile(join(dir,'legacy.md'),'旧素材仍保留。');
+  const before=await host.rpc('getMobileScriptLibrary',{cardPath:card.path});
+  assert.equal(before.binding.available,false);
+  const request={requestId:'detach-legacy-script',kind:'resource.scriptChange',target:{version:before.version},
+    payload:{action:'unbind',cardPath:card.path,expectedPath:before.binding.path}};
+  await host.rpc('submitMobileResourceEdit',{request});
+  assert.equal((await host.rpc('getMobileScriptLibrary',{cardPath:card.path})).binding,null);
+  assert.equal(await readFile(join(dir,'legacy.md'),'utf8'),'旧素材仍保留。');
+  assert.equal((await host.rpc('getMobileCardCompatibility',{path:card.path})).status,'playable');
+  const started=await host.rpc('startChat',{path:card.path,mode:'story'});
+  assert.equal(started.view.mode,'story');
+`));
+
+test('phone script opening pins text and cursor, and a later unbind leaves the game readable', () => profile(`
+  const raw = {spec:'chara_card_v3',spec_version:'3.0',data:{name:'巡夜人',first_mes:'开幕。',
+    extensions:{dsh_tavern:{openingSetup:{version:2,fields:[{key:'route',type:'choice',label:'路线',options:[
+      {value:'early',label:'第一块',scriptStart:{chunk:1}},
+      {value:'later',label:'第二块',scriptStart:{chunk:2}},
+      {value:'free',label:'自由故事',scriptStart:{mode:'story'}},
+      {value:'invalid',label:'越界',scriptStart:{chunk:999}}
+    ]}],message:'选择了{route.label}。'}}}}};
+  const card=(await host.rpc('importCard',{payload:payload('script-start-card',raw)})).card;
+  const library=await host.rpc('getMobileScriptLibrary',{cardPath:card.path});
+  const text='上'.repeat(520)+'。'+ '下'.repeat(570)+'。';
+  const imported=await host.rpc('submitMobileResourceEdit',{request:{requestId:'start-script-binding',kind:'resource.scriptChange',
+    target:{version:library.version},payload:{action:'importAndBind',cardPath:card.path,expectedPath:null,name:'双幕.txt',text}}});
+  const open=await host.rpc('getCardOpenings',{path:card.path});
+  assert.ok(open.mobileScript.chunkCount>=2);
+  const base={path:card.path,openingId:'primary',digest:open.mobileOpening.digest};
+  const request={...base,values:{route:'later'}};
+  await assert.rejects(host.rpc('previewMobileOpening',{...base,values:{route:'invalid'}}),/剧本起点超出范围/);
+  const free=await host.rpc('previewMobileOpening',{...base,values:{route:'free'}});
+  assert.equal(free.result.mode,'story');
+  const preview=await host.rpc('previewMobileOpening',request);
+  assert.equal(preview.result.chunk,2);
+  const input={digest:base.digest,values:request.values,review:preview.review};
+  const started=await host.rpc('startChat',{path:card.path,openingId:'primary',sessionId:'script-game',mode:'script',mobileOpening:input});
+  assert.equal(started.view.mode,'script');
+  assert.equal(started.view.scriptProgress.cursor,1);
+  const { createChatJournalStore } = await import('./tavern-plugin/lib/domain/chat-journal-store.js');
+  const saved=await createChatJournalStore({dataRoot:data}).read(started.view.chatId);
+  assert.equal(saved.mobileScriptSnapshot.text,text);
+  assert.equal(saved.scriptState.initialCursor,1);
+  const detached={requestId:'script-unbind-after-opening',kind:'resource.scriptChange',target:{version:imported.targetVersion},
+    payload:{action:'unbind',cardPath:card.path,expectedPath:imported.result.scriptPath}};
+  await host.rpc('submitMobileResourceEdit',{request:detached});
+  await assert.rejects(host.rpc('startChat',{path:card.path,openingId:'primary',mode:'script',mobileOpening:input}),/绑定可用剧本/);
+  const unbound=await host.rpc('getMobileScriptLibrary',{cardPath:card.path});
+  const replacement=await host.rpc('submitMobileResourceEdit',{request:{requestId:'replacement-script',kind:'resource.scriptChange',
+    target:{version:unbound.version},payload:{action:'importAndBind',cardPath:card.path,expectedPath:null,name:'后来.txt',text:'新素材不得进入旧局。'}}});
+  const boundState=await host.rpc('getMobileScriptLibrary',{cardPath:card.path});
+  await host.rpc('submitMobileResourceEdit',{request:{requestId:'rebind-original-script',kind:'resource.scriptChange',
+    target:{version:boundState.version},payload:{action:'bind',cardPath:card.path,expectedPath:replacement.result.scriptPath,scriptPath:imported.result.scriptPath}}});
+  const current=await host.rpc('getSession',{sessionId:'script-game'});
+  assert.equal(current.view.mode,'script');
+  assert.equal(current.view.scriptProgress.cursor,1);
+  const originalAgain=await host.rpc('getMobileScriptLibrary',{cardPath:card.path});
+  await host.rpc('submitMobileResourceEdit',{request:{requestId:'rebind-replacement-script',kind:'resource.scriptChange',
+    target:{version:originalAgain.version},payload:{action:'bind',cardPath:card.path,expectedPath:imported.result.scriptPath,scriptPath:replacement.result.scriptPath}}});
+  await host.dispose();
+  const reopened=await createPluginHost({withTools:true,config:{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true},
+    hostServices:{sessions:{get:id=>id==='script-game'?phoneScriptSession:undefined,flush:async()=>{}}}});
+  try {
+    const restored=await reopened.rpc('getSession',{sessionId:'script-game'});
+    assert.equal(restored.view.chatId,started.view.chatId);
+    assert.equal(restored.view.mode,'script');
+    assert.equal(restored.view.scriptProgress.cursor,1);
+    const readTool=reopened.registeredTools.get('tavern_read_script');
+    const read=await readTool.execute({offset:2,limit:1},{agent:{session:phoneScriptSession}});
+    assert.equal(read.found,true);
+    assert.match(read.chunks[0].text,/下{4}/);
+    assert.doesNotMatch(read.chunks[0].text,/新素材/);
+  } finally { await reopened.dispose(); }
+`, undefined, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
+    `{hostServices:{sessions:{get:id=>id==='script-game'?phoneScriptSession:undefined,flush:async()=>{}}}}`,
+    `const phoneScriptSession=(()=>{const events=[];return {id:'script-game',header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}}})();`));

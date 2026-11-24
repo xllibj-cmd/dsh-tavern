@@ -33,6 +33,7 @@ function createServer() {
     extensions: { talkativeness: 0.4 },
   }
   const cards = new Map([['cards/lin.json', card]])
+  const scriptBindings = new Map()
   const lore = { name: '湖底设定', entries: { '0': { uid: 0, key: ['龙'], keysecondary: [], comment: '龙', content: '龙居于湖底。', disable: false, constant: false, selective: true, order: 100, position: 0, extensions: { position: 0, regex_scripts: [] } } } }
   const worldbooks = new Map()
   const bookRecord = (path, document) => ({ source: { kind: 'standalone', path }, view: inspectWorldBookDocument(clone(document)), globalEnabled: false })
@@ -78,6 +79,13 @@ function createServer() {
       next.path = target
       cards.set(target, next)
       return { path: target, name: next.name, card: clone(next) }
+    },
+    changeScript: async ({ action, cardPath, expectedPath, name }) => {
+      if ((scriptBindings.get(cardPath)?.path || null) !== expectedPath) throw Object.assign(new Error('绑定变化'), { code:'MOBILE_RESOURCE_STALE' })
+      const scriptPath = action === 'unbind' ? null : 'materials/' + name
+      if (scriptPath) scriptBindings.set(cardPath, { path:scriptPath, title:name, available:true, chunkCount:1, sourceChars:6 })
+      else scriptBindings.delete(cardPath)
+      return { action, cardPath, scriptPath }
     },
     createCard: async fields => {
       const path = 'cards/' + fields.name + '.json'
@@ -161,7 +169,7 @@ function createServer() {
     const record = worldbooks.get(path)
     return { kind: 'standalone', path, name: record.view.displayName, entryCount: record.view.entryCount, enabledCount: record.view.enabledCount, diagnostics: 0, importedAt: 1, updatedAt: 2, globalEnabled: false }
   }), embedded: [], diagnostics: [] })
-  return { service, management, organization, playChats, failures, listCards, deps, cards, worldbooks, chat, files, catalog, bookRecord }
+  return { service, management, organization, playChats, failures, listCards, deps, cards, worldbooks, chat, files, catalog, bookRecord, scriptBindings }
 }
 
 async function mount(t, options = {}) {
@@ -173,7 +181,7 @@ async function mount(t, options = {}) {
   const errors = [], calls = []
   const loseKinds = options.loseKinds || new Set()
   const allowedMethods = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'cardPlugins', 'getCardOrganization', 'getScriptInfo', 'getWorldBookBinding',
-    'listMobileCardImports',
+    'listMobileCardImports', 'getMobileScriptLibrary',
     'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobileCardManagement', 'previewMobileCardDelete', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
     'listWorldBooks', 'getWorldBook', 'getWorldBookAssociations', 'confirmSessionPatch'])
   page.on('pageerror', error => errors.push(error.message))
@@ -190,6 +198,7 @@ async function mount(t, options = {}) {
       else if (method === 'getCard') result = { card: server.cards.get(args.path) }
       else if (method === 'cardPlugins') result = { plugins: [] }
       else if (method === 'getCardOrganization') result = await server.organization.read()
+      else if (method === 'getMobileScriptLibrary') result = { binding:server.scriptBindings.get(args.cardPath) || null, scripts:[], version:await server.service.libraryVersion() }
       else if (method === 'getScriptInfo') result = { script: null }
       else if (method === 'getWorldBookBinding') result = { binding: { kind: 'none', source: null, name: '', available: true } }
       else if (method === 'getMobileCardVersion') result = await server.service.cardVersion(args.path)
@@ -718,4 +727,27 @@ test('手机空白制卡草稿可重开，取消不写，丢响应只查询原�
   assert.equal(queries()[0].args.requestId, submits('resource.cardCreate')[0].args.request.requestId)
   assert.deepEqual(context.errors, [])
   assert.deepEqual(context.unexpected(), [])
+})
+
+test('手机剧本导入确认后写入，丢响应只查询原身份', async t => {
+  const kind = 'resource.scriptChange'
+  const ctx = await mount(t, { tabMeta:{ cardPath:'cards/lin.json' }, loseKinds:new Set([kind]) })
+  const { page, server, confirmDialog, confirmButton, submits, queries } = ctx
+  const panel = page.locator('.dsh-tavern-script-hero')
+  await panel.locator('summary').click()
+  const file = { name:'夜巡.md', mimeType:'text/markdown', buffer:Buffer.from('第一幕：渡口。') }
+  await panel.locator('input[type=file]').setInputFiles(file)
+  await confirmDialog.getByRole('button',{name:'取消',exact:true}).click()
+  assert.equal(submits(kind).length,0)
+  await panel.locator('input[type=file]').setInputFiles(file)
+  await confirmButton().click()
+  await ctx.waitForSubmit(kind)
+  assert.equal(server.scriptBindings.get('cards/lin.json').path,'materials/夜巡.md')
+  await panel.getByRole('button',{name:'查询上次剧本操作'}).click()
+  await ctx.waitForQueries()
+  await panel.getByText('夜巡.md · 1 块 · 6 字',{exact:false}).waitFor()
+  assert.equal(submits(kind).length,1)
+  assert.equal(queries()[0].args.requestId,submits(kind)[0].args.request.requestId)
+  assert.deepEqual(ctx.errors,[])
+  assert.deepEqual(ctx.unexpected(),[])
 })

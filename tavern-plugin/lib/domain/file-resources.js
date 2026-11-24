@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdir, opendir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { createDurableFilePromotion } from '../durable-file-promotion.js'
@@ -511,6 +511,50 @@ export function createFileResourceStore(options = {}) {
     return await legacyScriptForCard(normalized)
   }
 
+  async function mobileScriptForCard(cardPath, bindings) {
+    const card = normalizeResourcePath(cardPath, 'card')
+    bindings ??= await readBindings()
+    // Mobile unbind must not fall back to a legacy script. Preserve the legacy file.
+    if (Object.hasOwn(bindings, card)) return bindings[card] === null ? null : normalizeResourcePath(bindings[card], 'source')
+    const stem = path.posix.basename(card, path.posix.extname(card))
+    const prefix = 'scripts/' + stem + '/'
+    const scriptRoot = path.join(resourcesRoot, 'scripts')
+    const legacyDir = path.join(scriptRoot, stem)
+    if (!(await lstat(scriptRoot).catch(() => null))?.isDirectory() ||
+        !(await lstat(legacyDir).catch(() => null))?.isDirectory()) return null
+    const entries = await scanFiles(legacyDir, '')
+    return entries.length ? prefix + entries[0] : null
+  }
+
+  async function mobileScriptCatalog(cardPath) {
+    const bindings = await readBindings()
+    const current = await mobileScriptForCard(cardPath, bindings)
+    const owners = new Map()
+    for (const [card, material] of Object.entries(bindings)) {
+      if (typeof material !== 'string') continue
+      if (!owners.has(material)) owners.set(material, [])
+      owners.get(material).push({ path: card })
+    }
+    const scripts = []
+    let scanned = 0
+    let directory
+    const materialDir = path.join(resourcesRoot, 'materials')
+    try {
+      if (!(await lstat(materialDir)).isDirectory()) return { current, scripts }
+      directory = await opendir(materialDir)
+    }
+    catch (error) { if (error.code === 'ENOENT') return { current, scripts }; throw error }
+    for await (const entry of directory) {
+      if (++scanned > 1000) break
+      if (!entry.isFile() || isInternalFile(entry.name) || !/\.(txt|md)$/i.test(entry.name)) continue
+      const path = 'materials/' + entry.name.normalize('NFC')
+      scripts.push({ path, title: entry.name, boundCards: owners.get(path) || [] })
+      if (scripts.length === 200) break
+    }
+    scripts.sort((a,b) => a.path.localeCompare(b.path, 'zh-CN'))
+    return { current, scripts }
+  }
+
   async function scriptBindingsForCards(cardPaths) {
     const cards = Array.from(new Set((Array.isArray(cardPaths) ? cardPaths : []).map(function (cardPath) {
       return normalizeResourcePath(cardPath, 'card')
@@ -546,6 +590,42 @@ export function createFileResourceStore(options = {}) {
     bindings[card] = material
     await writeBindings(bindings)
     return material
+  }
+
+  async function changeMobileScript({ action, cardPath, expectedPath, scriptPath, name, text }) {
+    await ensure()
+    if (operationScope.getStore()?.kind !== 'resource.scriptChange') throw new Error('缺少手机剧本事务')
+    const card = normalizeResourcePath(cardPath, 'card')
+    const prior = await currentOperationReceipt()
+    if (prior) return prior.result
+    let result
+    await mutations.run('mobile-script:' + card, async plan => {
+      const fail = (code, message) => { throw Object.assign(new Error(message), { code }) }
+      if (!await exists(absolute(card))) fail('MOBILE_RESOURCE_TARGET', '人物卡不存在')
+      const bindings = await readBindings()
+      const current = await mobileScriptForCard(card, bindings)
+      if (current !== expectedPath) fail('MOBILE_RESOURCE_STALE', '剧本绑定已变化，请刷新')
+      let next = null
+      if (action === 'importAndBind') {
+        for (const root of [resourcesRoot, originalsRoot]) {
+          if (!(await lstat(root)).isDirectory() || !(await lstat(path.join(root, 'materials'))).isDirectory())
+            fail('MOBILE_RESOURCE_INVALID', '剧本目录不是常规目录')
+        }
+        next = normalizeResourcePath('materials/' + safeResourceName(name), 'source')
+        if (await exists(absolute(next)) || await exists(absolute(next, true))) fail('MOBILE_RESOURCE_NAME_TAKEN', '同名剧本已存在，不覆盖')
+        await plan.write(absolute(next, true), text)
+        await plan.write(absolute(next), text.replace(/\r\n?/g, '\n').trim())
+      } else if (action === 'bind') {
+        next = normalizeResourcePath(scriptPath, 'source')
+        if (!await exists(absolute(next))) fail('MOBILE_RESOURCE_TARGET', '剧本不存在')
+        if (Object.entries(bindings).some(([owner, path]) => owner !== card && path === next)) fail('MOBILE_RESOURCE_STALE', '剧本已绑定其他人物卡')
+      } else if (action !== 'unbind') fail('MOBILE_RESOURCE_INVALID', '剧本操作无效')
+      bindings[card] = next
+      result = { action, cardPath: card, scriptPath: next }
+      await plan.write(bindingsPath, JSON.stringify(bindings, null, 2))
+      await stageOperationReceipt(plan, card, result)
+    })
+    return result
   }
 
   async function unbindMaterial(cardPath) {
@@ -1143,5 +1223,5 @@ export function createFileResourceStore(options = {}) {
     return result
   }
 
-  return Object.freeze({ globalWorldBookSources, operationIdentity, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
+  return Object.freeze({ globalWorldBookSources, operationIdentity, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), changeMobileScript: serializeWorldBookMutation(changeMobileScript), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, mobileScriptForCard, mobileScriptCatalog, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
 }

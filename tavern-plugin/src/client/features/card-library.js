@@ -463,7 +463,7 @@
 				} });
 			if (selectedPath) {
 				if (!card) return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" }, h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: clearCard }, "← 返回人物卡库")), loading ? h("div", { className: "dsh-tavern-empty" }, "正在读取人物卡…") : error ? h("div", { className: "dsh-tavern-dock-error" }, error, h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")) : h("div", { className: "dsh-tavern-empty" }, "人物卡读取失败", h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")));
-				return h(React.Fragment, null, error ? h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error) : null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
+				return h(React.Fragment, null, error ? h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error) : null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { key: selectedPath, view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
 			}
 			const visible = organization.visible;
 			// "@" quotes a card into the card workspace conversation; only there does it mean anything.
@@ -543,8 +543,45 @@
 				if (value.indexOf("standalone:") === 0) return { kind: "standalone", path: value.slice(11) };
 				return null;
 			}
+			const mobileScriptView = React.useRef(null);
+			const mobileScriptLoad = React.useRef(0);
+			async function loadMobileScripts() {
+				const sequence = ++mobileScriptLoad.current;
+				const view = await call("getMobileScriptLibrary", { cardPath });
+				if (sequence !== mobileScriptLoad.current) return;
+				mobileScriptView.current = view;
+				setScript(view.binding);
+				setSelectedScriptPath(view.binding?.path || "");
+				setAvailableResources(view.scripts || []);
+				setScriptCatalogLoaded(true);
+				return view;
+			}
+			async function changeMobileScript(change, view) {
+				if (!view) throw new Error("请重新读取剧本库");
+				await tavernSubmitMobileResource({ owner:"resources", kind:"resource.scriptChange", target:{ version:view.version },
+					payload:{ ...change, cardPath, expectedPath:view.binding?.path || null } });
+				await loadMobileScripts();
+				notifyTavernDataChanged(["scripts", "cards"], "cards");
+			}
+			async function queryMobileScriptChange() {
+				setScriptBusy(true); setScriptError("");
+				try {
+					const box = tavernMobileResourceOutbox("resources");
+					const pending = await box.restore();
+					if (!pending || pending.kind !== "resource.scriptChange" || pending.payload.cardPath !== cardPath)
+						throw new Error("这张卡没有待查询的剧本操作。");
+					const recovered = (await box.recover())?.mobileResource;
+					if (recovered?.status !== "completed") throw tavernMobileResourceError(recovered, "原剧本操作待确认，未重新提交。");
+					await loadMobileScripts();
+					notifyTavernDataChanged(["scripts", "cards"], "cards");
+				} catch (cause) { setScriptError(String(cause?.message || cause)); }
+				finally { setScriptBusy(false); }
+			}
 			function loadScript() {
-				if (phoneMode) { setScript(null); setScriptError(""); return; }
+				if (phoneMode) {
+					if (props.library) void loadMobileScripts().catch(err => setScriptError(String(err?.message || err)));
+					return;
+				}
 				if (!cardPath) return;
 				call("getScriptInfo", { path: cardPath }).then(function (result) {
 					const currentScript = result.script || null;
@@ -556,7 +593,7 @@
 			function loadScriptCatalog() {
 				if (!cardPath || scriptCatalogLoaded || scriptCatalogLoading) return;
 				setScriptCatalogLoading(true);
-				call("listResources").then(function (result) {
+				(phoneMode ? loadMobileScripts().then(view => ({ resources:view.scripts })) : call("listResources")).then(function (result) {
 					setAvailableResources(result.resources || []);
 					setScriptCatalogLoaded(true);
 					setScriptError("");
@@ -692,6 +729,14 @@
 				if (!cardPath || !file) return;
 				setScriptBusy(true); setScriptError("");
 				try {
+					if (phoneMode) {
+						if (!/\.(txt|md)$/i.test(file.name) || file.size > 100000) throw new Error("仅支持 100 KB 以内的 TXT / Markdown");
+						const view = mobileScriptView.current;
+						const text = new TextDecoder("utf-8", { fatal:true }).decode(await file.arrayBuffer());
+						if (await askConfirm("导入《" + file.name + "》并绑定到这张卡？仅影响新局。"))
+							await changeMobileScript({ action:"importAndBind", name:file.name, text }, view);
+						return;
+					}
 					const res = await call("importScript", { cardPath: cardPath, payload: await parseTextResourceFile(file) });
 					setScript(res.script || null);
 					setSelectedScriptPath(res.script ? res.script.path : "");
@@ -704,6 +749,12 @@
 				if (!cardPath || !selectedScriptPath) return;
 				setScriptBusy(true); setScriptError("");
 				try {
+					if (phoneMode) {
+						const view = mobileScriptView.current;
+						if (await askConfirm("绑定剧本《" + selectedScriptPath.split("/").pop() + "》？仅影响新局。"))
+							await changeMobileScript({ action:"bind", scriptPath:selectedScriptPath }, view);
+						return;
+					}
 					const res = await call("bindScript", { cardPath: cardPath, path: selectedScriptPath });
 					setScript(res.script || null);
 					notifyTavernDataChanged(["scripts", "cards"], "cards");
@@ -711,9 +762,11 @@
 				finally { setScriptBusy(false); }
 			}
 			async function deleteScript() {
+				const view = mobileScriptView.current;
 				if (!script || !await askConfirm("解除剧本《" + (script.title || "未命名") + "》绑定？\n已有剧本会话保留，新会话将按自由故事推进。")) return;
 				setScriptBusy(true); setScriptError("");
 				try {
+					if (phoneMode) { await changeMobileScript({ action:"unbind" }, view); return; }
 					await call("deleteScript", { cardPath: cardPath });
 					setScript(null);
 					setSelectedScriptPath("");
@@ -846,16 +899,17 @@
 			);
 			const selectableResources = availableResources.filter(function (item) { return !Array.isArray(item.boundCards) || item.boundCards.length === 0 || item.boundCards.some(function (boundCard) { return boundCard.path === cardPath; }); });
 			const scriptPanel = h("div", { className: "dsh-tavern-script-row" },
-				h("div", { className: "dsh-tavern-script-info" }, script ? h("span", null, h("b", null, "当前剧本："), script.title + " · " + script.chunkCount + " 块 · " + script.sourceChars + " 字") : h("span", null, "未绑定剧本；游玩时按自由故事推进")),
+				h("div", { className: "dsh-tavern-script-info" }, script ? h("span", null, h("b", null, "当前剧本："), script.title + (script.available === false ? " · 不兼容，可更换或解绑" : " · " + script.chunkCount + " 块 · " + script.sourceChars + " 字")) : h("span", null, "未绑定剧本；游玩时按自由故事推进")),
 				h("select", { value: selectedScriptPath, disabled: scriptBusy || scriptCatalogLoading || !scriptCatalogLoaded || !selectableResources.length, onChange: function (event) { setSelectedScriptPath(event.target.value); } }, h("option", { value: "" }, scriptCatalogLoading ? "正在读取剧本与素材库…" : "选择已有剧本"), selectableResources.map(function (item) { return h("option", { key: item.path, value: item.path }, item.title); })),
 				h("button", { className: script ? "dsh-tavern-script-file" : "dsh-tavern-script-primary", disabled: scriptBusy || !selectedScriptPath || !!(script && script.path === selectedScriptPath), onClick: bindSelectedScript }, script ? "更换绑定" : "绑定"),
-				h("input", { ref: scriptFileRef, type: "file", accept: ".txt,.md,.epub,text/plain,text/markdown,application/epub+zip", style: { display: "none" }, onChange: function (e) { const f = e.target.files && e.target.files[0]; if (f) importScriptFile(f); e.target.value = ""; } }),
-				h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy, onClick: function () { scriptFileRef.current && scriptFileRef.current.click(); } }, "导入新剧本并绑定"),
-				script ? h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy, onClick: deleteScript }, "解绑") : null
+				h("input", { ref: scriptFileRef, type: "file", accept: phoneMode ? ".txt,.md" : ".txt,.md,.epub,text/plain,text/markdown,application/epub+zip", style: { display: "none" }, onChange: function (e) { const f = e.target.files && e.target.files[0]; if (f) importScriptFile(f); e.target.value = ""; } }),
+				h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy || (phoneMode && !scriptCatalogLoaded), onClick: function () { scriptFileRef.current && scriptFileRef.current.click(); } }, "导入新剧本并绑定"),
+				script ? h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy, onClick: deleteScript }, "解绑") : null,
+				phoneMode ? h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy, onClick: queryMobileScriptChange }, "查询上次剧本操作") : null
 			);
 			const scriptHero = h("details", { className: "dsh-tavern-script-hero", onToggle: function (event) { if (event.currentTarget.open) loadScriptCatalog(); } },
 				h("summary", { className: "dsh-tavern-script-hero-title" }, script ? ("剧本模式 · " + script.title) : "剧本模式 · 未绑定"),
-				h("div", { className: "dsh-tavern-script-hero-help" }, "绑定剧本后，新开的游玩对话会自动进入剧本模式。Agent 按剧情进度分段读取当前片段并围绕它续写，每轮完成后推进阅读位置；不会一次载入整本剧本，也不要求玩家照原文行动。更换或解绑会影响所有使用这张人物卡的剧本对话。"),
+				h("div", { className: "dsh-tavern-script-hero-help" }, phoneMode ? "绑定、更换或解绑仅影响新开的游戏。现有剧本局保留开局时的文本快照。" : "绑定剧本后，新开的游玩对话会自动进入剧本模式。Agent 按剧情进度分段读取当前片段并围绕它续写，每轮完成后推进阅读位置；不会一次载入整本剧本，也不要求玩家照原文行动。更换或解绑会影响所有使用这张人物卡的剧本对话。"),
 				scriptPanel,
 				scriptError ? h("div", { className: "dsh-card-error" }, scriptError) : null
 			);
@@ -899,7 +953,7 @@
 				),
 				props.organizationSettings,
 				phoneMode && props.library ? h(MobileCardCompatibility, { key: cardPath, path: cardPath }) : null,
-				scriptHero,
+				(!phoneMode || props.library) ? scriptHero : null,
 				h("div", { className: "dsh-tavern-card-fields" },
 					h("details", { ref: worldBookDetailsRef, open: true, className: "dsh-tavern-card-advanced dsh-tavern-card-worldbook", onToggle: function (event) { if (event.currentTarget.open) loadWorldBookCatalog(); } }, h("summary", null, "世界书 · " + boundWorldBooks.length + " 本"), worldBookPanel),
 					h("details", { className: "dsh-tavern-card-advanced", open: true }, h("summary", null, "基本信息"), F("name", "角色名称"), F("tags", "标签"), F("description", "角色描述", true), F("personality", "性格"), F("scenario", "场景设定"), F("first_mes", "开场白", true), F("alternate_greetings", "备选开场白（--- 分隔）"), F("system_prompt", "系统提示"), F("post_history_instructions", "历史后指令"), F("mes_example", "对话示例", true), F("creator_notes", "创作者备注")),

@@ -7,7 +7,9 @@
                 // The header only needs session membership. Building a complete
                 // Tavern view here delays the button behind templates and history.
                 const owner = props.sessions.subagentAddress(props.sessionId)?.parentSessionId || props.sessionId;
-                const available = Boolean(useTavernSessionMode(owner));
+                const mode = useTavernSessionMode(owner);
+                const available = Boolean(mode);
+                const canExportSave = !TAVERN_HARMONY_BASIC || mode !== "script";
                 const [busy, setBusy] = React.useState(false);
                 const [open, setOpen] = React.useState(false);
                 const root = React.useRef(null);
@@ -79,7 +81,7 @@
                         React.createElement("svg", { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, React.createElement("path", { d: "M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" })),
                         React.createElement("span", { className: "dsh-tavern-header-action-label" }, busy ? "导出中…" : "导出")),
                     React.createElement("div", { className: "dsh-tavern-more-menu", role: "menu", "aria-label": "导出", hidden: !open, onClick: function (event) { if (event.target.closest("button:not(:disabled)")) setOpen(false); } },
-                        React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出这一局的存档，可在其他电脑的酒馆里导入继续玩", onClick: exportSave }, "导出可恢复存档"),
+                        React.createElement("button", { type: "button", role: "menuitem", disabled: busy || !canExportSave, title: canExportSave ? "导出这一局的存档，可在其他电脑的酒馆里导入继续玩" : "手机剧本局暂不支持可恢复存档", onClick: exportSave }, canExportSave ? "导出可恢复存档" : "剧本局暂不支持可恢复存档"),
                         React.createElement("button", { type: "button", role: "menuitem", "data-tavern-log-export": "", disabled: busy, "aria-label": "日志", title: "下载 Session、MVU、生图与更新日志；含私人剧情，分享前请检查隐私", onClick: exportLogs }, "日志（用于排查错误）"),
                         React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出玩家与角色正文的 Markdown；有配图时连同图片打包为 zip", onClick: exportText }, "故事正文")
                     ));
@@ -444,11 +446,17 @@
 							h("button", { className: "dsh-tavern-debug-open", disabled: debugBusy || !latestDebugTurn, onClick: openDebugger }, debugBusy ? "正在打开卡片 Agent…" : "交给卡片 Agent 调试")
 						)
 					),
-                    view.mode === "script" && view.scriptProgress ? h(ScriptNavigation, {
+                    view.mode === "script" && view.scriptProgress ? (TAVERN_HARMONY_BASIC
+                        ? h("section", { className: "dsh-tavern-status-section" },
+                            h("div", { className: "dsh-tavern-status-label" }, "剧本进度"),
+                            h("p", { className: "dsh-tavern-settings-desc" },
+                                view.scriptProgress.cursor >= view.scriptProgress.totalChunks ? "剧本已结束" :
+                                "下一轮从第 " + (view.scriptProgress.cursor + 1) + " / " + view.scriptProgress.totalChunks + " 块继续。"))
+                        : h(ScriptNavigation, {
                         sessionId: props.sessionId, cursor: view.scriptProgress.cursor, total: view.scriptProgress.totalChunks, chunkSize: view.scriptProgress.chunkSize,
                         busy: running || view.activity?.busy || view.regenInProgress
-                    }) : null,
-					h("section", { className: "dsh-tavern-status-section dsh-tavern-guide-section" },
+                    })) : null,
+					TAVERN_HARMONY_BASIC && view.mode === "script" ? null : h("section", { className: "dsh-tavern-status-section dsh-tavern-guide-section" },
 						h("div", { className: "dsh-tavern-status-label" }, "Guide", h("span", { className: "dsh-tavern-guide-caption" }, (view.guides || []).length + " 条")),
                         h("p", { className: "dsh-tavern-settings-desc" }, "Guide 是本局持续生效的要求，会同时注入前台（正文）和后台（候选、变量结算），可用来引导剧情走向、文风和数值尺度。"),
                         h("details", { className: "dsh-tavern-guide-destinations" },
@@ -1148,7 +1156,7 @@
                         h(UserPreferenceProfileTab, { key: owner + ":profile", scope: { sessionId: owner }, conversationOnly: true }),
                         h(TavernStatusBarSetting, { key: owner + ":status", sessionId: owner })),
                     TAVERN_HARMONY_BASIC ? h(MobileHistoryReader, { key: owner + ":history", sessionId: owner }) : null,
-                    TAVERN_HARMONY_BASIC ? h(MobileFork, { key: owner + ":fork", sessionId: owner }) : null,
+                    TAVERN_HARMONY_BASIC ? (mode === "script" ? h("p", { className: "dsh-local-intro" }, "手机剧本局暂不支持分支。") : h(MobileFork, { key: owner + ":fork", sessionId: owner })) : null,
                     TAVERN_HARMONY_BASIC ? h(TavernConversationGenerationSettings, { key: owner + ":generation", sessionId: owner }) : null,
                     h(TavernConversationBackgroundModel, { key: owner, sessionId: owner }),
                     h("details", { className: "dsh-local-advanced" }, h("summary", null, "高级"),

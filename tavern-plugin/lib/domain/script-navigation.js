@@ -13,7 +13,7 @@ export function createScriptNavigation({ chats, readScript, scripts, isBusy, exc
   async function browse(sessionId, position) {
     const chat = await chats.forSession(sessionId)
     check(chat)
-    const script = await readScript(chat.cardPath)
+    const script = await readScript(chat.cardPath, chat)
     return { ...scripts.inspect({ script, state: chat.scriptState, request: { kind: 'browse', position } }),
       revision: chat._storageRevision, cardPath: chat.cardPath, scriptVersion: scriptToken(script) }
   }
@@ -21,7 +21,7 @@ export function createScriptNavigation({ chats, readScript, scripts, isBusy, exc
     const chat = await chats.forSession(sessionId)
     check(chat)
     return exclusive(chat.id, async () => {
-      const script = await readScript(chat.cardPath)
+      const script = await readScript(chat.cardPath, chat)
       const token = scriptToken(script)
       const saved = await chats.update(chat.id, draft => {
         check(draft)

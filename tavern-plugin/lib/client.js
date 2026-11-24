@@ -14752,9 +14752,10 @@ function createMobileConversationLibraryComponent(React, call, client) {
 		// sidebar remounts); reopening then would cover the tab the player brought forward, such as the stage.
 		const tavernSettingsTabsOpened = new Set();
 
-		function MobileOpeningForm({ form, path, openingId, userName, busy, start }) {
+		function MobileOpeningForm({ form, script, path, openingId, userName, busy, start }) {
 			const h = React.createElement;
 			const [edits, setEdits] = React.useState({});
+			const [chunk, setChunk] = React.useState("1");
 			const [preview, setPreview] = React.useState(null);
 			const [checking, setChecking] = React.useState(false);
 			const [error, setError] = React.useState("");
@@ -14763,7 +14764,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
 				? { value: option, label: option } : { value: option.value ?? option.label, label: option.label ?? String(option.value) });
 			const enabled = busy || checking;
 			function change(key, value) { setEdits(current => ({ ...current, [key]: value })); setPreview(null); }
-			const fields = form.spec.fields.map((field, index) => {
+			const fields = (form?.spec.fields || []).map((field, index) => {
 				if (field.type === "group") return h("h4", { key: index }, field.label, field.points === undefined ? null : " · 上限 " + field.points + " 点");
 				if (field.when && !Object.entries(field.when).every(([key, expected]) => {
 					if (!active.has(key)) return false;
@@ -14796,7 +14797,8 @@ function createMobileConversationLibraryComponent(React, call, client) {
 			});
 			async function review() {
 				setChecking(true); setError(""); setPreview(null);
-				const input = { digest: form.digest, values: Object.fromEntries(active) };
+				const input = { digest: form?.digest || script.digest, values: Object.fromEntries(active),
+					...(script && !form ? { chunk:Number(chunk) } : {}) };
 				try {
 					const response = await rpc("previewMobileOpening", { path, openingId, userName, ...input });
 					setPreview({ input: { ...input, review: response.review }, result: response.result });
@@ -14804,12 +14806,17 @@ function createMobileConversationLibraryComponent(React, call, client) {
 				finally { setChecking(false); }
 			}
 			return h("section", { className: "dsh-tavern-greeting-preview", "aria-label": "声明式开局设置" },
-				h("h3", null, form.spec.title || "开局设置"), form.spec.intro ? h("p", null, form.spec.intro) : null,
+				h("h3", null, form?.spec.title || "开局设置"), form?.spec.intro ? h("p", null, form.spec.intro) : null,
+				script ? h("p", null, "剧本：" + script.title + " · " + script.chunkCount + " 块") : null,
+				script && !form ? h("label", null, "剧本起点", h("input", { type:"number", min:1, max:script.chunkCount,
+					value:chunk, disabled:enabled, "aria-label":"剧本起点",
+					onChange:event => { setChunk(event.target.value); setPreview(null); } })) : null,
 				...fields, error ? h("p", { role: "alert" }, error) : null,
 				h("button", { className: "dsh-tavern-btn", disabled: enabled, onClick: review }, checking ? "正在预览…" : "预览开局设置"),
 				preview ? h("div", null,
-					h("p", null, "玩家：" + preview.result.playerName + "。开局输入仅填入草稿，不自动发送。"),
-					h("textarea", { readOnly: true, value: preview.result.message, "aria-label": "首条玩家输入预览" }),
+					h("p", null, "玩家：" + preview.result.playerName + (preview.result.mode === "script" ? " · 剧本从第 " + preview.result.chunk + " 块开始。" : " · 自由故事。")),
+					preview.result.message ? h("label", null, "开局输入仅填入草稿，不自动发送。",
+						h("textarea", { readOnly:true, value:preview.result.message, "aria-label":"首条玩家输入预览" })) : null,
 					Object.keys(preview.result.variables).length ? h("pre", null, JSON.stringify(preview.result.variables, null, 2)) : null,
 					preview.result.worldbook ? h("pre", null, JSON.stringify(preview.result.worldbook, null, 2)) : null,
 					h("button", { className: "dsh-tavern-question-primary", disabled: enabled, onClick: () => start(preview) }, "确认并开始新游戏")) : null);
@@ -15112,7 +15119,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
 							const openings = response.openings || [];
 							const selected = current.openings && current.openings[current.index];
 							const selectedIndex = selected ? openings.findIndex(function (item) { return item.id === selected.id; }) : -1;
-							return Object.assign({}, current, { preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: selectedIndex >= 0 ? selectedIndex : 0, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening });
+							return Object.assign({}, current, { preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: selectedIndex >= 0 ? selectedIndex : 0, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening, mobileScript: response.mobileScript });
 						});
 					} catch (err) { if (!stopped) setError(String(err && err.message || err)); }
 				}, 250);
@@ -15507,7 +15514,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
 					setOpeningPicker({ card: card, requestMode: requestMode, openings: [], index: 0, userName: userName, preparing: true });
 					const response = await initializeFullOpeningTemplate(await call("getCardOpenings", { previewTransport: "deferred-v1", path: card.path, userName: userName, requestMode: compatibilityAvailable && requestMode === "sillytavern" ? "sillytavern" : "dsh" }));
 					const openings = response.openings || [];
-					setOpeningPicker({ card: card, requestMode: requestMode, preparing: false, preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: 0, userName: userName, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening });
+					setOpeningPicker({ card: card, requestMode: requestMode, preparing: false, preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: 0, userName: userName, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening, mobileScript: response.mobileScript });
 				successful = true;
 				} catch (err) { setOpeningPicker(null); playPrewarmRef.current.cancel(); setError(String(err && err.message || err)); }
 				finally { if (timing) timing.finish(successful); setBusy(false); }
@@ -15861,11 +15868,11 @@ function createMobileConversationLibraryComponent(React, call, client) {
 					},
 					trustedCardMode: openingPicker.trustedCardMode
 				})) : null,
-				openingPicker.mobileOpening ? h(MobileOpeningForm, {
-					key: JSON.stringify([openingPicker.card.path, openingPicker.mobileOpening.digest, selectedOpening?.id, openingPicker.userName]),
-					form: openingPicker.mobileOpening, path: openingPicker.card.path, openingId: selectedOpening?.id || "",
+				(openingPicker.mobileOpening || openingPicker.mobileScript) ? h(MobileOpeningForm, {
+					key: JSON.stringify([openingPicker.card.path, openingPicker.mobileOpening?.digest, openingPicker.mobileScript?.digest, selectedOpening?.id, openingPicker.userName]),
+					form: openingPicker.mobileOpening, script:openingPicker.mobileScript, path: openingPicker.card.path, openingId: selectedOpening?.id || "",
 					userName: openingPicker.userName || "你", busy,
-					start: reviewed => newConversation(openingPicker.card, "story", selectedOpening?.id || "", openingPicker.userName || "你", null, reviewed)
+					start: reviewed => newConversation(openingPicker.card, reviewed.result.mode, selectedOpening?.id || "", openingPicker.userName || "你", null, reviewed)
 				}) : h("div", { className: "dsh-tavern-picker-foot", style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "24px", flexWrap: "wrap" } }, h("input", { ref: chatImportFile, type: "file", accept: ".jsonl", style: { display: "none" }, onChange: function (event) { previewChatImport(event.target.files && event.target.files[0]); event.target.value = ""; } }), h("div", { style: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "6px" } }, h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { chatImportFile.current.click(); } }, "导入 SillyTavern 聊天记录"), h("small", { style: { opacity: .7 } }, "（必须和人物卡匹配）")), h("button", { className: "dsh-tavern-question-primary", disabled: busy || openingPicker.preparing || (openingPicker.openings.length > 0 && !selectedOpening), onClick: function () { newConversation(openingPicker.card, null, selectedOpening ? selectedOpening.id : "", openingPicker.userName || "你"); } }, "开始新游戏"))
 			) : null;
 			const playPicker = h("div", { ref: openingLayoutRef, className: "dsh-tavern-card-picker", role: "dialog", "aria-modal": "true", "aria-label": openingPicker ? "游戏准备" : "选择人物卡开始游玩" }, pickerError, openingPicker ? h(React.Fragment, null, importChoice, h("div", { style: { display: importChoice ? "none" : "contents" } }, openingChoice)) : h(React.Fragment, null,
@@ -19366,7 +19373,7 @@ function MobileSystemPromptSidebarTab() {
 				} });
 			if (selectedPath) {
 				if (!card) return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" }, h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: clearCard }, "← 返回人物卡库")), loading ? h("div", { className: "dsh-tavern-empty" }, "正在读取人物卡…") : error ? h("div", { className: "dsh-tavern-dock-error" }, error, h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")) : h("div", { className: "dsh-tavern-empty" }, "人物卡读取失败", h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")));
-				return h(React.Fragment, null, error ? h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error) : null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
+				return h(React.Fragment, null, error ? h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error) : null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { key: selectedPath, view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
 			}
 			const visible = organization.visible;
 			// "@" quotes a card into the card workspace conversation; only there does it mean anything.
@@ -19446,8 +19453,45 @@ function MobileSystemPromptSidebarTab() {
 				if (value.indexOf("standalone:") === 0) return { kind: "standalone", path: value.slice(11) };
 				return null;
 			}
+			const mobileScriptView = React.useRef(null);
+			const mobileScriptLoad = React.useRef(0);
+			async function loadMobileScripts() {
+				const sequence = ++mobileScriptLoad.current;
+				const view = await call("getMobileScriptLibrary", { cardPath });
+				if (sequence !== mobileScriptLoad.current) return;
+				mobileScriptView.current = view;
+				setScript(view.binding);
+				setSelectedScriptPath(view.binding?.path || "");
+				setAvailableResources(view.scripts || []);
+				setScriptCatalogLoaded(true);
+				return view;
+			}
+			async function changeMobileScript(change, view) {
+				if (!view) throw new Error("请重新读取剧本库");
+				await tavernSubmitMobileResource({ owner:"resources", kind:"resource.scriptChange", target:{ version:view.version },
+					payload:{ ...change, cardPath, expectedPath:view.binding?.path || null } });
+				await loadMobileScripts();
+				notifyTavernDataChanged(["scripts", "cards"], "cards");
+			}
+			async function queryMobileScriptChange() {
+				setScriptBusy(true); setScriptError("");
+				try {
+					const box = tavernMobileResourceOutbox("resources");
+					const pending = await box.restore();
+					if (!pending || pending.kind !== "resource.scriptChange" || pending.payload.cardPath !== cardPath)
+						throw new Error("这张卡没有待查询的剧本操作。");
+					const recovered = (await box.recover())?.mobileResource;
+					if (recovered?.status !== "completed") throw tavernMobileResourceError(recovered, "原剧本操作待确认，未重新提交。");
+					await loadMobileScripts();
+					notifyTavernDataChanged(["scripts", "cards"], "cards");
+				} catch (cause) { setScriptError(String(cause?.message || cause)); }
+				finally { setScriptBusy(false); }
+			}
 			function loadScript() {
-				if (phoneMode) { setScript(null); setScriptError(""); return; }
+				if (phoneMode) {
+					if (props.library) void loadMobileScripts().catch(err => setScriptError(String(err?.message || err)));
+					return;
+				}
 				if (!cardPath) return;
 				call("getScriptInfo", { path: cardPath }).then(function (result) {
 					const currentScript = result.script || null;
@@ -19459,7 +19503,7 @@ function MobileSystemPromptSidebarTab() {
 			function loadScriptCatalog() {
 				if (!cardPath || scriptCatalogLoaded || scriptCatalogLoading) return;
 				setScriptCatalogLoading(true);
-				call("listResources").then(function (result) {
+				(phoneMode ? loadMobileScripts().then(view => ({ resources:view.scripts })) : call("listResources")).then(function (result) {
 					setAvailableResources(result.resources || []);
 					setScriptCatalogLoaded(true);
 					setScriptError("");
@@ -19595,6 +19639,14 @@ function MobileSystemPromptSidebarTab() {
 				if (!cardPath || !file) return;
 				setScriptBusy(true); setScriptError("");
 				try {
+					if (phoneMode) {
+						if (!/\.(txt|md)$/i.test(file.name) || file.size > 100000) throw new Error("仅支持 100 KB 以内的 TXT / Markdown");
+						const view = mobileScriptView.current;
+						const text = new TextDecoder("utf-8", { fatal:true }).decode(await file.arrayBuffer());
+						if (await askConfirm("导入《" + file.name + "》并绑定到这张卡？仅影响新局。"))
+							await changeMobileScript({ action:"importAndBind", name:file.name, text }, view);
+						return;
+					}
 					const res = await call("importScript", { cardPath: cardPath, payload: await parseTextResourceFile(file) });
 					setScript(res.script || null);
 					setSelectedScriptPath(res.script ? res.script.path : "");
@@ -19607,6 +19659,12 @@ function MobileSystemPromptSidebarTab() {
 				if (!cardPath || !selectedScriptPath) return;
 				setScriptBusy(true); setScriptError("");
 				try {
+					if (phoneMode) {
+						const view = mobileScriptView.current;
+						if (await askConfirm("绑定剧本《" + selectedScriptPath.split("/").pop() + "》？仅影响新局。"))
+							await changeMobileScript({ action:"bind", scriptPath:selectedScriptPath }, view);
+						return;
+					}
 					const res = await call("bindScript", { cardPath: cardPath, path: selectedScriptPath });
 					setScript(res.script || null);
 					notifyTavernDataChanged(["scripts", "cards"], "cards");
@@ -19614,9 +19672,11 @@ function MobileSystemPromptSidebarTab() {
 				finally { setScriptBusy(false); }
 			}
 			async function deleteScript() {
+				const view = mobileScriptView.current;
 				if (!script || !await askConfirm("解除剧本《" + (script.title || "未命名") + "》绑定？\n已有剧本会话保留，新会话将按自由故事推进。")) return;
 				setScriptBusy(true); setScriptError("");
 				try {
+					if (phoneMode) { await changeMobileScript({ action:"unbind" }, view); return; }
 					await call("deleteScript", { cardPath: cardPath });
 					setScript(null);
 					setSelectedScriptPath("");
@@ -19749,16 +19809,17 @@ function MobileSystemPromptSidebarTab() {
 			);
 			const selectableResources = availableResources.filter(function (item) { return !Array.isArray(item.boundCards) || item.boundCards.length === 0 || item.boundCards.some(function (boundCard) { return boundCard.path === cardPath; }); });
 			const scriptPanel = h("div", { className: "dsh-tavern-script-row" },
-				h("div", { className: "dsh-tavern-script-info" }, script ? h("span", null, h("b", null, "当前剧本："), script.title + " · " + script.chunkCount + " 块 · " + script.sourceChars + " 字") : h("span", null, "未绑定剧本；游玩时按自由故事推进")),
+				h("div", { className: "dsh-tavern-script-info" }, script ? h("span", null, h("b", null, "当前剧本："), script.title + (script.available === false ? " · 不兼容，可更换或解绑" : " · " + script.chunkCount + " 块 · " + script.sourceChars + " 字")) : h("span", null, "未绑定剧本；游玩时按自由故事推进")),
 				h("select", { value: selectedScriptPath, disabled: scriptBusy || scriptCatalogLoading || !scriptCatalogLoaded || !selectableResources.length, onChange: function (event) { setSelectedScriptPath(event.target.value); } }, h("option", { value: "" }, scriptCatalogLoading ? "正在读取剧本与素材库…" : "选择已有剧本"), selectableResources.map(function (item) { return h("option", { key: item.path, value: item.path }, item.title); })),
 				h("button", { className: script ? "dsh-tavern-script-file" : "dsh-tavern-script-primary", disabled: scriptBusy || !selectedScriptPath || !!(script && script.path === selectedScriptPath), onClick: bindSelectedScript }, script ? "更换绑定" : "绑定"),
-				h("input", { ref: scriptFileRef, type: "file", accept: ".txt,.md,.epub,text/plain,text/markdown,application/epub+zip", style: { display: "none" }, onChange: function (e) { const f = e.target.files && e.target.files[0]; if (f) importScriptFile(f); e.target.value = ""; } }),
-				h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy, onClick: function () { scriptFileRef.current && scriptFileRef.current.click(); } }, "导入新剧本并绑定"),
-				script ? h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy, onClick: deleteScript }, "解绑") : null
+				h("input", { ref: scriptFileRef, type: "file", accept: phoneMode ? ".txt,.md" : ".txt,.md,.epub,text/plain,text/markdown,application/epub+zip", style: { display: "none" }, onChange: function (e) { const f = e.target.files && e.target.files[0]; if (f) importScriptFile(f); e.target.value = ""; } }),
+				h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy || (phoneMode && !scriptCatalogLoaded), onClick: function () { scriptFileRef.current && scriptFileRef.current.click(); } }, "导入新剧本并绑定"),
+				script ? h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy, onClick: deleteScript }, "解绑") : null,
+				phoneMode ? h("button", { className: "dsh-tavern-script-file", disabled: scriptBusy, onClick: queryMobileScriptChange }, "查询上次剧本操作") : null
 			);
 			const scriptHero = h("details", { className: "dsh-tavern-script-hero", onToggle: function (event) { if (event.currentTarget.open) loadScriptCatalog(); } },
 				h("summary", { className: "dsh-tavern-script-hero-title" }, script ? ("剧本模式 · " + script.title) : "剧本模式 · 未绑定"),
-				h("div", { className: "dsh-tavern-script-hero-help" }, "绑定剧本后，新开的游玩对话会自动进入剧本模式。Agent 按剧情进度分段读取当前片段并围绕它续写，每轮完成后推进阅读位置；不会一次载入整本剧本，也不要求玩家照原文行动。更换或解绑会影响所有使用这张人物卡的剧本对话。"),
+				h("div", { className: "dsh-tavern-script-hero-help" }, phoneMode ? "绑定、更换或解绑仅影响新开的游戏。现有剧本局保留开局时的文本快照。" : "绑定剧本后，新开的游玩对话会自动进入剧本模式。Agent 按剧情进度分段读取当前片段并围绕它续写，每轮完成后推进阅读位置；不会一次载入整本剧本，也不要求玩家照原文行动。更换或解绑会影响所有使用这张人物卡的剧本对话。"),
 				scriptPanel,
 				scriptError ? h("div", { className: "dsh-card-error" }, scriptError) : null
 			);
@@ -19802,7 +19863,7 @@ function MobileSystemPromptSidebarTab() {
 				),
 				props.organizationSettings,
 				phoneMode && props.library ? h(MobileCardCompatibility, { key: cardPath, path: cardPath }) : null,
-				scriptHero,
+				(!phoneMode || props.library) ? scriptHero : null,
 				h("div", { className: "dsh-tavern-card-fields" },
 					h("details", { ref: worldBookDetailsRef, open: true, className: "dsh-tavern-card-advanced dsh-tavern-card-worldbook", onToggle: function (event) { if (event.currentTarget.open) loadWorldBookCatalog(); } }, h("summary", null, "世界书 · " + boundWorldBooks.length + " 本"), worldBookPanel),
 					h("details", { className: "dsh-tavern-card-advanced", open: true }, h("summary", null, "基本信息"), F("name", "角色名称"), F("tags", "标签"), F("description", "角色描述", true), F("personality", "性格"), F("scenario", "场景设定"), F("first_mes", "开场白", true), F("alternate_greetings", "备选开场白（--- 分隔）"), F("system_prompt", "系统提示"), F("post_history_instructions", "历史后指令"), F("mes_example", "对话示例", true), F("creator_notes", "创作者备注")),
@@ -20642,7 +20703,9 @@ function createMobileForkComponent(React, call, storage) {
                 // The header only needs session membership. Building a complete
                 // Tavern view here delays the button behind templates and history.
                 const owner = props.sessions.subagentAddress(props.sessionId)?.parentSessionId || props.sessionId;
-                const available = Boolean(useTavernSessionMode(owner));
+                const mode = useTavernSessionMode(owner);
+                const available = Boolean(mode);
+                const canExportSave = !TAVERN_HARMONY_BASIC || mode !== "script";
                 const [busy, setBusy] = React.useState(false);
                 const [open, setOpen] = React.useState(false);
                 const root = React.useRef(null);
@@ -20714,7 +20777,7 @@ function createMobileForkComponent(React, call, storage) {
                         React.createElement("svg", { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, React.createElement("path", { d: "M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" })),
                         React.createElement("span", { className: "dsh-tavern-header-action-label" }, busy ? "导出中…" : "导出")),
                     React.createElement("div", { className: "dsh-tavern-more-menu", role: "menu", "aria-label": "导出", hidden: !open, onClick: function (event) { if (event.target.closest("button:not(:disabled)")) setOpen(false); } },
-                        React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出这一局的存档，可在其他电脑的酒馆里导入继续玩", onClick: exportSave }, "导出可恢复存档"),
+                        React.createElement("button", { type: "button", role: "menuitem", disabled: busy || !canExportSave, title: canExportSave ? "导出这一局的存档，可在其他电脑的酒馆里导入继续玩" : "手机剧本局暂不支持可恢复存档", onClick: exportSave }, canExportSave ? "导出可恢复存档" : "剧本局暂不支持可恢复存档"),
                         React.createElement("button", { type: "button", role: "menuitem", "data-tavern-log-export": "", disabled: busy, "aria-label": "日志", title: "下载 Session、MVU、生图与更新日志；含私人剧情，分享前请检查隐私", onClick: exportLogs }, "日志（用于排查错误）"),
                         React.createElement("button", { type: "button", role: "menuitem", disabled: busy, title: "导出玩家与角色正文的 Markdown；有配图时连同图片打包为 zip", onClick: exportText }, "故事正文")
                     ));
@@ -21329,11 +21392,17 @@ function createMobileForkComponent(React, call, storage) {
 							h("button", { className: "dsh-tavern-debug-open", disabled: debugBusy || !latestDebugTurn, onClick: openDebugger }, debugBusy ? "正在打开卡片 Agent…" : "交给卡片 Agent 调试")
 						)
 					),
-                    view.mode === "script" && view.scriptProgress ? h(ScriptNavigation, {
+                    view.mode === "script" && view.scriptProgress ? (TAVERN_HARMONY_BASIC
+                        ? h("section", { className: "dsh-tavern-status-section" },
+                            h("div", { className: "dsh-tavern-status-label" }, "剧本进度"),
+                            h("p", { className: "dsh-tavern-settings-desc" },
+                                view.scriptProgress.cursor >= view.scriptProgress.totalChunks ? "剧本已结束" :
+                                "下一轮从第 " + (view.scriptProgress.cursor + 1) + " / " + view.scriptProgress.totalChunks + " 块继续。"))
+                        : h(ScriptNavigation, {
                         sessionId: props.sessionId, cursor: view.scriptProgress.cursor, total: view.scriptProgress.totalChunks, chunkSize: view.scriptProgress.chunkSize,
                         busy: running || view.activity?.busy || view.regenInProgress
-                    }) : null,
-					h("section", { className: "dsh-tavern-status-section dsh-tavern-guide-section" },
+                    })) : null,
+					TAVERN_HARMONY_BASIC && view.mode === "script" ? null : h("section", { className: "dsh-tavern-status-section dsh-tavern-guide-section" },
 						h("div", { className: "dsh-tavern-status-label" }, "Guide", h("span", { className: "dsh-tavern-guide-caption" }, (view.guides || []).length + " 条")),
                         h("p", { className: "dsh-tavern-settings-desc" }, "Guide 是本局持续生效的要求，会同时注入前台（正文）和后台（候选、变量结算），可用来引导剧情走向、文风和数值尺度。"),
                         h("details", { className: "dsh-tavern-guide-destinations" },
@@ -22075,7 +22144,7 @@ function createMobileForkComponent(React, call, storage) {
                         h(UserPreferenceProfileTab, { key: owner + ":profile", scope: { sessionId: owner }, conversationOnly: true }),
                         h(TavernStatusBarSetting, { key: owner + ":status", sessionId: owner })),
                     TAVERN_HARMONY_BASIC ? h(MobileHistoryReader, { key: owner + ":history", sessionId: owner }) : null,
-                    TAVERN_HARMONY_BASIC ? h(MobileFork, { key: owner + ":fork", sessionId: owner }) : null,
+                    TAVERN_HARMONY_BASIC ? (mode === "script" ? h("p", { className: "dsh-local-intro" }, "手机剧本局暂不支持分支。") : h(MobileFork, { key: owner + ":fork", sessionId: owner })) : null,
                     TAVERN_HARMONY_BASIC ? h(TavernConversationGenerationSettings, { key: owner + ":generation", sessionId: owner }) : null,
                     h(TavernConversationBackgroundModel, { key: owner, sessionId: owner }),
                     h("details", { className: "dsh-local-advanced" }, h("summary", null, "高级"),

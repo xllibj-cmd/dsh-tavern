@@ -348,3 +348,23 @@ test('空白制卡中断后，原件、工作卡和同一证明一起恢复，�
     restarted.importCard({ name: 'test.json' }, { name: 'test', description: 'overwrite' }, { creationName: 'test' })), { code: 'MOBILE_RESOURCE_NAME_TAKEN' })
   assert.equal((await restarted.readCard(proof.path)).description, 'working')
 })
+
+test('导入并绑剧本中断后恢复原件、工作版、绑定与原操作证明', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mobile-script-binding-crash-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const base = createFileResourceStore({ dataRoot:root })
+  const cardPath = await base.importCard({ name:'card.json' }, { name:'card' })
+  const request = { requestId:'script-import-crash', hash:'e'.repeat(64), kind:'resource.scriptChange' }
+  const broken = createFileResourceStore({ dataRoot:root, mutationFault({ journal, index }) {
+    if (journal.label.startsWith('mobile-script:') && index === 2) throw Object.assign(new Error('power loss'), { code:'DSH_TAVERN_SIMULATED_CRASH' })
+  } })
+  const payload = { action:'importAndBind', cardPath, expectedPath:null, name:'chapter.md', text:'第一章\r\n入口。' }
+  await assert.rejects(broken.withOperationReceipt(request, () => broken.changeMobileScript(payload)), /power loss/)
+  const resumed = createFileResourceStore({ dataRoot:root })
+  const proof = await resumed.readOperationReceipt(request.requestId)
+  assert.deepEqual(proof.result,{ action:'importAndBind', cardPath, scriptPath:'materials/chapter.md' })
+  assert.equal(await resumed.scriptForCard(cardPath),'materials/chapter.md')
+  assert.equal(await resumed.readText('materials/chapter.md'),'第一章\n入口。')
+  assert.equal(await readFile(path.join(root,'originals/materials/chapter.md'),'utf8'),payload.text)
+  assert.deepEqual(await resumed.withOperationReceipt(request, () => resumed.changeMobileScript(payload)),proof.result)
+})

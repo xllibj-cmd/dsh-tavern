@@ -202,7 +202,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
         participants: {}
       }
       if ((chat.mode || 'story') === 'script') {
-        const script = await readScript(chat.cardPath)
+        const script = await readScript(chat.cardPath, chat)
         if (script === undefined || !Array.isArray(script.chunks)) throw new Error('剧本文件不存在，无法重新生成正文')
         const revision = before.scriptRevision && typeof before.scriptRevision === 'object' ? before.scriptRevision : null
         const reference = rollbackCommit && rollbackCommit.scriptReference && typeof rollbackCommit.scriptReference === 'object' ? rollbackCommit.scriptReference : null
@@ -695,7 +695,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
       participants: {}
     }
     if (mode === 'script' && storyTimeline.inspect({ chat }).checkpointCount === 0) {
-      const script = await readScript(chat.cardPath)
+      const script = await readScript(chat.cardPath, chat)
       if (script === undefined || !Array.isArray(script.chunks)) throw new Error('剧本文件不存在，无法回退剧本状态')
       const revision = before !== null && before.scriptRevision !== null && typeof before.scriptRevision === 'object'
         ? before.scriptRevision

@@ -36,7 +36,7 @@ test('准入仅开放声明式字段；拒绝作者 HTML、越界点路径及原
     spec => { spec.template = '<form></form>' },
     spec => { spec.fields[1].variable = '__proto__.danger' },
     spec => { spec.fields[1].variables = { route: JSON.parse('{"constructor":{"prototype":{}}}') } },
-    spec => { spec.fields[1].options[0].scriptStart = {chunk:2} }
+    spec => { spec.fields[1].options[0].scriptStart = {chunk:0} }
   ]) {
     const next = structuredClone(card)
     modify(next.extensions.dsh_tavern.openingSetup)

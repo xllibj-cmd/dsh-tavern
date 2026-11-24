@@ -382,7 +382,7 @@ export function createTurnOrchestrator(options) {
     let scriptReference = null
 
     if (mode === 'script') {
-      const script = await store.readScript(cardPath)
+      const script = await store.readScript(cardPath, chat)
       if (script === undefined || !Array.isArray(script.chunks) || script.chunks.length === 0) throw new Error('剧本文件不存在，请重新为人物卡导入剧本')
       const existing = chat.scriptState && chat.scriptState.prepared
       if (existing !== null && existing !== undefined && Number(existing.nativeTurn) !== turn) {
@@ -783,7 +783,7 @@ export function createTurnOrchestrator(options) {
     let scriptReference = null
     let playScript = null
     if (mode === 'script') {
-      playScript = await store.readScript(cardPathOf(chat))
+      playScript = await store.readScript(cardPathOf(chat), chat)
       if (playScript === undefined || !Array.isArray(playScript.chunks) || playScript.chunks.length === 0) throw new Error('剧本文件不存在，请重新为人物卡导入剧本')
     }
     const completed = timeline.complete({
@@ -876,7 +876,7 @@ export function createTurnOrchestrator(options) {
         changed = true
       }
       if ((chat.mode || 'story') === 'script' && chat.scriptState && chat.scriptState.prepared && Number(chat.scriptState.prepared.nativeTurn) === turn) {
-        const script = await store.readScript(cardPathOf(chat))
+        const script = await store.readScript(cardPathOf(chat), chat)
         if (script !== undefined && Array.isArray(script.chunks)) {
           chat.scriptState = scripts.transition({ script, state: chat.scriptState, event: { kind: 'restore', revision: null, reference: chat.scriptState.prepared } }).state
           changed = true

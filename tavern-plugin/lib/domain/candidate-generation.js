@@ -311,7 +311,7 @@ export function createCandidateGenerator(options) {
     let script = null
     let scriptWindow = null
     if (scriptMode) {
-      script = scriptForState(await store.readScript(cardPath), chat.scriptState)
+      script = scriptForState(await store.readScript(cardPath, chat), chat.scriptState)
       if (script === undefined || !Array.isArray(script.chunks) || script.chunks.length === 0) throw new Error('剧本文件不存在，请重新为人物卡导入剧本')
       scriptWindow = scripts.inspect({ script, state: chat.scriptState, request: { kind: 'choice' } })
     }

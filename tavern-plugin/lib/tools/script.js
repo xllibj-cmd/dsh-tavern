@@ -58,7 +58,7 @@ export function registerScriptTool({
       const requestedPath = str(args.path).trim()
       const resourcePath = mode === 'card' && requestedPath !== '' ? requestedPath : str(chat.cardPath)
       if (resourcePath === '') return { found: false, message: '当前工作台尚未指定人物卡或剧本。', title: '', totalChunks: 0, from: 0, to: 0, cursor: 0, chunks: [] }
-      const script = await readScript(resourcePath)
+      const script = await readScript(resourcePath, mode === 'script' ? chat : undefined)
       if (script === undefined || !Array.isArray(script.chunks) || script.chunks.length === 0) return { found: false, message: '当前人物卡没有绑定剧本。', title: '', totalChunks: 0, from: 0, to: 0, cursor: 0, chunks: [] }
       const windowResult = scriptContinuity.inspect({
         script,

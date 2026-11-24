@@ -5,7 +5,8 @@ import { inspectWorldBookDocument, updateWorldBookDocument } from './worldbook-r
 
 function parseOpeningScriptStart(value) {
   if (plain(value) && Object.keys(value).length === 1 && value.mode === 'story') return { mode:'story' }
-  fail('手机暂未迁移按剧本块开始')
+  if (plain(value) && Object.keys(value).length === 1 && Number.isSafeInteger(value.chunk) && value.chunk >= 1) return { chunk:value.chunk }
+  fail('剧本起点须为从 1 开始的块号或自由故事')
 }
 
 const KEY = /^[a-z][a-z0-9_]{0,31}$/

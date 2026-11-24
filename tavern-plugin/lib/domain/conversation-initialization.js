@@ -92,7 +92,7 @@ export function createConversationInitialization(options) {
     const card = str(cardPath) === '' && requestedMode === 'card' ? null : await cards.read(cardPath)
     if (card === undefined) throw new Error('人物卡不存在: ' + cardPath)
     // 游玩模式内部仍是 story/script 两类：人物卡已绑定剧本时必须走剧本（script）。
-    const script = card === null ? undefined : await cards.script(cardPath)
+    const script = card === null || preparation?.mobileStoryOnly ? undefined : preparation?.mobileScript || await cards.script(cardPath)
     const hasScript = script !== undefined && Array.isArray(script.chunks) && script.chunks.length > 0
     let chatMode = requestedMode
     if (chatMode === null || mode === 'play') chatMode = hasScript ? 'script' : 'story'
@@ -188,7 +188,8 @@ export function createConversationInitialization(options) {
     chat.openingText = greeting
     chat.presentationWarnings = openingProjection.warnings
     if (chat.mode === 'script') {
-      chat.scriptState = scriptContinuity.startAligned(script, greeting, card.script_start)
+      chat.scriptState = scriptContinuity.startAligned(script, greeting, preparation?.mobileScriptCursor ?? card.script_start)
+      if (preparation?.mobileScriptSnapshot) chat.mobileScriptSnapshot = structuredClone(preparation.mobileScriptSnapshot)
     }
     if (typeof sessionId === 'string') chat.sessionId = sessionId
     if (greeting !== '') chat.messages.push(bindSceneWorldbook(Object.assign({

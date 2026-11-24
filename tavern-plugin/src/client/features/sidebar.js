@@ -9,9 +9,10 @@
 		// sidebar remounts); reopening then would cover the tab the player brought forward, such as the stage.
 		const tavernSettingsTabsOpened = new Set();
 
-		function MobileOpeningForm({ form, path, openingId, userName, busy, start }) {
+		function MobileOpeningForm({ form, script, path, openingId, userName, busy, start }) {
 			const h = React.createElement;
 			const [edits, setEdits] = React.useState({});
+			const [chunk, setChunk] = React.useState("1");
 			const [preview, setPreview] = React.useState(null);
 			const [checking, setChecking] = React.useState(false);
 			const [error, setError] = React.useState("");
@@ -20,7 +21,7 @@
 				? { value: option, label: option } : { value: option.value ?? option.label, label: option.label ?? String(option.value) });
 			const enabled = busy || checking;
 			function change(key, value) { setEdits(current => ({ ...current, [key]: value })); setPreview(null); }
-			const fields = form.spec.fields.map((field, index) => {
+			const fields = (form?.spec.fields || []).map((field, index) => {
 				if (field.type === "group") return h("h4", { key: index }, field.label, field.points === undefined ? null : " · 上限 " + field.points + " 点");
 				if (field.when && !Object.entries(field.when).every(([key, expected]) => {
 					if (!active.has(key)) return false;
@@ -53,7 +54,8 @@
 			});
 			async function review() {
 				setChecking(true); setError(""); setPreview(null);
-				const input = { digest: form.digest, values: Object.fromEntries(active) };
+				const input = { digest: form?.digest || script.digest, values: Object.fromEntries(active),
+					...(script && !form ? { chunk:Number(chunk) } : {}) };
 				try {
 					const response = await rpc("previewMobileOpening", { path, openingId, userName, ...input });
 					setPreview({ input: { ...input, review: response.review }, result: response.result });
@@ -61,12 +63,17 @@
 				finally { setChecking(false); }
 			}
 			return h("section", { className: "dsh-tavern-greeting-preview", "aria-label": "声明式开局设置" },
-				h("h3", null, form.spec.title || "开局设置"), form.spec.intro ? h("p", null, form.spec.intro) : null,
+				h("h3", null, form?.spec.title || "开局设置"), form?.spec.intro ? h("p", null, form.spec.intro) : null,
+				script ? h("p", null, "剧本：" + script.title + " · " + script.chunkCount + " 块") : null,
+				script && !form ? h("label", null, "剧本起点", h("input", { type:"number", min:1, max:script.chunkCount,
+					value:chunk, disabled:enabled, "aria-label":"剧本起点",
+					onChange:event => { setChunk(event.target.value); setPreview(null); } })) : null,
 				...fields, error ? h("p", { role: "alert" }, error) : null,
 				h("button", { className: "dsh-tavern-btn", disabled: enabled, onClick: review }, checking ? "正在预览…" : "预览开局设置"),
 				preview ? h("div", null,
-					h("p", null, "玩家：" + preview.result.playerName + "。开局输入仅填入草稿，不自动发送。"),
-					h("textarea", { readOnly: true, value: preview.result.message, "aria-label": "首条玩家输入预览" }),
+					h("p", null, "玩家：" + preview.result.playerName + (preview.result.mode === "script" ? " · 剧本从第 " + preview.result.chunk + " 块开始。" : " · 自由故事。")),
+					preview.result.message ? h("label", null, "开局输入仅填入草稿，不自动发送。",
+						h("textarea", { readOnly:true, value:preview.result.message, "aria-label":"首条玩家输入预览" })) : null,
 					Object.keys(preview.result.variables).length ? h("pre", null, JSON.stringify(preview.result.variables, null, 2)) : null,
 					preview.result.worldbook ? h("pre", null, JSON.stringify(preview.result.worldbook, null, 2)) : null,
 					h("button", { className: "dsh-tavern-question-primary", disabled: enabled, onClick: () => start(preview) }, "确认并开始新游戏")) : null);
@@ -369,7 +376,7 @@
 							const openings = response.openings || [];
 							const selected = current.openings && current.openings[current.index];
 							const selectedIndex = selected ? openings.findIndex(function (item) { return item.id === selected.id; }) : -1;
-							return Object.assign({}, current, { preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: selectedIndex >= 0 ? selectedIndex : 0, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening });
+							return Object.assign({}, current, { preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: selectedIndex >= 0 ? selectedIndex : 0, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening, mobileScript: response.mobileScript });
 						});
 					} catch (err) { if (!stopped) setError(String(err && err.message || err)); }
 				}, 250);
@@ -764,7 +771,7 @@
 					setOpeningPicker({ card: card, requestMode: requestMode, openings: [], index: 0, userName: userName, preparing: true });
 					const response = await initializeFullOpeningTemplate(await call("getCardOpenings", { previewTransport: "deferred-v1", path: card.path, userName: userName, requestMode: compatibilityAvailable && requestMode === "sillytavern" ? "sillytavern" : "dsh" }));
 					const openings = response.openings || [];
-					setOpeningPicker({ card: card, requestMode: requestMode, preparing: false, preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: 0, userName: userName, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening });
+					setOpeningPicker({ card: card, requestMode: requestMode, preparing: false, preparedKey: preparedKey, preparationId: response.preparationId || "", openings: openings, index: 0, userName: userName, trustedCardMode: response.trustedCardMode, mobileOpening: response.mobileOpening, mobileScript: response.mobileScript });
 				successful = true;
 				} catch (err) { setOpeningPicker(null); playPrewarmRef.current.cancel(); setError(String(err && err.message || err)); }
 				finally { if (timing) timing.finish(successful); setBusy(false); }
@@ -1118,11 +1125,11 @@
 					},
 					trustedCardMode: openingPicker.trustedCardMode
 				})) : null,
-				openingPicker.mobileOpening ? h(MobileOpeningForm, {
-					key: JSON.stringify([openingPicker.card.path, openingPicker.mobileOpening.digest, selectedOpening?.id, openingPicker.userName]),
-					form: openingPicker.mobileOpening, path: openingPicker.card.path, openingId: selectedOpening?.id || "",
+				(openingPicker.mobileOpening || openingPicker.mobileScript) ? h(MobileOpeningForm, {
+					key: JSON.stringify([openingPicker.card.path, openingPicker.mobileOpening?.digest, openingPicker.mobileScript?.digest, selectedOpening?.id, openingPicker.userName]),
+					form: openingPicker.mobileOpening, script:openingPicker.mobileScript, path: openingPicker.card.path, openingId: selectedOpening?.id || "",
 					userName: openingPicker.userName || "你", busy,
-					start: reviewed => newConversation(openingPicker.card, "story", selectedOpening?.id || "", openingPicker.userName || "你", null, reviewed)
+					start: reviewed => newConversation(openingPicker.card, reviewed.result.mode, selectedOpening?.id || "", openingPicker.userName || "你", null, reviewed)
 				}) : h("div", { className: "dsh-tavern-picker-foot", style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "24px", flexWrap: "wrap" } }, h("input", { ref: chatImportFile, type: "file", accept: ".jsonl", style: { display: "none" }, onChange: function (event) { previewChatImport(event.target.files && event.target.files[0]); event.target.value = ""; } }), h("div", { style: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "6px" } }, h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { chatImportFile.current.click(); } }, "导入 SillyTavern 聊天记录"), h("small", { style: { opacity: .7 } }, "（必须和人物卡匹配）")), h("button", { className: "dsh-tavern-question-primary", disabled: busy || openingPicker.preparing || (openingPicker.openings.length > 0 && !selectedOpening), onClick: function () { newConversation(openingPicker.card, null, selectedOpening ? selectedOpening.id : "", openingPicker.userName || "你"); } }, "开始新游戏"))
 			) : null;
 			const playPicker = h("div", { ref: openingLayoutRef, className: "dsh-tavern-card-picker", role: "dialog", "aria-modal": "true", "aria-label": openingPicker ? "游戏准备" : "选择人物卡开始游玩" }, pickerError, openingPicker ? h(React.Fragment, null, importChoice, h("div", { style: { display: importChoice ? "none" : "contents" } }, openingChoice)) : h(React.Fragment, null,
