@@ -191,8 +191,11 @@ struct Index {
       || value === '.webp' || value === '.gif' || value === '.bmp' || value === 'image/jpeg'
       || value === 'image/webp' || value === 'image/gif' || value === 'image/bmp');
     const wantsSave = accepted.some(value => value === '.dshsave');
+    const wantsText = accepted.length > 0 && accepted.every(value => value === '.txt' || value === '.md');
     const suffixFilters: Array<string> = [];
-    if (wantsSave && !wantsJson && !wantsPng) {
+    if (wantsText) {
+      suffixFilters.push('制卡文本素材|.txt,.md');
+    } else if (wantsSave && !wantsJson && !wantsPng) {
       suffixFilters.push('DSH可恢复存档|.dshsave');
     } else if (wantsJson && wantsPng) {
       suffixFilters.push('角色卡或世界书|.json,.png');

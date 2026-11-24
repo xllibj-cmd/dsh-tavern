@@ -375,3 +375,25 @@ test('长期资源请求身份不裁剪，旧请求不会因新保存而再次�
   assert.deepEqual(await h.service.commit(first), firstResult)
   assert.equal(h.cards.get('cards/lin.json').description, 'edit-69')
 })
+
+test('手机空白制卡仅提交已审阅的静态字段，重复请求不再创建', async t => {
+  const h = await fixture(t)
+  let writes = 0
+  h.deps.createCard = async fields => {
+    writes++
+    return { path: 'cards/渡口.json', card: fields }
+  }
+  const service = h.make()
+  t.after(() => service.close())
+  const request = { requestId: 'create-card-1', kind: 'resource.cardCreate', target: { version: 0 },
+    payload: { fields: { name: '渡口', description: '河上的守灯人', first_mes: '有客到了。' } } }
+  const saved = await service.commit(request)
+  assert.equal(saved.result.path, 'cards/渡口.json')
+  assert.deepEqual(await service.query('resources', request.requestId), saved)
+  assert.deepEqual(await service.commit(request), saved)
+  assert.equal(writes, 1)
+  await assert.rejects(service.commit({ ...request, requestId: 'too-late' }), { code: 'MOBILE_RESOURCE_STALE' })
+  await assert.rejects(service.commit({ ...request, requestId: 'dynamic', target: { version: 1 },
+    payload: { fields: { name: '另一张卡', first_mes: '<% template %>' } } }), { code: 'MOBILE_RESOURCE_INVALID' })
+  assert.equal(writes, 1)
+})

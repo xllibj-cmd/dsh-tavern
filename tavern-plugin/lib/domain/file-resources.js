@@ -153,12 +153,12 @@ export function createFileResourceStore(options = {}) {
     if (receipt && (receipt.schema !== 1 || receipt.requestId !== operation.requestId || receipt.hash !== operation.hash || receipt.kind !== operation.kind)) throw conflict()
     return receipt
   }
-  async function stageOperationReceipt(plan, relative) {
+  async function stageOperationReceipt(plan, relative, result) {
     const operation = operationScope.getStore()
     if (!operation) return
     const receipt = await currentOperationReceipt()
     if (receipt && receipt.path !== relative) throw conflict()
-    await plan.write(operationPath(operation.requestId), JSON.stringify({ schema: 1, requestId: operation.requestId, hash: operation.hash, kind: operation.kind, path: relative }))
+    await plan.write(operationPath(operation.requestId), JSON.stringify({ schema: 1, requestId: operation.requestId, hash: operation.hash, kind: operation.kind, path: relative, ...(result === undefined ? {} : { result }) }))
   }
   async function readOperationReceipt(requestId) {
     // Never depend on startup/directory initialization being re-run: the same
@@ -626,7 +626,25 @@ export function createFileResourceStore(options = {}) {
       : (typeof (payload && payload.text) === 'string' ? payload.text : JSON.stringify(card, null, 2))
     const saved = clone(card)
     delete saved.id
-    await writeNew(absolute('cards/' + originalName, true), originalData)
+    const originalPath = absolute('cards/' + originalName, true)
+    if (operationScope.getStore()?.kind === 'resource.cardCreate') {
+      const previous = await currentOperationReceipt()
+      if (previous) {
+        if (previous.path !== relative || previous.result?.name !== options.creationName) throw conflict()
+        return relative
+      }
+      if (typeof options.creationName !== 'string' || !options.creationName) throw new Error('缺少持久建卡结果')
+      await mutations.run('create-card:' + relative, async plan => {
+        if (await exists(absolute(relative)) || await originalCardName(relative) !== null) {
+          throw Object.assign(new Error('同名人物卡已存在，请使用新名称'), { code: 'MOBILE_RESOURCE_NAME_TAKEN' })
+        }
+        await plan.write(originalPath, originalData)
+        await plan.write(absolute(relative), JSON.stringify(saved, null, 2))
+        await stageOperationReceipt(plan, relative, { mode: 'create', path: relative, name: options.creationName, created: true })
+      })
+      return relative
+    }
+    await writeNew(originalPath, originalData)
     try { await writeNew(absolute(relative), JSON.stringify(saved, null, 2)) } catch (error) { await rm(absolute('cards/' + originalName, true), { force: true }); throw error }
     return relative
   }

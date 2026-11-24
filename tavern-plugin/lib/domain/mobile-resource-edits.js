@@ -40,7 +40,7 @@ function resourcePath(value) {
 const CARD_FIELDS = Object.freeze(['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes','tags'])
 const WORLD_BOOK_UPDATE_FIELDS = Object.freeze(['name','description','scanDepth','tokenBudget','recursiveScanning','operations'])
 const WORLD_BOOK_ENTRY_FIELDS = Object.freeze(WORLD_BOOK_PATCH_FIELDS)
-const KINDS = new Set(['resource.cardSave','resource.worldbookSave','resource.presetImport','resource.presetSave','resource.applyToGame','resource.cardOrganize','resource.cardRename','resource.cardDelete'])
+const KINDS = new Set(['resource.cardCreate','resource.cardSave','resource.worldbookSave','resource.presetImport','resource.presetSave','resource.applyToGame','resource.cardOrganize','resource.cardRename','resource.cardDelete'])
 
 
 function cardPatchOf(raw) {
@@ -58,6 +58,14 @@ function cardPatchOf(raw) {
   } else patch[field] = text(value, 200000)
  }
  return patch
+}
+export function validateMobileCardDraft(raw) {
+ keys(raw, ['name','description','first_mes'])
+ const fields = cardPatchOf(raw)
+ if (!fields.name || !fields.first_mes?.trim() || (fields.description || '').length > 30000 || fields.first_mes.length > 30000) invalid()
+ if (fields.name.includes('..') || /[<>:"/\\|?*\u0000-\u001f]/.test(fields.name) || /[. ]$/.test(fields.name) || Buffer.byteLength(fields.name) > 240) invalid()
+ try { capabilities.assertContent(fields) } catch { invalid() }
+ return fields
 }
 function locatorOf(raw) {
  keys(raw, ['kind','path','cardPath'])
@@ -128,7 +136,11 @@ function requestOf(raw) {
  const kind = request.kind, target = request.target ?? {}, payload = request.payload ?? {}
  if (kind === 'resource.applyToGame') applyTargetOf(target)
  else { keys(target, ['version']); integer(target.version) }
- if (kind === 'resource.cardSave') {
+ if (kind === 'resource.cardCreate') {
+  keys(payload, ['fields'])
+  keys(payload.fields, ['name','description','first_mes'])
+  payload.fields = cardPatchOf(payload.fields)
+ } else if (kind === 'resource.cardSave') {
   keys(payload, ['mode','sourcePath','expectedDigest','patch'])
   if (!['copy','original'].includes(payload.mode)) invalid()
   payload.sourcePath = resourcePath(payload.sourcePath); payload.expectedDigest = digest(payload.expectedDigest)
@@ -226,7 +238,7 @@ function bookEntryChanges(before, after) {
  * same atomic update, library journals persist operation intent separately; interrupted effects require reconciliation).
  * Digests bind the reviewed resource and the reviewed game target; a stale target
  * never silently merges. No body text is ever globally searched or replaced. */
-export function createMobileResourceEdits({ store, readCard, updateCard, importCard, readWorldBook, updateWorldBook, importWorldBook,
+export function createMobileResourceEdits({ store, readCard, updateCard, importCard, createCard, readWorldBook, updateWorldBook, importWorldBook,
  readPreset, writePreset, importPreset, preparePresetEdit, readPresetUpload,
  chatForSession, updateChat, libraryEffect = (_plan, work) => work(), recoverLibraryEffect = async () => null, synchronize = async () => {}, exclusive = async (_owner, work) => work(), applyCardReplacement, cardManagement = null, now = Date.now }) {
  for (const name of ['readJson','writeJson','updateJson']) {
@@ -504,6 +516,10 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
       if (request.kind === 'resource.cardOrganize' || request.kind === 'resource.cardRename' || request.kind === 'resource.cardDelete') {
        if (!cardManagement) throw error('MOBILE_RESOURCE_DEPS')
        return cardManagement.execute({ requestId: id, hash, payload: request.payload })
+      }
+      if (request.kind === 'resource.cardCreate') {
+       if (!createCard) throw error('MOBILE_RESOURCE_DEPS')
+       return createCard(validateMobileCardDraft(request.payload.fields))
       }
       if (request.kind === 'resource.cardSave') return cardSave({ request, hash })
      if (request.kind === 'resource.presetImport') return presetImport({ request, hash })

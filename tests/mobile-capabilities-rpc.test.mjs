@@ -764,3 +764,42 @@ test('phone path reuse, new starts and native input wait for the owned graph pro
   assert.deepEqual(after.find(c=>c.path==='cards/guarded-new.json').chatIds,[originalChat]);
 `, undefined, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
   `{hostServices:{sessionController:{prompt:async()=>{globalThis.nativeGraphPromptCalls++;return {accepted:true};}},sessions:(()=>{const map=new Map();return {get:id=>{if(!['graph-old','graph-new'].includes(id))return undefined;if(!map.has(id)){const events=[];map.set(id,{id,header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}});}return map.get(id);},flush:async()=>{}};})()}}`, cardManagementSeams));
+
+test('real phone blank-card publish is queryable, non-overwriting and immediately playable', () => profile(`
+  const { version } = await host.rpc('getMobileCardManagement',{});
+  const request = { requestId:'phone-card-create-real', kind:'resource.cardCreate', target:{version},
+    payload:{fields:{name:'Gatekeeper',description:'A synthetic draft',first_mes:'The gate opens.'}} };
+  const first = await host.rpc('submitMobileResourceEdit',{request});
+  assert.equal(first.status,'completed');
+  assert.equal(first.result.path,'cards/Gatekeeper.json');
+  assert.deepEqual(await host.rpc('queryMobileResourceEdit',{requestId:request.requestId}),first);
+  assert.deepEqual(await host.rpc('submitMobileResourceEdit',{request}),first);
+  const duplicate = { ...request, requestId:'phone-card-create-duplicate', target:{version:first.targetVersion} };
+  await assert.rejects(host.rpc('submitMobileResourceEdit',{request:duplicate}),/MOBILE_RESOURCE_NAME_TAKEN|同名/);
+  assert.equal((await host.rpc('queryMobileResourceEdit',{requestId:duplicate.requestId})).status,'failed');
+  const current = (await host.rpc('getCard',{path:first.result.path})).card;
+  assert.equal(current.description,'A synthetic draft');
+  const game = await host.rpc('startChat',{path:first.result.path,mode:'story'});
+  assert.equal(game.view.mobileCapabilities.javascript,false);
+  assert.equal(game.view.tavernMvuRuntime,null);
+`));
+
+test('real phone text crafting generates an inert draft and writes no card before confirmation', () => profile(`
+  const before = await host.rpc('listCards',{});
+  await assert.rejects(host.rpc('generateMobileCardDraft',{source:'x'.repeat(12001),instruction:''}),/12,000/);
+  await assert.rejects(host.rpc('generateMobileCardDraft',{source:'x',instruction:'',path:'/tmp/file'}),/12,000/);
+  const preview = await host.rpc('generateMobileCardDraft',{source:'The gatekeeper opens the gate.',instruction:'Draft one character'});
+  assert.deepEqual(preview.draft,{name:'Gatekeeper',description:'A synthetic draft',first_mes:'The gate opens.'});
+  assert.deepEqual(await host.rpc('listCards',{}),before);
+  await assert.rejects(host.rpc('generateMobileCardDraft',{source:'x',instruction:'return invalid'}),/MOBILE_RESOURCE_INVALID/);
+  assert.equal(calls,2);
+`, undefined, {}, `{
+  mobileCapabilities:'harmonyos-basic',
+  agentDefaultModel:{currentSelection:()=>({provider:'synthetic',model:'craft'})},
+  llm:{prepareCall:async config=>({config,stream:async function* (options){
+    calls++; assert.equal(options.tools,undefined);
+    const prompt=JSON.stringify(options.messages);
+    yield {type:'text-delta',text:JSON.stringify({name:'Gatekeeper',description:'A synthetic draft',first_mes:prompt.includes('return invalid')?'{{<% unsupported %>}}':'The gate opens.'})};
+    yield {type:'finish',reason:{kind:'stop'}};
+  }})}
+}`, null, 'let calls=0;'));

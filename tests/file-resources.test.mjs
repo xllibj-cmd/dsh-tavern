@@ -325,3 +325,26 @@ test('物理改名凭据重放不再次移动同路径新文件，也拒绝原�
     await assert.rejects(store.withOperationReceipt({ ...identity, requestId }, () => store.rename(source, 'another')))
   }
 })
+
+test('空白制卡中断后，原件、工作卡和同一证明一起恢复，重名不覆盖', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mobile-create-card-proof-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const operation = { requestId: 'phone-create', hash: 'b'.repeat(64), kind: 'resource.cardCreate' }
+  let injected = false
+  const store = createFileResourceStore({ dataRoot: root, mutationFault({ journal, index }) {
+    if (!injected && journal.label === 'create-card:cards/test.json' && index === 1) {
+      injected = true
+      throw Object.assign(new Error('power loss'), { code: 'DSH_TAVERN_SIMULATED_CRASH' })
+    }
+  } })
+  await assert.rejects(store.withOperationReceipt(operation, () =>
+    store.importCard({ name: 'test.json', text: '{"name":"test"}' }, { name: 'test', description: 'working' }, { creationName: 'test' })), /power loss/)
+  const restarted = createFileResourceStore({ dataRoot: root })
+  const proof = await restarted.readOperationReceipt(operation.requestId)
+  assert.deepEqual(proof, { schema: 1, ...operation, path: 'cards/test.json', result: { mode: 'create', path: 'cards/test.json', name: 'test', created: true } })
+  assert.equal((await restarted.originalCardPayload(proof.path)).text, '{"name":"test"}')
+  assert.equal((await restarted.readCard(proof.path)).description, 'working')
+  await assert.rejects(restarted.withOperationReceipt({ ...operation, requestId: 'another-create' }, () =>
+    restarted.importCard({ name: 'test.json' }, { name: 'test', description: 'overwrite' }, { creationName: 'test' })), { code: 'MOBILE_RESOURCE_NAME_TAKEN' })
+  assert.equal((await restarted.readCard(proof.path)).description, 'working')
+})

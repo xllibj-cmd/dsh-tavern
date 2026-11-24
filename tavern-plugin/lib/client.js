@@ -18993,11 +18993,132 @@ function MobileSystemPromptSidebarTab() {
 		tavernInstallMobileResourceApplyHook();
 
 		function createCardLibraryFeatureModule() {
+		const mobileCardDraftKey = "dsh-tavern.mobile-card-create-draft.v1";
+		const mobileCardDraftFields = [["name", "角色名称", 120], ["description", "角色描述", 30000], ["first_mes", "开场白", 30000]];
+		function MobileCardCreatePanel({ onSaved, onClose, askConfirm }) {
+			const h = React.createElement;
+			const [record, setRecord] = React.useState(() => {
+				try { return JSON.parse(localStorage.getItem(mobileCardDraftKey) || "{}") || {}; }
+				catch { return {}; }
+			});
+			const snapshot = React.useRef(record);
+			const draft = Object.fromEntries(mobileCardDraftFields.map(([key, , limit]) => [key,
+				typeof record.fields?.[key] === "string" ? record.fields[key].slice(0, limit) : ""]));
+			const source = typeof record.source === "string" ? record.source : "";
+			const instruction = typeof record.instruction === "string" ? record.instruction : "";
+			const [error, setError] = React.useState("");
+			const [busy, setBusy] = React.useState(false);
+			const [loadingSource, setLoadingSource] = React.useState(false);
+			const submitting = React.useRef(false);
+			// Pending request and draft share one durable record. Finishing the
+			// publication cannot lose the ID while leaving a submit-ready draft.
+			function persist(next) {
+				const previous = localStorage.getItem(mobileCardDraftKey) || "{}";
+				if (previous !== JSON.stringify(snapshot.current)) {
+					const other = JSON.parse(previous);
+					snapshot.current = other;
+					setRecord(other);
+					throw new Error("制卡草稿已在另一页面变化，已加载最新内容，请核对。");
+				}
+				if (Object.keys(next).length) localStorage.setItem(mobileCardDraftKey, JSON.stringify(next));
+				else localStorage.removeItem(mobileCardDraftKey);
+				snapshot.current = next;
+				setRecord(next);
+			}
+			function edit(patch) {
+				try { persist({ ...snapshot.current, ...patch }); setError(""); }
+				catch (cause) { setError(String(cause?.message || cause)); }
+			}
+			async function loadSource(file) {
+				if (submitting.current || snapshot.current.requestId) return;
+				submitting.current = true;
+				setLoadingSource(true);
+				try {
+					if (!/\.(txt|md)$/i.test(file.name) || file.size > 48000) throw new Error("仅支持大小不超过 48 KB 的 TXT / Markdown 文本。");
+					const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+					if (text.length > 12000) throw new Error("素材超过 12,000 字符，请选取相关片段。");
+					if (!snapshot.current.requestId) edit({ source: text });
+				} catch (cause) { setError(String(cause?.message || cause)); }
+				finally { submitting.current = false; setLoadingSource(false); }
+			}
+			async function generate() {
+				if (submitting.current || record.requestId || (!source.trim() && !instruction.trim())) return;
+				submitting.current = true;
+				setBusy(true);
+				setError("");
+				try {
+					if (!await askConfirm("将素材和要求发送给当前默认模型，生成可编辑草案？不会写入人物卡库。"
+						+ (Object.values(draft).some(Boolean) ? "生成成功会替换当前未发布草稿。" : ""))) return;
+					const result = await rpc("generateMobileCardDraft", { source, instruction });
+					persist({ ...snapshot.current, fields: result.draft });
+				} catch (cause) { setError(String(cause?.message || cause)); }
+				finally { submitting.current = false; setBusy(false); }
+			}
+			async function finish(receipt, requestId) {
+				if (receipt?.requestId !== requestId || snapshot.current.requestId !== requestId)
+					throw new Error("发布结果待确认；请查询原请求，不会重新提交。");
+				if (receipt.status === "completed" && receipt.result?.path) {
+					persist({});
+					await onSaved(receipt.result.name);
+				} else if (["failed", "interrupted"].includes(receipt.status)) {
+					const { requestId: unused, ...draftRecord } = snapshot.current;
+					persist(draftRecord);
+					throw new Error(receipt.errorCode || "发布未完成，已保留草稿。");
+				} else throw new Error("发布结果待确认；请稍后再次查询。");
+			}
+			async function publish() {
+				if (submitting.current) return;
+				const pending = snapshot.current.requestId;
+				if (!pending && (!draft.name.trim() || !draft.first_mes.trim())) return;
+				submitting.current = true;
+				setBusy(true);
+				setError("");
+				try {
+					if (pending) {
+						await finish(await rpc("queryMobileResourceEdit", { requestId: pending }, "resources"), pending);
+						return;
+					}
+					const fields = { ...draft, name: draft.name.trim() };
+					const preview = mobileCardDraftFields.map(([key, label]) => label + "：\n" + (fields[key] || "（空）")).join("\n\n");
+					if (!await askConfirm("创建新人物卡？不会覆盖既有人物卡。\n\n" + preview)) return;
+					const view = await rpc("getMobileCardManagement", {});
+					const requestId = "mobile-card-create-" + tavernRequestId();
+					const request = { requestId, sessionId: "resources", kind: "resource.cardCreate", target: { version: view.version }, payload: { fields } };
+					persist({ ...snapshot.current, requestId });
+					let receipt;
+					try { receipt = await rpc("submitMobileResourceEdit", { request }, "resources"); }
+					catch (cause) {
+						if (!cause?.code) throw new Error("发布结果待确认；请查询原请求，不会重新提交。", { cause });
+						receipt = await rpc("queryMobileResourceEdit", { requestId }, "resources");
+					}
+					await finish(receipt, requestId);
+				} catch (cause) { setError(String(cause?.message || cause)); }
+				finally { submitting.current = false; setBusy(false); }
+			}
+			const locked = busy || loadingSource || Boolean(record.requestId);
+			return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" },
+				h("div", { className: "dsh-tavern-status-head" },
+					h("button", { className: "dsh-tavern-btn", disabled: busy || loadingSource, onClick: onClose }, "← 返回人物卡库"),
+					h("div", { className: "dsh-tavern-status-title" }, "制卡草稿")),
+				h("details", null, h("summary", null, "从文本素材生成草案"),
+					h("label", null, "选择 TXT / Markdown", h("input", { type: "file", accept: ".txt,.md", disabled: locked,
+						onChange: event => { const file = event.target.files?.[0]; if (file) void loadSource(file); event.target.value = ""; } })),
+					h("label", null, "素材片段（也可粘贴）", h("textarea", { value: source, maxLength: 12000, disabled: locked, onChange: event => edit({ source: event.target.value }) })),
+					h("label", null, "制卡要求", h("textarea", { value: instruction, maxLength: 2000, disabled: locked, onChange: event => edit({ instruction: event.target.value }) })),
+					h("button", { className: "dsh-tavern-btn", disabled: locked || (!source.trim() && !instruction.trim()), onClick: generate }, "发送给模型生成草案")),
+				...mobileCardDraftFields.map(([key, label, limit]) => h("label", { key }, label,
+					h(key === "name" ? "input" : "textarea", { value: draft[key], "aria-label": label, maxLength: limit, disabled: locked,
+						onChange: event => edit({ fields: { ...draft, [key]: event.target.value } }) }))),
+				error && h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error),
+				h("button", { className: "dsh-tavern-btn", disabled: busy || loadingSource || (!record.requestId && (!draft.name.trim() || !draft.first_mes.trim())),
+					onClick: publish }, record.requestId ? "查询上次制卡发布" : "预览并保存新卡"));
+		}
 		function CardLibraryTab(props) {
             const askConfirm = useTavernConfirm(props.sessionId || props.scope?.sessionId);
 
 			const [cards, setCards] = React.useState([]);
 			const [selectedPath, setSelectedPath] = React.useState("");
+			const [creating, setCreating] = React.useState(false);
 			const [card, setCard] = React.useState(null);
 			const [loading, setLoading] = React.useState(false);
 						const [busy, setBusy] = React.useState(false);
@@ -19155,6 +19276,13 @@ function MobileSystemPromptSidebarTab() {
 				document.body.appendChild(link); link.click(); link.remove();
 			}
 			const h = React.createElement;
+			if (creating) return h(MobileCardCreatePanel, { askConfirm, onClose: () => setCreating(false),
+				onSaved: async name => {
+					setImportStatus("已创建人物卡：" + name);
+					setCreating(false);
+					notifyTavernDataChanged(["cards"], "cards");
+					await refreshCards();
+				} });
 			if (selectedPath) {
 				if (!card) return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" }, h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: clearCard }, "← 返回人物卡库")), loading ? h("div", { className: "dsh-tavern-empty" }, "正在读取人物卡…") : error ? h("div", { className: "dsh-tavern-dock-error" }, error, h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")) : h("div", { className: "dsh-tavern-empty" }, "人物卡读取失败", h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")));
 				return h(React.Fragment, null, error ? h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error) : null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
@@ -19163,7 +19291,7 @@ function MobileSystemPromptSidebarTab() {
 			// "@" quotes a card into the card workspace conversation; only there does it mean anything.
 			const mentionButton = sessionMode === "card" ? function (item) { return h("button", { type: "button", className: "dsh-tavern-card-mention", title: "在对话中引用", "aria-label": "在对话中引用：" + item.name, onClick: function (event) { event.stopPropagation(); props.appendMention(item.path, item.name); } }, "@"); } : null;
 			return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" },
-				h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "人物卡库"), h("div", { className: "dsh-tavern-question-sub" }, cards.length + " 张人物卡"), h("div", { className: "dsh-tavern-library-head-actions" }, !TAVERN_HARMONY_BASIC || cardBatch.managing ? null : h("button", { className: "dsh-tavern-btn", disabled: busy || !cards.length, onClick: function () { cardBatch.begin(); } }, "批量管理"), h(MobileCardImportButton, { inputRef: importInput, disabled: busy, onImported: async function (imported) { await refreshCards(); await loadCard(imported.path); notifyTavernDataChanged(["cards"], "cards"); } }), h("input", { ref: importInput, type: "file", multiple: true, accept: ".png,.json,.charx,.dshcard", style: { display: "none" }, onChange: function (event) { const files = Array.from(event.target.files || []); importCardFiles(files); event.target.value = ""; } }))),
+				h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "人物卡库"), h("div", { className: "dsh-tavern-question-sub" }, cards.length + " 张人物卡"), h("div", { className: "dsh-tavern-library-head-actions" }, !TAVERN_HARMONY_BASIC || cardBatch.managing ? null : h("button", { className: "dsh-tavern-btn", disabled: busy || !cards.length, onClick: function () { cardBatch.begin(); } }, "批量管理"), TAVERN_HARMONY_BASIC && !cardBatch.managing ? h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => setCreating(true) }, "从空白制卡") : null, h(MobileCardImportButton, { inputRef: importInput, disabled: busy, onImported: async function (imported) { await refreshCards(); await loadCard(imported.path); notifyTavernDataChanged(["cards"], "cards"); } }), h("input", { ref: importInput, type: "file", multiple: true, accept: ".png,.json,.charx,.dshcard", style: { display: "none" }, onChange: function (event) { const files = Array.from(event.target.files || []); importCardFiles(files); event.target.value = ""; } }))),
 				h("div", { className: "dsh-tavern-question-sub dsh-tavern-card-import-hint", role: "status" }, importStatus || "支持多选 PNG、JSON、CHARX、DSH 人物卡一起导入"),
 				organization.toolbar(),
 				h("div", { className: "dsh-tavern-resource-body" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null, visible.length ? h(TavernCardList, { place: "library", cards: visible, batch: cardBatch, busy: busy, open: function (item) { loadCard(item.path); }, menu: organization.rowMenu, mention: mentionButton, builtin: function () { return organization.renderCards(function (item) { return h("div", { key: item.path, className: "dsh-tavern-library-card-row" },

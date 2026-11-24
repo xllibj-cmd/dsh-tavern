@@ -79,6 +79,12 @@ function createServer() {
       cards.set(target, next)
       return { path: target, name: next.name, card: clone(next) }
     },
+    createCard: async fields => {
+      const path = 'cards/' + fields.name + '.json'
+      const card = { ...fields, path }
+      cards.set(path, card)
+      return { mode: 'create', path, name: card.name, card, created: true }
+    },
     readWorldBook: async source => {
       const key = source?.kind === 'card' ? 'card:' + source.cardPath : source?.path
       return worldbooks.has(key) ? clone(worldbooks.get(key)) : undefined
@@ -683,4 +689,33 @@ test('超过200条完整历史：确认前显示限制，仅保留全部历史�
   assert.equal(server.cards.size, 0)
   assert.equal(await confirmDialog.isVisible(), false)
   assert.deepEqual(context.errors, [])
+})
+
+test('手机空白制卡草稿可重开，取消不写，丢响应只查询原发布', async t => {
+  const context = await mount(t, { loseKinds: new Set(['resource.cardCreate']) })
+  const { page, server, submits, queries, confirmDialog, confirmButton } = context
+  const open = () => page.getByRole('button', { name: '从空白制卡', exact: true }).click()
+  const save = () => page.getByRole('button', { name: '预览并保存新卡', exact: true }).click()
+  await open()
+  await page.getByLabel('角色名称', { exact: true }).fill('渡口守灯人')
+  await page.getByLabel('开场白', { exact: true }).fill('灯亮了。')
+  await page.getByRole('button', { name: '← 返回人物卡库', exact: true }).click()
+  await open()
+  assert.equal(await page.getByLabel('开场白', { exact: true }).inputValue(), '灯亮了。')
+  await save()
+  assert.match(await confirmDialog.innerText(), /灯亮了/)
+  await confirmDialog.getByRole('button', { name: '取消', exact: true }).click()
+  assert.equal(submits('resource.cardCreate').length, 0)
+  await save()
+  await confirmButton().click()
+  await page.getByRole('alert').waitFor()
+  assert.equal(submits('resource.cardCreate').length, 1)
+  assert.equal(server.cards.get('cards/渡口守灯人.json').first_mes, '灯亮了。')
+  await page.getByRole('button', { name: '查询上次制卡发布', exact: true }).click()
+  await context.waitForQueries()
+  await page.getByText('已创建人物卡：渡口守灯人', { exact: true }).waitFor()
+  assert.equal(submits('resource.cardCreate').length, 1)
+  assert.equal(queries()[0].args.requestId, submits('resource.cardCreate')[0].args.request.requestId)
+  assert.deepEqual(context.errors, [])
+  assert.deepEqual(context.unexpected(), [])
 })
