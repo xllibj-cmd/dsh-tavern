@@ -1,3 +1,5 @@
+import { layoutMobileScriptSnapshot, MOBILE_SCRIPT_BYTE_LIMIT } from './mobile-script-snapshot.js'
+import { chunkOffsets } from './script-layout.js'
 import { mobileForkBoundary } from './mobile-fork-boundary.js'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -152,16 +154,19 @@ function assertOpeningState(chat, capabilities) {
   if (!form || !bound || !review || chat.mvu?.enabled !== false) fail(path, 'requires reviewed declarative opening state with MVU disabled')
   if (!review.userName.trim() || review.userName.length > 80) fail(path, 'invalid reviewed opening name')
   const captured = {}
-  let expected
+  let expected, start
   try {
     const resolved = resolveMobileOpening(form, { digest:review.digest, values:review.values }, {
       userName:review.userName, charName:chat.cardDefinitionSnapshot.name || chat.cardName || '',
       captureInput:(key, value) => { captured[key] = value }
     })
     expected = applyOpeningVariables({}, resolved.variables)
+    start = resolved.scriptStart
   } catch { fail(path, 'opening review no longer resolves against the persisted form') }
   if (!isDeepStrictEqual(captured, review.values) || !isDeepStrictEqual(expected, chat.variables))
     fail(path, 'opening state does not match the reviewed initialization')
+  if (chat.mode === 'script' && (start?.mode === 'story' ||
+      (start?.chunk && chat.scriptState.initialCursor !== start.chunk - 1))) fail(path, 'opening review contradicts the script starting point')
   capabilities.assertContent({ openingValues:bound, openingInput:review.values, userName:review.userName })
   if (greeting) {
     const selected = greeting.swipeId
@@ -321,14 +326,14 @@ function streamRecord(value, path) {
 }
 const modelSelection = record({ provider: string, model: string, reasoningEffort: string }, ['provider', 'model'])
 const callConfig = record({ provider: string, model: string, reasoningEffort: string, temperature: number, maxTokens: integer, stop: list(string) }, ['provider', 'model'])
-// These four declarations are emitted by an ordinary static Tavern foreground
+// These declarations are emitted by a supported static Tavern foreground
 // request. They are NOT imported tool registrations. Never inspect/copy their
 // description or parameter payloads (which may contain provider/user secrets).
 // Tool events and tool-call content/stream blocks still fail the event allowlist
 // for the entire save, so a declaration can be removed only from text-only history.
 const staticForegroundToolNames = new Set([
   'tavern_read_skill_reference', 'tavern_read_variables',
-  'tavern_recall_history', 'worldbook_search'
+  'tavern_recall_history', 'worldbook_search', 'tavern_read_script'
 ])
 function requestHeader(value, path) {
   const tools = own(own(value, 'header'), 'tools')
@@ -469,9 +474,57 @@ const generationOverride = record({ ...fields('provider model reasoningEffort', 
 const generationCandidate = (value, path) => value === 'inherit' ? value : generationOverride(value, path)
 const generationSettings = record({ schema: oneOf(1), foreground: nullable(generationOverride),
   candidate: nullable(generationCandidate), foregroundBase: nullable(generationOverride), updatedAt: number }, ['schema'])
+const scriptText = (value, path) => {
+  if (typeof value !== 'string' || value.length > MOBILE_SCRIPT_BYTE_LIMIT || Buffer.byteLength(value) > MOBILE_SCRIPT_BYTE_LIMIT)
+    fail(path, 'expected bounded script text')
+  return value
+}
+const mobileScriptSource = record({ version:oneOf(1), path:string, text:scriptText }, ['version','path','text'])
+const committedScript = record({
+  cursor:integer, initialCursor:integer, sourceOffset:integer, totalChunks:positiveInteger,
+  scriptVersion:oneOf(0), chunkingVersion:oneOf('han-v1'), chunkSize:oneOf(500), title:string,
+  prepared:oneOf(null), recalledChunkIds:list(string),
+  lastReference:nullable(record({
+    chunkId:string, order:integer, text:scriptText, userText:string, recalledAt:integer, chunkingVersion:oneOf('han-v1')
+  }, ['chunkId','order','text','userText','recalledAt','chunkingVersion']))
+}, ['cursor','initialCursor','sourceOffset','totalChunks','scriptVersion','chunkingVersion','title','prepared','recalledChunkIds','lastReference'])
+
+function assertPinnedScript(value, current, layout, offsets) {
+  const cursor = value.scriptState
+  if (value.mode !== current.mode) fail('chat.mode', 'revision mode mismatch')
+  if (value.mode !== 'script') return
+  if (!cursor || !isDeepStrictEqual(value.mobileScriptSnapshot, current.mobileScriptSnapshot))
+    fail('chat.mobileScriptSnapshot', 'missing or changed pinned script across revisions')
+  const { chunks, title } = layout
+  if (cursor.title !== title || cursor.totalChunks !== chunks.length || cursor.initialCursor >= chunks.length ||
+      cursor.initialCursor !== current.scriptState.initialCursor || cursor.cursor < cursor.initialCursor ||
+      cursor.cursor > chunks.length || cursor.sourceOffset !== offsets[cursor.cursor] ||
+      cursor.recalledChunkIds.length > cursor.cursor - cursor.initialCursor)
+    fail('chat.scriptState', 'inconsistent committed script cursor')
+  // Candidates can advance or finish without consuming chunks. The recalled
+  // sequence is a strictly increasing subset, not every chunk before cursor.
+  const orders = new Map(chunks.map(chunk => [chunk.id, chunk.order]))
+  let lastOrder = cursor.initialCursor - 1
+  for (const id of cursor.recalledChunkIds) {
+    const order = orders.get(id)
+    if (order === undefined || order <= lastOrder || order >= cursor.cursor)
+      fail('chat.scriptState.recalledChunkIds', 'invalid recalled chunk order')
+    lastOrder = order
+  }
+  const last = cursor.lastReference
+  // A recovered rollback may legitimately lack a previous excerpt. If there
+  // is one, it must be exactly the most recently consumed immutable chunk.
+  if (last && (lastOrder < cursor.initialCursor || last.order !== lastOrder ||
+      chunks[lastOrder]?.id !== last.chunkId || chunks[lastOrder]?.text !== last.text))
+    fail('chat.scriptState.lastReference', 'excerpt does not match the pinned script')
+}
+
 function state(input, path, shared) {
   const vars = (value, path) => openingVariables(value, path, shared)
   assertOpeningPlacement(input, path + '.messages.variables')
+  const scripted = own(input, 'mode') === 'script'
+  if (!scripted && ['scriptState','mobileScriptSnapshot'].some(field => nonempty(own(input, field))))
+    fail(path + '.scriptState', 'unexpected script state outside a script game')
   return record({ mobileForkBoundary: record({schema:oneOf(1),messageCount:positiveInteger,turn:positiveInteger,atSeq:integer},['schema','messageCount','turn','atSeq']), id: string, sessionId: string, cardPath: string, cardName: string, mode: string,
   _storageRevision: number, title: string,
   guides: list(record({ id: string, text: string, createdAt: number }, ['id','text'])),
@@ -483,6 +536,7 @@ function state(input, path, shared) {
   runtimePresetSnapshot: nullable(staticPreset), runtimePresetPath: string,
   mobileGenerationSettings: nullable(generationSettings), generationConfigRevision: integer,
   preparedWorldBook: nullable(preparedBook), lastWorldBookRecall: nullable(preparedBook),
+  ...(scripted ? { mobileScriptSnapshot:mobileScriptSource, scriptState:committedScript } : {}),
   variables: vars, mobileOpeningReview: record({ version:oneOf(1), digest:string, userName:string,
     values:(value,path) => openingJson(value,path,MOBILE_OPENING_VALUES_LIMIT,shared) }, ['version','digest','userName','values']),
   mvu: record({ enabled: oneOf(false) }, ['enabled']),
@@ -501,6 +555,7 @@ function state(input, path, shared) {
 // Unknown fields are not read, so old receipts/queues/credentials stay outside.
 export function projectMobileForkChatState(input) {
   const result = state(input, '$.chat')
+  if (result.mode !== 'story' || result.mobileScriptSnapshot || result.scriptState) fail('chat.mode', 'script forks are not yet supported')
   emptyObject(result.variables ?? {}, '$.chat.variables')
   if (result.mobileOpeningReview) fail('chat.mobileOpeningReview', 'declarative forks are not yet supported')
   for (const message of result.messages) for (const vars of message.variables || []) emptyObject(vars, '$.chat.messages.variables')
@@ -594,6 +649,11 @@ function validateProjection(save, original, capabilities) {
     if (event.type === 'turn/start') nativeTurn = event.data.turn
     nativeEventTurns.set(event.seq, nativeTurn)
   }
+  if (!['story','script'].includes(chat.mode)) fail('chat.mode', 'unsupported portable game mode')
+  const layout = chat.mode === 'script' ? layoutMobileScriptSnapshot(chat.mobileScriptSnapshot) : null
+  if (chat.mode === 'script' && !layout) fail('chat.mobileScriptSnapshot', 'missing or invalid pinned text script')
+  if (layout) capabilities.assertContent(chat.mobileScriptSnapshot.text)
+  const offsets = layout && chunkOffsets(layout.chunks)
   for (const [index, value] of [chat, ...revisions.map(row => row.state)].entries()) {
     if(JSON.stringify(value.mobileForkBoundary)!==JSON.stringify(chat.mobileForkBoundary)) fail('chat.mobileForkBoundary','inconsistent inherited boundary across revisions')
     try { mobileForkBoundary(value) } catch { fail('chat.mobileForkBoundary','invalid inherited history boundary') }
@@ -604,7 +664,7 @@ function validateProjection(save, original, capabilities) {
          boundary.atSeq>=session.events.length || ended?.type!=='turn/end' || ended.data?.reason?.kind!=='completed' ||
          ended.data.turn!==(value.regeneratedDshTurns?.[String(boundary.turn)]||boundary.turn)) fail('chat.mobileForkBoundary','invalid inherited history boundary')
     }
-    if (value.mode !== 'story') fail('chat.mode', 'only static story saves are supported')
+    assertPinnedScript(value, chat, layout, offsets)
     if (value.id !== chat.id || value.sessionId !== chat.sessionId || value.cardPath !== chat.cardPath) fail('revisions', 'state identity mismatch')
     if (value.timeline?.schemaVersion !== undefined && value.timeline.schemaVersion !== 1) fail('timeline.schemaVersion', 'unsupported timeline version')
     if ((value.guides || []).length > 20 || (value.guides || []).some(guide =>
@@ -643,8 +703,7 @@ function validateProjection(save, original, capabilities) {
     }
     // No opaque runtime state is portable. Missing schema support is an error,
     // not a fabricated promise that rollback/continuation is lossless.
-    for (const key of ['scriptState',
-      'tavernPluginMetadata', 'tavernHelperScriptVariables', 'tavernScriptPrompts']) {
+    for (const key of ['tavernPluginMetadata', 'tavernHelperScriptVariables', 'tavernScriptPrompts']) {
       if (nonempty(own(raw, key))) fail('chat.' + key, 'unsupported nonempty runtime snapshot')
     }
     assertOpeningState(value, capabilities)
@@ -751,7 +810,7 @@ export function buildMobileGameSave(input, { integrity = true, ...options } = {}
   const card = projected.card?.payload
   const hasOpening = [projected.chat, ...projected.revisions.map(item => item.state)].some(item => openingFormOf(item.cardDefinitionSnapshot)) ||
     (card && readMobileOpeningSetup(cardAssetSource(card).card))
-  manifest.mobileProjection = { version: hasOpening ? 5 : projected.chat.mobileForkBoundary ? 4 : 3, warnings: projected.warnings }
+  manifest.mobileProjection = { version: projected.chat.mode === 'script' ? 6 : hasOpening ? 5 : projected.chat.mobileForkBoundary ? 4 : 3, warnings: projected.warnings }
   if (integrity) manifest.integrity = { algorithm: 'sha256', manifestSha256: sha256(JSON.stringify(manifest)),
     entries: [...files].filter(([path]) => path !== 'manifest.json').map(([path, data]) => ({ path, bytes: data.length, sha256: sha256(data) })) }
   files.set('manifest.json', Buffer.from(JSON.stringify(manifest)))
@@ -893,11 +952,12 @@ export function readMobileGameSave(bytes, { requireIntegrity = false, tavernVers
   const input = readGameSave(bytes, { tavernVersion })
   for (const key of ['plugins', 'script', 'scene']) if (input[key] === null) delete input[key]
   if (manifest.mobileProjection !== undefined) {
-    const metadata = record({ version: oneOf(1, 2, 3, 4, 5), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
+    const metadata = record({ version: oneOf(1, 2, 3, 4, 5, 6), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
     input.warnings = metadata.warnings
   }
   const projected = validateMobileGameSave(input, options)
-  for (const [key, value] of Object.entries({ chatId: projected.chat.id, sessionId: projected.chat.sessionId, cardPath: projected.chat.cardPath, mode: 'story' })) {
+  if (projected.chat.mode === 'script' && manifest.mobileProjection?.version !== 6) fail('manifest.mobileProjection', 'pinned script requires mobile projection v6')
+  for (const [key, value] of Object.entries({ chatId: projected.chat.id, sessionId: projected.chat.sessionId, cardPath: projected.chat.cardPath, mode: projected.chat.mode })) {
     if (manifest.source?.[key] !== value) fail('manifest.source.' + key, 'source identity mismatch')
   }
   return { ...projected, manifest }

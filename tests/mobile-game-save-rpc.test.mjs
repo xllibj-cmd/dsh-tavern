@@ -21,6 +21,14 @@ test('real phone import publishes a new declarative story and re-export preserve
  }finally{await rm(root,{recursive:true,force:true})}
 })
 
+test('real phone RPC imports and re-exports a pinned script with separate current and history cursors',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'mobile-save-script-'))
+ try{
+  const r=spawnSync(process.execPath,[fileURLToPath(new URL('./fixtures/mobile-game-save-roundtrip.mjs',import.meta.url))],{env:{...process.env,DSH_HOME:root,MOBILE_SAVE_SCRIPT:'1'},encoding:'utf8',timeout:20000})
+  assert.ifError(r.error);assert.equal(r.status,0,r.stdout+r.stderr);assert.match(r.stdout,/MOBILE_SAVE_ROUNDTRIP_PASSED/)
+ }finally{await rm(root,{recursive:true,force:true})}
+})
+
 test('real backend restart repairs published workspace pending without replaying import',async()=>{
  const root=await mkdtemp(join(tmpdir(),'mobile-save-restart-'))
  try {

@@ -949,6 +949,17 @@ test('phone script opening pins text and cursor, and a later unbind leaves the g
   const saved=await createChatJournalStore({dataRoot:data}).read(started.view.chatId);
   assert.equal(saved.mobileScriptSnapshot.text,text);
   assert.equal(saved.scriptState.initialCursor,1);
+  const { buildMobileGameSave, readMobileGameSave } = await import('./tavern-plugin/lib/domain/mobile-game-save.js');
+  const { createMobileCapabilities } = await import('./tavern-plugin/lib/domain/mobile-capabilities.js');
+  const options = {capabilities:createMobileCapabilities('harmonyos-basic')};
+  const portable = readMobileGameSave(buildMobileGameSave({
+    chat:saved,revisions:[],session:{header:{id:'script-game',version:2},events:[]},
+    card:{path:card.path,payload:payload('script-start-card',raw)},tavernVersion:'2.7.0'
+  },options),options);
+  assert.equal(portable.manifest.mobileProjection.version,6);
+  assert.equal(portable.chat.scriptState.initialCursor,1);
+  assert.equal(portable.chat.mobileScriptSnapshot.text,text);
+
   const detached={requestId:'script-unbind-after-opening',kind:'resource.scriptChange',target:{version:imported.targetVersion},
     payload:{action:'unbind',cardPath:card.path,expectedPath:imported.result.scriptPath}};
   await host.rpc('submitMobileResourceEdit',{request:detached});
@@ -982,3 +993,19 @@ test('phone script opening pins text and cursor, and a later unbind leaves the g
 `, undefined, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
     `{hostServices:{sessions:{get:id=>id==='script-game'?phoneScriptSession:undefined,flush:async()=>{}}}}`,
     `const phoneScriptSession=(()=>{const events=[];return {id:'script-game',header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}}})();`));
+
+test('desktop import rejects phone-only pinned scripts before creating resources', () => profile(`
+  const { buildGameSave } = await import('./tavern-plugin/lib/domain/game-save.js');
+  const { readZipEntries, writeZipEntries } = await import('./tavern-plugin/lib/domain/zip-entries.js');
+  const save=buildGameSave({
+    chat:{id:'source-chat',sessionId:'source-session',cardPath:'cards/source.json',mode:'script',messages:[]},
+    revisions:[],session:{header:{id:'source-session',version:3},events:[]},tavernVersion:'2.7.0'
+  });
+  const files=readZipEntries(save);
+  const manifest=JSON.parse(files.get('manifest.json'));
+  manifest.mobileProjection={version:6,warnings:[]};
+  files.set('manifest.json',Buffer.from(JSON.stringify(manifest)));
+  const bytes=writeZipEntries([...files].map(([path,content])=>({path,content})));
+  await assert.rejects(host.rpc('importGameSave',{fileB64:Buffer.from(bytes).toString('base64')}),/支持手机投影 v6 的鸿蒙版/);
+  assert.equal((await host.rpc('listCards')).cards.length,0);
+`, {}));

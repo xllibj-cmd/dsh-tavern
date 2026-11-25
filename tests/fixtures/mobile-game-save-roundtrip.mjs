@@ -14,11 +14,14 @@ registerHooks({resolve(specifier, context, next) {
 }})
 const { createPluginHost } = await import('./plugin-host.mjs')
 import { buildMobileGameSave, readMobileGameSave } from '../../tavern-plugin/lib/domain/mobile-game-save.js'
+import { createScriptContinuity } from '../../tavern-plugin/lib/domain/script-continuity.js'
+import { scriptChunkLayout } from '../../tavern-plugin/lib/domain/script-chunks.js'
 import { createMobileCapabilities } from '../../tavern-plugin/lib/domain/mobile-capabilities.js'
 const capabilities=createMobileCapabilities('harmonyos-basic')
 const {Session,SESSION_FORMAT_VERSION}=await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-session')).href)
 assert.equal(SESSION_FORMAT_VERSION,3,'this fixture requires the pinned V3 host, not a different installed CLI')
-let host=await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}})
+const scripted=process.env.MOBILE_SAVE_SCRIPT==='1'
+let host=await createPluginHost({withTools:scripted,config:{mobileCapabilities:'harmonyos-basic'}})
 try {
  const root=process.env.DSH_HOME, sessions=host.services.get('sessions'), agents=host.services.get('agents');let creates=0
  const native=new Map()
@@ -89,6 +92,16 @@ try {
   input.chat.messages.unshift({role:'assistant',text:'Opening',turn:1,greeting:true,swipeId:0,
    swipes:['Opening'],variables:[structuredClone(input.chat.variables)]})
  }
+ let scriptBefore
+ if(scripted){
+  const snapshot={version:1,path:'materials/Roundtrip.md',text:'甲'.repeat(550)+'。\n\n'+'乙'.repeat(551)+'。\n\n'+'丙'.repeat(558)+'。'}
+  const script={title:'Roundtrip.md',...scriptChunkLayout(snapshot.text)}
+  const continuity=createScriptContinuity()
+  scriptBefore=continuity.start(script,1)
+  const prepared=continuity.transition({script,state:scriptBefore,event:{kind:'prepare',nativeTurn:1,userText:'hello'}})
+  const committed=continuity.transition({script,state:prepared.state,event:{kind:'commit',nativeTurn:1,userText:'hello'}})
+  Object.assign(input.chat,{mode:'script',mobileScriptSnapshot:snapshot,scriptState:committed.state})
+ }
  const parent=Session.create('session-parent',undefined,{id:'session-parent',version:3,createdAt:1,isSeeded:false,agentPreset:'tavern'})
  parent.append('turn/start',{turn:1})
  parent.append('user/message',{id:'u',role:'user',source:{kind:'user'},content:[{type:'text',text:'hello'}]},{surfaceOp:'append'})
@@ -104,6 +117,7 @@ try {
  // not only the currently selected Chat. Anchors are inert seq references.
  input.chat.messages.at(-1).nativeAnchor={turn:1,input:1,reply:2}
  const historical=structuredClone(input.chat)
+ if(scripted)historical.scriptState=scriptBefore
  historical.messages.at(-1).text='historical '+prose
  input.revisions=[{revision:1,state:historical}]
  input.chat._storageRevision=2
@@ -130,7 +144,7 @@ try {
  const preview=(await host.rpc('inspectMobileSaveImport',{ticket})).preview
  assert.equal(preview.cardName,'Hero');assert.equal(preview.duplicate,false)
  assert.equal(preview.content.declarativeOpening,process.env.MOBILE_SAVE_DECLARATIVE==='1')
- assert.deepEqual(preview.content,{card:true,avatar:false,staticWorldbook:true,declarativeOpening:process.env.MOBILE_SAVE_DECLARATIVE==='1',nativeEvents:input.session.events.length})
+ assert.deepEqual(preview.content,{card:true,avatar:false,staticWorldbook:true,declarativeOpening:process.env.MOBILE_SAVE_DECLARATIVE==='1',...(scripted?{pinnedScript:true}:{}),nativeEvents:input.session.events.length})
  assert.deepEqual(preview.conflicts,{alwaysNew:true,duplicate:false})
  const request={requestId:'import-roundtrip',ticket,digest:preview.digest,confirmDuplicate:false}
  const importing=host.rpc('commitMobileSaveImport',request)
@@ -238,6 +252,22 @@ try {
  }
 
 
+ if(scripted){
+  assert.equal(opened.mode,'script')
+  assert.equal(opened.scriptProgress.cursor,2)
+  assert.equal(restored.manifest.mobileProjection.version,6)
+  assert.deepEqual(restored.chat.mobileScriptSnapshot,input.chat.mobileScriptSnapshot)
+  assert.deepEqual(restored.chat.scriptState,input.chat.scriptState)
+  assert.deepEqual(restored.revisions[0].state.scriptState,scriptBefore)
+  const library=await host.rpc('getMobileScriptLibrary',{cardPath:restored.chat.cardPath})
+  assert.equal(library.binding,null)
+  assert.deepEqual(library.scripts,[])
+  const tool=host.registeredTools.get('tavern_read_script')
+  const result=await tool.execute({offset:3,limit:1},{agent:{session:{id:imported.sessionId}}})
+  assert.equal(result.found,true)
+  assert.match(result.chunks[0].text,/丙{8}/)
+  assert.equal(agentCreates,0)
+ }
  assert.equal(restored.chat.openingWorldbookSnapshot.document.entries[0].content,'Gate closes at dusk')
  assert.equal(restored.chat.id,imported.chatId);assert.equal(creates,1)
  const ticket2=(await host.rpc('createMobileSaveUpload')).ticket

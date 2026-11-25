@@ -94,6 +94,7 @@ import { applyGenerationConfig, normalizeGenerationSettings, readGenerationSetti
 import { createIncrementalReplyView } from './domain/incremental-reply-view.js'
 import { createRequestPerformance } from './domain/request-performance.js'
 import { scriptChunkLayout } from './domain/script-chunks.js'
+import { layoutMobileScriptSnapshot, MOBILE_SCRIPT_BYTE_LIMIT } from './domain/mobile-script-snapshot.js'
 import { createScriptNavigation } from './domain/script-navigation.js'
 import { createSessionInventory } from './domain/session-inventory.js'
 import { createSessionViewSync } from './domain/session-view-sync.js'
@@ -1022,8 +1023,8 @@ export async function apply(ctx, config = {}) {
     let text
     try {
       const info = await handle.stat()
-      if (!info.isFile() || info.size > 100000) mobileCapabilities.deny('剧本超过 100 KB')
-      const buffer = Buffer.alloc(100001)
+      if (!info.isFile() || info.size > MOBILE_SCRIPT_BYTE_LIMIT) mobileCapabilities.deny('剧本超过 100 KB')
+      const buffer = Buffer.alloc(MOBILE_SCRIPT_BYTE_LIMIT + 1)
       let length = 0
       while (length < buffer.length) {
         const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length)
@@ -1044,9 +1045,7 @@ export async function apply(ctx, config = {}) {
     return { version: 1, ...await readMobileTextScript(path) }
   }
   function layoutMobileScript(snapshot) {
-    if (snapshot?.version !== 1 || !/^materials\/[^/]+\.(txt|md)$/i.test(snapshot.path || '') ||
-      typeof snapshot.text !== 'string' || !snapshot.text.trim() || Buffer.byteLength(snapshot.text) > 100000) mobileCapabilities.deny('本局剧本快照无效')
-    return { path: snapshot.path, title: snapshot.path.split('/').pop(), sourceChars:snapshot.text.length, ...scriptChunkLayout(snapshot.text) }
+    return layoutMobileScriptSnapshot(snapshot) || mobileCapabilities.deny('本局剧本快照无效')
   }
   async function readGameScript(cardPath, chat) {
     if (!mobileBasic || !chat) return readScript(cardPath)
@@ -1950,6 +1949,8 @@ export async function apply(ctx, config = {}) {
     const states = [save.chat, ...save.revisions.map(item => item.state)]
     if (states.some(state => !state || typeof state !== 'object' || !Array.isArray(state.messages))) throw new Error('存档包已损坏：存档内容不完整')
     if (!['story', 'script'].includes(save.chat.mode || 'story')) throw new Error('存档包不是游玩对话')
+    if (save.chat.mode === 'script' && save.manifest?.mobileProjection?.version === 6)
+      throw new Error('这是鸿蒙纯文本剧本存档，请使用支持手机投影 v6 的鸿蒙版导入')
     const events = save.session?.events
     if (!Array.isArray(events) || !events.some(event => event?.type === 'turn/end')) throw new Error('存档包已损坏：缺少模型会话记录')
     if (events.some((event, index) => event?.seq !== index)) throw new Error('存档包已损坏：模型会话记录不连续')
@@ -2344,7 +2345,8 @@ export async function apply(ctx, config = {}) {
       revisions: save.revisions.length, tavernVersion: save.manifest?.tavernVersion || '',
       warnings: save.warnings || [], duplicate, encrypted: false,
       content: { card: true, avatar: save.card?.payload?.kind === 'png', staticWorldbook: Boolean(save.chat.openingWorldbookSnapshot?.document),
-        declarativeOpening: Boolean(save.chat.variables?.stat_data), nativeEvents: save.session.events.length },
+        declarativeOpening: Boolean(save.chat.variables?.stat_data),
+        ...(save.chat.mode === 'script' ? { pinnedScript:true } : {}), nativeEvents: save.session.events.length },
       conflicts: { alwaysNew: true, duplicate } } }
   }
   async function queryMobileSaveImport(requestId) {

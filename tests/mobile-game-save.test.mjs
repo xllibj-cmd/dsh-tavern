@@ -1553,3 +1553,91 @@ test('phone declarative backup preserves the exact reviewed PNG card and avatar'
   payloadOnly.card.payload = input.card.payload
   assert.equal(readMobileGameSave(buildMobileGameSave(payloadOnly,options),options).manifest.mobileProjection.version,5)
 })
+
+async function scriptSaveFixture() {
+  const { scriptChunkLayout } = await import('../tavern-plugin/lib/domain/script-chunks.js')
+  const { createScriptContinuity } = await import('../tavern-plugin/lib/domain/script-continuity.js')
+  const input = fixture()
+  const snapshot = { version:1, path:'materials/巡夜.md', text:'甲'.repeat(550)+'。\n\n'+'乙'.repeat(555)+'。\n\n'+'丙'.repeat(560)+'。\n\nchat-old cards/old.json' }
+  const script = { title:'巡夜.md', ...scriptChunkLayout(snapshot.text) }
+  const continuity = createScriptContinuity()
+  const before = continuity.start(script,1)
+  const prepared = continuity.transition({script,state:before,event:{kind:'prepare',userText:'向前走',nativeTurn:1}})
+  const after = continuity.transition({script,state:prepared.state,event:{kind:'commit',userText:'向前走',nativeTurn:1}})
+  Object.assign(input.chat,{mode:'script',mobileScriptSnapshot:snapshot,scriptState:after.state})
+  const old = structuredClone(input.chat)
+  Object.assign(old,{_storageRevision:1,scriptState:before})
+  input.revisions.push({revision:1,state:old})
+  input.chat.timeline.checkpoints.push({beforeRevision:1})
+  return {input, snapshot}
+}
+
+test('mobile script save keeps pinned text, committed progress and rollback cursor without a script library member', async () => {
+  const {input,snapshot} = await scriptSaveFixture()
+  const bytes = buildMobileGameSave(input,options)
+  assert.equal(readZipEntries(bytes).has('script/script.json'),false)
+  const restored = readMobileGameSave(bytes,options)
+  assert.equal(restored.manifest.mobileProjection.version,6)
+  assert.deepEqual(restored.chat.mobileScriptSnapshot,snapshot)
+  assert.equal(restored.chat.scriptState.initialCursor,1)
+  assert.equal(restored.chat.scriptState.cursor,2)
+  assert.equal(restored.revisions[0].state.scriptState.cursor,1)
+  assert.deepEqual(restored.chat.scriptState.lastReference,input.chat.scriptState.lastReference)
+  const mapped = remapMobileGameSave(restored,{chatId:'new-chat',sessionId:'new-session',cardPath:'cards/new.json'},options)
+  assert.equal(mapped.chat.mode,'script')
+  assert.deepEqual(mapped.chat.mobileScriptSnapshot,snapshot)
+  assert.equal(mapped.revisions[0].state.cardPath,'cards/new.json')
+})
+
+test('mobile script save refuses changed source, unsafe labels, pending state and fabricated progress', async () => {
+  for (const modify of [
+    input => { delete input.chat.mobileScriptSnapshot },
+    input => { input.revisions[0].state.mobileScriptSnapshot.text += 'tampered' },
+    input => { input.chat.mobileScriptSnapshot.path = 'materials/../outside.md' },
+    input => { input.chat.mobileScriptSnapshot.text = 'a'.repeat(100001) },
+    input => { input.chat.mobileScriptSnapshot.text += '\uD800'; input.revisions[0].state.mobileScriptSnapshot.text += '\uD800' },
+    input => { input.chat.mobileScriptSnapshot.text = '<% active template %>' },
+    input => { input.chat.scriptState.prepared = {nativeTurn:2} },
+    input => { input.chat.scriptState.sourceOffset++ },
+    input => { input.chat.scriptState.lastReference.text = 'fabricated' },
+    input => { input.chat.scriptState.recalledChunkIds.push('chunk-99999') },
+    input => { input.chat.mode = 'story' }
+  ]) {
+    const {input} = await scriptSaveFixture()
+    modify(input)
+    assert.throws(() => buildMobileGameSave(input,options), /Mobile save|harmonyos-basic/)
+  }
+})
+
+test('pinned script archives require their explicit mobile projection version and source mode', async () => {
+  const {input} = await scriptSaveFixture()
+  for (const change of [
+    manifest => { delete manifest.mobileProjection },
+    manifest => { manifest.mobileProjection.version = 5 },
+    manifest => { manifest.source.mode = 'story' }
+  ]) {
+    const files = readZipEntries(buildMobileGameSave(input,{...options,integrity:false}))
+    const manifest = JSON.parse(files.get('manifest.json'))
+    change(manifest)
+    files.set('manifest.json',Buffer.from(JSON.stringify(manifest)))
+    assert.throws(() => readMobileGameSave(rezip(files),options), /manifest\.(mobileProjection|source\.mode)/)
+  }
+})
+
+test('backup accepts forward focus and early exit without claiming skipped chunks were read', async () => {
+  const { createScriptContinuity } = await import('../tavern-plugin/lib/domain/script-continuity.js')
+  const { scriptChunkLayout } = await import('../tavern-plugin/lib/domain/script-chunks.js')
+  const {input,snapshot} = await scriptSaveFixture()
+  const script = {title:'巡夜.md',...scriptChunkLayout(snapshot.text)}
+  assert.ok(script.chunks.length>=4)
+  const continuity = createScriptContinuity()
+  const before = structuredClone(input.chat.scriptState)
+  for (const event of [{kind:'focus',cursor:4},{kind:'end'}]) {
+    const step = continuity.transition({script,state:before,event})
+    assert.equal(step.changed,true)
+    input.chat.scriptState=step.state
+    const {chat} = readMobileGameSave(buildMobileGameSave(input,options),options)
+    assert.deepEqual(chat.scriptState,step.state)
+    assert.deepEqual(chat.scriptState.recalledChunkIds,before.recalledChunkIds)
+  }
+})
