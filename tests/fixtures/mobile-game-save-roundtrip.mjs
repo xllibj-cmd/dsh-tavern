@@ -76,6 +76,19 @@ try {
    openingWorldbookSnapshot:{version:1,libraryDigest:'old',source:{kind:'standalone',path:'worldbooks/source.json'},document:{name:'Static',entries:[{keys:['gate'],content:'Gate closes at dusk',constant:true,enabled:true}]}}},
   card:{path:'cards/source.json',payload:{kind:'text',name:'source.json',text:JSON.stringify({name:'Hero',description:'Static',first_mes:'Opening'})}},
   revisions:[]}
+ if(process.env.MOBILE_SAVE_DECLARATIVE==='1'){
+  const raw={ name:'Hero',description:'Static',first_mes:'Opening',
+   extensions:{dsh_tavern:{openingSetup:{version:2,fields:[{key:'points',type:'slider',label:'Points',min:0,max:10,variable:'points'}],message:'点数：{points}'}}} }
+  input.card.payload.text=JSON.stringify(raw)
+  input.chat.cardDefinitionSnapshot={name:'Hero',path:input.chat.cardPath,kind:'dsh-tavern-character-workspace',version:1,raw}
+  input.chat.mvu={enabled:false}
+  input.chat.macroState={userName:'阿禾',local:{},global:{}}
+  input.chat.mobileOpeningReview={version:1,userName:'阿禾',values:{points:3},
+   digest:createHash('sha256').update(JSON.stringify(raw.extensions.dsh_tavern.openingSetup)).digest('hex')}
+  input.chat.variables={stat_data:{points:3}}
+  input.chat.messages.unshift({role:'assistant',text:'Opening',turn:1,greeting:true,swipeId:0,
+   swipes:['Opening'],variables:[structuredClone(input.chat.variables)]})
+ }
  const parent=Session.create('session-parent',undefined,{id:'session-parent',version:3,createdAt:1,isSeeded:false,agentPreset:'tavern'})
  parent.append('turn/start',{turn:1})
  parent.append('user/message',{id:'u',role:'user',source:{kind:'user'},content:[{type:'text',text:'hello'}]},{surfaceOp:'append'})
@@ -116,7 +129,8 @@ try {
  assert.equal((await transfer('POST',url,bytes)).status,200)
  const preview=(await host.rpc('inspectMobileSaveImport',{ticket})).preview
  assert.equal(preview.cardName,'Hero');assert.equal(preview.duplicate,false)
- assert.deepEqual(preview.content,{card:true,avatar:false,staticWorldbook:true,nativeEvents:input.session.events.length})
+ assert.equal(preview.content.declarativeOpening,process.env.MOBILE_SAVE_DECLARATIVE==='1')
+ assert.deepEqual(preview.content,{card:true,avatar:false,staticWorldbook:true,declarativeOpening:process.env.MOBILE_SAVE_DECLARATIVE==='1',nativeEvents:input.session.events.length})
  assert.deepEqual(preview.conflicts,{alwaysNew:true,duplicate:false})
  const request={requestId:'import-roundtrip',ticket,digest:preview.digest,confirmDuplicate:false}
  const importing=host.rpc('commitMobileSaveImport',request)
@@ -212,6 +226,17 @@ try {
  }
  const opened=(await host.rpc('getSession',{sessionId:imported.sessionId})).view
  assert.ok(opened.replyProjections.some(row=>row.text===prose),'real RPC view must carry authoritative body projection')
+ if(process.env.MOBILE_SAVE_DECLARATIVE==='1'){
+  assert.equal(opened.playerName,'阿禾')
+  assert.equal(opened.tavernMvuRuntime,null)
+  assert.equal(restored.manifest.mobileProjection.version,5)
+  assert.deepEqual(restored.chat.variables,{stat_data:{points:3}})
+  assert.deepEqual(restored.chat.messages[0].variables,[{stat_data:{points:3}}])
+  assert.deepEqual(restored.revisions[0].state.variables,{stat_data:{points:3}})
+  assert.equal(JSON.parse(restored.card.payload.text).extensions.dsh_tavern.openingSetup.fields[0].variable,'points')
+  assert.equal(agentCreates,0)
+ }
+
 
  assert.equal(restored.chat.openingWorldbookSnapshot.document.entries[0].content,'Gate closes at dusk')
  assert.equal(restored.chat.id,imported.chatId);assert.equal(creates,1)

@@ -216,6 +216,7 @@ export function createConversationInitialization(options) {
     }), chat.sceneOpeningWorldbook))
     if (preparation && groupOfMode(chatMode) === 'play') {
       chat.variables = structuredClone(preparation.variables || {});
+      if (preparation.mobileOpeningReview) chat.mobileOpeningReview = structuredClone(preparation.mobileOpeningReview)
       const opening = chat.messages.find(message => message.greeting);
       if (preparation.mobileDeclarative && opening) {
         opening.swipeId = selectedOpeningIndex

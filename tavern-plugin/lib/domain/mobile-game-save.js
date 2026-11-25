@@ -1,5 +1,9 @@
 import { mobileForkBoundary } from './mobile-fork-boundary.js'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { applyOpeningVariables, readMobileOpeningSetup, resolveMobileOpening,
+  MOBILE_OPENING_DATA_DEPTH, MOBILE_OPENING_DATA_NODES, MOBILE_OPENING_VALUES_LIMIT, MOBILE_OPENING_STATE_LIMIT
+} from './mobile-opening-setup.js'
 import { isTavernSurfaceEdit } from './session-surface-mutations.js'
 import { nativeOpeningMessageId } from './native-opening.js'
 import { cardAssetSource, isPng } from './card-assets.js'
@@ -19,7 +23,7 @@ import { readZipEntries, writeZipEntries } from './zip-entries.js'
 // chunks/embedded fields fail rather than smuggling unprojected metadata.
 // Static preset phases/inspection documents and prepared-book v2 metadata are
 // allowlisted; disabled entries are checked too. Pending native inbox is rejected.
-// Still excluded: scripted presets, MVU/nonempty variables,
+// Still excluded: scripted presets, MVU and variables outside declared opening state,
 // runtime import checkpoints, scene archives/images, CHARX, model attachments,
 // tool execution history, unknown tool declarations and opaque provider replayState.
 // Auxiliary title requests become fixed ignorable markers without reading data. Unknown event types
@@ -67,7 +71,106 @@ const entryExtensions = record({ ...inertContainers,
   ...fields('position depth role display_index displayIndex probability use_probability useProbability selective_logic selectiveLogic case_sensitive caseSensitive match_whole_words matchWholeWords scan_depth scanDepth exclude_recursion excludeRecursion prevent_recursion preventRecursion delay_until_recursion delayUntilRecursion sticky cooldown delay group group_override groupOverride group_weight groupWeight use_group_scoring useGroupScoring automation_id automationId vectorized match_persona_description matchPersonaDescription match_character_description matchCharacterDescription match_character_personality matchCharacterPersonality match_character_depth_prompt matchCharacterDepthPrompt match_scenario matchScenario match_creator_notes matchCreatorNotes outlet_name ignore_budget', scalar),
   triggers: list(string)
 })
-const cardExtensions = record({ ...inertContainers, talkativeness: scalar, fav: scalar, world: string,
+// Closed JSON data projection for declarative forms and their initial values.
+function openingJson(input, path, maxChars, shared) {
+  const budget = { nodes:0, chars:0 }
+  function copy(value, depth) {
+    if (++budget.nodes > MOBILE_OPENING_DATA_NODES || depth > MOBILE_OPENING_DATA_DEPTH) fail(path, 'opening data structure exceeds bounds')
+    if (typeof value === 'string') {
+      if ((budget.chars += value.length) > maxChars) fail(path, 'opening data exceeds size limit')
+      return value
+    }
+    if (value === null || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)) return value
+    if (!value || typeof value !== 'object') fail(path, 'expected opening JSON data')
+    const keys = Object.keys(value)
+    if (Array.isArray(value)) {
+      if (keys.length !== value.length || keys.length > MOBILE_OPENING_DATA_NODES) fail(path, 'invalid opening array')
+      return Array.from(keys, (key, index) => {
+        if (key !== String(index)) fail(path, 'invalid opening array entry')
+        return copy(own(value, key), depth + 1)
+      })
+    }
+    const proto = Object.getPrototypeOf(value)
+    if (proto !== null && proto !== Object.prototype) fail(path, 'expected plain opening object')
+    if (keys.length > MOBILE_OPENING_DATA_NODES) fail(path, 'opening object exceeds field limit')
+    const result = {}
+    for (const key of keys) {
+      if (Object.hasOwn(Object.prototype, key) || key === 'prototype' || key.includes('\0')) fail(path, 'unsafe opening field')
+      if ((budget.chars += key.length) > maxChars) fail(path, 'opening data exceeds size limit')
+      result[key] = copy(own(value, key), depth + 1)
+    }
+    return result
+  }
+  const result = copy(input, 0)
+  const chars = JSON.stringify(result).length
+  if (chars > maxChars) fail(path, 'opening data exceeds size limit')
+  if (shared) {
+    shared.chars += chars
+    shared.nodes += budget.nodes
+    if (shared.chars > 8 * 1024 * 1024 || shared.nodes > 250000) fail(path, 'aggregate opening state exceeds save bounds')
+  }
+  return result
+}
+function openingSetup(value, path) {
+  const spec = openingJson(value, path, 1024 * 1024)
+  try { readMobileOpeningSetup({ extensions:{ dsh_tavern:{ openingSetup:spec } } }) }
+  catch { fail(path, 'invalid declarative opening form') }
+  return spec
+}
+function openingVariables(value, path, shared) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail(path, 'expected opening variables')
+  const keys = Object.keys(value)
+  if (!keys.length) return emptyObject(value, path)
+  const stat = own(value, 'stat_data')
+  if (keys.length !== 1 || !stat || typeof stat !== 'object' || Array.isArray(stat)) fail(path, 'only declarative stat_data is portable')
+  return { stat_data:openingJson(stat, path + '.stat_data', MOBILE_OPENING_STATE_LIMIT, shared) }
+}
+function openingFormOf(snapshot) { return readMobileOpeningSetup(snapshot?.raw || snapshot) }
+function assertOpeningPlacement(chat, path) {
+  const messages = own(chat, 'messages')
+  if (!Array.isArray(messages) || messages.length > 20000) fail(path, 'expected bounded message list')
+  for (const [i, message] of messages.entries()) {
+    const vars = own(message, 'variables')
+    if (vars === undefined) continue
+    if (!Array.isArray(vars) || vars.length > 20000) fail(path, 'expected bounded swipe list')
+    const selected = own(message, 'swipeId')
+    for (let j = 0; j < vars.length; j++) {
+      const item = own(vars, String(j))
+      if (nonempty(item) && (i !== 0 || own(message, 'greeting') !== true || own(message, 'role') !== 'assistant' || selected !== j)) {
+        fail(path, 'opening variable state is misplaced')
+      }
+    }
+  }
+}
+function assertOpeningState(chat, capabilities) {
+  const path = 'chat.variables'
+  const bound = chat.variables?.stat_data, review = chat.mobileOpeningReview
+  const greeting = chat.messages[0]?.greeting ? chat.messages[0] : null
+  const greetingValues = greeting?.variables?.some(nonempty)
+  if (bound === undefined && !greetingValues && !review) return
+  const form = openingFormOf(chat.cardDefinitionSnapshot)
+  if (!form || !bound || !review || chat.mvu?.enabled !== false) fail(path, 'requires reviewed declarative opening state with MVU disabled')
+  if (!review.userName.trim() || review.userName.length > 80) fail(path, 'invalid reviewed opening name')
+  const captured = {}
+  let expected
+  try {
+    const resolved = resolveMobileOpening(form, { digest:review.digest, values:review.values }, {
+      userName:review.userName, charName:chat.cardDefinitionSnapshot.name || chat.cardName || '',
+      captureInput:(key, value) => { captured[key] = value }
+    })
+    expected = applyOpeningVariables({}, resolved.variables)
+  } catch { fail(path, 'opening review no longer resolves against the persisted form') }
+  if (!isDeepStrictEqual(captured, review.values) || !isDeepStrictEqual(expected, chat.variables))
+    fail(path, 'opening state does not match the reviewed initialization')
+  capabilities.assertContent({ openingValues:bound, openingInput:review.values, userName:review.userName })
+  if (greeting) {
+    const selected = greeting.swipeId
+    if (!greetingValues || !Number.isSafeInteger(selected) || selected < 0 || greeting.swipes?.length !== greeting.variables.length ||
+      selected >= greeting.variables.length || !isDeepStrictEqual(greeting.variables[selected], chat.variables))
+      fail(path, 'inconsistent declarative greeting variables')
+  }
+}
+const cardExtensions = record({ ...inertContainers, dsh_tavern:record({ openingSetup }, ['openingSetup']), talkativeness: scalar, fav: scalar, world: string,
   depth_prompt: record({ prompt: string, depth: number, role: string }) })
 const bookEntry = record({ ...inertContainers,
   ...fields('id uid insertion_order order position depth probability selectiveLogic', scalar),
@@ -366,7 +469,10 @@ const generationOverride = record({ ...fields('provider model reasoningEffort', 
 const generationCandidate = (value, path) => value === 'inherit' ? value : generationOverride(value, path)
 const generationSettings = record({ schema: oneOf(1), foreground: nullable(generationOverride),
   candidate: nullable(generationCandidate), foregroundBase: nullable(generationOverride), updatedAt: number }, ['schema'])
-const state = record({ mobileForkBoundary: record({schema:oneOf(1),messageCount:positiveInteger,turn:positiveInteger,atSeq:integer},['schema','messageCount','turn','atSeq']), id: string, sessionId: string, cardPath: string, cardName: string, mode: string,
+function state(input, path, shared) {
+  const vars = (value, path) => openingVariables(value, path, shared)
+  assertOpeningPlacement(input, path + '.messages.variables')
+  return record({ mobileForkBoundary: record({schema:oneOf(1),messageCount:positiveInteger,turn:positiveInteger,atSeq:integer},['schema','messageCount','turn','atSeq']), id: string, sessionId: string, cardPath: string, cardName: string, mode: string,
   _storageRevision: number, title: string,
   guides: list(record({ id: string, text: string, createdAt: number }, ['id','text'])),
   userProfileEnabled: boolean, userProfileId: string, userProfileRevision: integer,
@@ -377,21 +483,27 @@ const state = record({ mobileForkBoundary: record({schema:oneOf(1),messageCount:
   runtimePresetSnapshot: nullable(staticPreset), runtimePresetPath: string,
   mobileGenerationSettings: nullable(generationSettings), generationConfigRevision: integer,
   preparedWorldBook: nullable(preparedBook), lastWorldBookRecall: nullable(preparedBook),
-  variables: emptyObject, mvu: record({ enabled: oneOf(false) }, ['enabled']),
+  variables: vars, mobileOpeningReview: record({ version:oneOf(1), digest:string, userName:string,
+    values:(value,path) => openingJson(value,path,MOBILE_OPENING_VALUES_LIMIT,shared) }, ['version','digest','userName','values']),
+  mvu: record({ enabled: oneOf(false) }, ['enabled']),
   regeneratedDshTurns: nativeTurnMap, suppressedDshTurns: list(positiveInteger),
   messages: list(record({ role: string, turn: number, text: string,
     nativeAnchor, mobileBodyProjection: oneOf(true),
     ...fields('sourceText projectionText sessionText displayText displayMode name', string),
-    ...fields('ts swipeId', number), ...fields('native greeting hidden incomplete', boolean), swipes: list(string), variables: list(emptyObject), displayParts: list(record({kind:oneOf('markdown','html'),text:string},['kind','text']))
+    ...fields('ts swipeId', number), ...fields('native greeting hidden incomplete', boolean), swipes: list(string), variables: list(vars), displayParts: list(record({kind:oneOf('markdown','html'),text:string},['kind','text']))
   }, ['role', 'text'])),
   timeline: record({ schemaVersion: number, branchId: string, revision: number, updatedAt: number, checkpoints: list(checkpoint) })
-}, ['id', 'sessionId', 'cardPath', 'mode', 'messages'])
+}, ['id', 'sessionId', 'cardPath', 'mode', 'messages'])(input, path)
+}
 // Structural projection shared by the phone fork preparer. This is NOT a
 // capability grant: that caller must validate live and historical static
 // resources before and after projection, and must never publish from this alone.
 // Unknown fields are not read, so old receipts/queues/credentials stay outside.
 export function projectMobileForkChatState(input) {
   const result = state(input, '$.chat')
+  emptyObject(result.variables ?? {}, '$.chat.variables')
+  if (result.mobileOpeningReview) fail('chat.mobileOpeningReview', 'declarative forks are not yet supported')
+  for (const message of result.messages) for (const vars of message.variables || []) emptyObject(vars, '$.chat.messages.variables')
   if (own(input, 'macroState') !== undefined) result.macroState = record({ userName: string, local: emptyObject, global: emptyObject })(own(input, 'macroState'), '$.chat.macroState')
   if (own(input, 'disabledWritingSkills') !== undefined) result.disabledWritingSkills = list(string)(own(input, 'disabledWritingSkills'), '$.chat.disabledWritingSkills')
   if (own(input, 'hiddenDshErrorTurns') !== undefined) result.hiddenDshErrorTurns = list(positiveInteger)(own(input, 'hiddenDshErrorTurns'), '$.chat.hiddenDshErrorTurns')
@@ -408,11 +520,15 @@ const payload = (value, path) => {
   result.text = JSON.stringify(document)
   return result
 }
-const shape = record({ chat: state, revisions: list(record({ revision: number, state }, ['revision', 'state'])),
+function shape(input, path) {
+  const shared = { chars:0, nodes:0 }
+  const projectState = (value, path) => state(value, path, shared)
+  return record({ chat: projectState, revisions: list(record({ revision: number, state:projectState }, ['revision', 'state'])),
   session: record({ header: record({ id: string, version: number, createdAt: integer, isSeeded: boolean, agentPreset: oneOf('tavern') }, ['id']), inheritedEventCount: number, events: list(event) }, ['header', 'events']),
   card: nullable(record({ path: string, payload }, ['payload'])),
   tavernVersion: string, exportedAt: number, warnings: list(record({ code: string, fieldPath: string, reason: string }, ['code', 'fieldPath', 'reason']))
-}, ['chat', 'revisions', 'session'], ['manifest'])
+}, ['chat', 'revisions', 'session'], ['manifest'])(input, path)
+}
 
 /** Project only reviewed fields; deliberately not a lossless desktop export. */
 export function projectMobileGameSave(input, { capabilities } = {}) {
@@ -527,12 +643,20 @@ function validateProjection(save, original, capabilities) {
     }
     // No opaque runtime state is portable. Missing schema support is an error,
     // not a fabricated promise that rollback/continuation is lossless.
-    for (const key of ['scriptState', 'variables',
+    for (const key of ['scriptState',
       'tavernPluginMetadata', 'tavernHelperScriptVariables', 'tavernScriptPrompts']) {
       if (nonempty(own(raw, key))) fail('chat.' + key, 'unsupported nonempty runtime snapshot')
     }
-    for (const msg of own(raw, 'messages') || []) {
-      if (own(msg, 'variables') !== undefined) list(emptyObject)(own(msg, 'variables'), 'chat.messages.variables')
+    assertOpeningState(value, capabilities)
+    if (openingFormOf(value.cardDefinitionSnapshot) && own(raw, 'macroState') !== undefined) {
+      const macro = own(raw, 'macroState')
+      // Read only the static player name; macro stores are not portable.
+      const name = string(own(macro, 'userName'), 'chat.macroState.userName')
+      if (!name.trim() || name.length > 80) fail('chat.macroState.userName', 'invalid player name')
+      capabilities.assertContent(name)
+      value.macroState = { userName:name, local:{}, global:{} }
+      const warnings = OMITTED.get(value)
+      if (warnings) OMITTED.set(value, warnings.filter(item => !item.fieldPath.endsWith('.macroState')))
     }
     for (const cp of value.timeline?.checkpoints || []) {
       integer(cp.beforeRevision, 'checkpoint.beforeRevision')
@@ -623,7 +747,11 @@ export function buildMobileGameSave(input, { integrity = true, ...options } = {}
   // silently dropping the boundary. Unmarked saves keep their v3 compatibility.
   // v2 adds local Guide/preference snapshots. Installed v25 rejects this
   // metadata version rather than silently dropping those fields.
-  manifest.mobileProjection = { version: projected.chat.mobileForkBoundary ? 4 : 3, warnings: projected.warnings }
+  // v5 keeps the closed declarative v2 form and opening-only state.
+  const card = projected.card?.payload
+  const hasOpening = [projected.chat, ...projected.revisions.map(item => item.state)].some(item => openingFormOf(item.cardDefinitionSnapshot)) ||
+    (card && readMobileOpeningSetup(cardAssetSource(card).card))
+  manifest.mobileProjection = { version: hasOpening ? 5 : projected.chat.mobileForkBoundary ? 4 : 3, warnings: projected.warnings }
   if (integrity) manifest.integrity = { algorithm: 'sha256', manifestSha256: sha256(JSON.stringify(manifest)),
     entries: [...files].filter(([path]) => path !== 'manifest.json').map(([path, data]) => ({ path, bytes: data.length, sha256: sha256(data) })) }
   files.set('manifest.json', Buffer.from(JSON.stringify(manifest)))
@@ -765,7 +893,7 @@ export function readMobileGameSave(bytes, { requireIntegrity = false, tavernVers
   const input = readGameSave(bytes, { tavernVersion })
   for (const key of ['plugins', 'script', 'scene']) if (input[key] === null) delete input[key]
   if (manifest.mobileProjection !== undefined) {
-    const metadata = record({ version: oneOf(1, 2, 3, 4), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
+    const metadata = record({ version: oneOf(1, 2, 3, 4, 5), warnings: shapeWarnings }, ['version', 'warnings'])(manifest.mobileProjection, 'manifest.mobileProjection')
     input.warnings = metadata.warnings
   }
   const projected = validateMobileGameSave(input, options)

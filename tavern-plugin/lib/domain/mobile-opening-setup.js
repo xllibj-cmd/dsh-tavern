@@ -9,9 +9,14 @@ function parseOpeningScriptStart(value) {
   fail('剧本起点须为从 1 开始的块号或自由故事')
 }
 
+export const MOBILE_OPENING_DATA_DEPTH = 24
+export const MOBILE_OPENING_DATA_NODES = 20000
+export const MOBILE_OPENING_VALUES_LIMIT = 48000
+export const MOBILE_OPENING_STATE_LIMIT = 128000
+
 const KEY = /^[a-z][a-z0-9_]{0,31}$/
 const PATH = /^[^.\s]+(\.[^.\s]+)*$/
-const forbidden = key => ['__proto__', 'prototype', 'constructor'].includes(key) || Object.hasOwn(Object.prototype, key)
+const forbidden = key => key.includes('\0') || key === 'prototype' || Object.hasOwn(Object.prototype, key)
 const safePath = path => PATH.test(path) && !path.split('.').some(forbidden)
 const PLACEHOLDER = /\{\{\s*([Uu][Ss][Ee][Rr]|[Cc][Hh][Aa][Rr])\s*\}\}|\{([a-z][a-z0-9_]{0,31})(?:\.(label|text))?(?:\|([^{}]*))?\}/g
 const VALUE_TYPES = new Set(['name', 'text', 'choice', 'multi', 'slider', 'toggle'])
@@ -250,7 +255,7 @@ function renderTemplate(value, context) {
  * Turns submitted values into the v1 start payload: { playerName, variables, message, scriptStart?, worldbook? }.
  * requireMessage false: a start that keeps its greeting (a stage opening page) needs no message, so '' is allowed.
  */
-export function resolveOpeningSetup(spec, values = {}, { userName = '你', charName = '', requireMessage = true } = {}) {
+export function resolveOpeningSetup(spec, values = {}, { userName = '你', charName = '', requireMessage = true, captureInput } = {}) {
   if (!plain(values)) fail('提交的内容须为对象')
   const fields = new Map(spec.fields.filter(field => VALUE_TYPES.has(field.type)).map(field => [field.key, field]))
   const states = new Map()
@@ -264,6 +269,7 @@ export function resolveOpeningSetup(spec, values = {}, { userName = '你', charN
     const visible = !field.when || Object.entries(field.when).every(([key, expected]) => states.has(key) && matches(states.get(key).value, expected))
     if (!visible) continue
     const state = fieldState(field, values[field.key], userName)
+    if (captureInput && Object.hasOwn(values, field.key)) captureInput(field.key, values[field.key])
     states.set(field.key, state)
     if (field.type === 'name') context.userName = playerName = state.value
     if (field.type === 'slider' && group) spent += state.value - field.min
@@ -308,7 +314,7 @@ export function openingWorldbookEnabled(title, worldbook) {
 // ---- display ----------------------------------------------------------------------------------
 
 function checkJson(value, depth = 0, budget = { nodes:0 }) {
-  if (depth > 24 || ++budget.nodes > 20000) fail('字段结构过大')
+  if (depth > MOBILE_OPENING_DATA_DEPTH || ++budget.nodes > MOBILE_OPENING_DATA_NODES) fail('字段结构过大')
   if (Array.isArray(value) || plain(value)) {
     for (const [key, child] of Object.entries(value)) {
       if (forbidden(key)) fail('字段名称不安全')
@@ -331,9 +337,14 @@ export function resolveMobileOpening(form, input, context) {
   const fields = new Set(form.spec.fields.filter(field => VALUE_TYPES.has(field.type)).map(field => field.key))
   if (!plain(input.values) || Object.keys(input.values).some(key => !fields.has(key))) fail('开局设置字段无效')
   checkJson(input.values)
-  if (JSON.stringify(input.values).length > 48000) fail('开局设置输入过大')
+  if (JSON.stringify(input.values).length > MOBILE_OPENING_VALUES_LIMIT) fail('开局设置输入过大')
   const result = resolveOpeningSetup(form.spec, input.values, context)
-  if (result.message.length > 40000 || JSON.stringify(result.variables).length > 128000) fail('开局设置生成内容过大')
+  if (result.message.length > 40000 || JSON.stringify(result.variables).length > MOBILE_OPENING_STATE_LIMIT) fail('开局设置生成内容过大')
+  // Bound the nested representation that will be written to the Chat, not only
+  // the flat dot-path map. The save reader enforces the same depth/size.
+  const { stat_data } = applyOpeningVariables({}, result.variables)
+  checkJson(stat_data)
+  if (JSON.stringify(stat_data).length > MOBILE_OPENING_STATE_LIMIT) fail('开局设置生成内容过大')
   return result
 }
 

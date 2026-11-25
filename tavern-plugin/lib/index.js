@@ -2343,7 +2343,8 @@ export async function apply(ctx, config = {}) {
       turns: save.chat.messages.filter(row=>row.role==='assistant'&&!row.greeting).length,
       revisions: save.revisions.length, tavernVersion: save.manifest?.tavernVersion || '',
       warnings: save.warnings || [], duplicate, encrypted: false,
-      content: { card: true, avatar: save.card?.payload?.kind === 'png', staticWorldbook: Boolean(save.chat.openingWorldbookSnapshot?.document), nativeEvents: save.session.events.length },
+      content: { card: true, avatar: save.card?.payload?.kind === 'png', staticWorldbook: Boolean(save.chat.openingWorldbookSnapshot?.document),
+        declarativeOpening: Boolean(save.chat.variables?.stat_data), nativeEvents: save.session.events.length },
       conflicts: { alwaysNew: true, duplicate } } }
   }
   async function queryMobileSaveImport(requestId) {
@@ -2959,9 +2960,11 @@ export async function apply(ctx, config = {}) {
     const playerName = str(userName).trim().slice(0, 80) || '你'
     const scriptDigest = script ? createHash('sha256').update(JSON.stringify(script)).digest('hex') : ''
     if (!form && (!script || input?.digest !== scriptDigest || !input.values || typeof input.values !== 'object' || Array.isArray(input.values) || Object.keys(input.values).length)) throw new Error('剧本或选项已变化，请重新预览')
-    const result = form ? resolveMobileOpening(form, { digest: input?.digest, values: input?.values }, { userName:playerName, charName:card.name })
+    const openingReview = form ? { version:1, digest:form.digest, userName:playerName, values:{} } : undefined
+    const result = form ? resolveMobileOpening(form, { digest: input?.digest, values: input?.values },
+      { userName:playerName, charName:card.name, captureInput:(key, value) => { openingReview.values[key] = structuredClone(value) } })
       : { playerName, message:'', variables:{} }
-    mobileCapabilities.assertContent({ message: result.message, variables: result.variables })
+    mobileCapabilities.assertContent({ message: result.message, variables: result.variables, openingInput:openingReview?.values })
     if (result.scriptStart?.chunk && !script) throw new Error('该选项需要先绑定剧本')
     if (input.chunk !== undefined && (!script || result.scriptStart || !Number.isSafeInteger(input.chunk))) throw new Error('剧本起点参数无效')
     const mode = script && result.scriptStart?.mode !== 'story' ? 'script' : 'story'
@@ -2969,7 +2972,7 @@ export async function apply(ctx, config = {}) {
     if (mode === 'script' && (chunk < 1 || chunk > layoutMobileScript(script).chunks.length)) throw new Error('剧本起点超出范围')
     const review = createHash('sha256').update(JSON.stringify([card.path, card, preparation.openingId, form?.digest,
       result, preparation.worldbookSnapshot, scriptDigest, mode, chunk])).digest('hex')
-    return { result: { ...result, mode, ...(mode === 'script' ? { chunk } : {}) }, review }
+    return { result: { ...result, mode, ...(mode === 'script' ? { chunk } : {}) }, review, openingReview }
   }
 
   async function previewMobileOpening(args) {
@@ -2985,7 +2988,8 @@ export async function apply(ctx, config = {}) {
     const draft = await openingPreparation.create(path, { card, userName: args.userName })
     try {
       const preparation = openingPreparation.resolve(draft.id, path, args.openingId, { allowBlank:true })
-      return reviewedMobileOpening(card, form, args, args.userName, preparation, await currentMobileScript(path))
+      const { result, review } = reviewedMobileOpening(card, form, args, args.userName, preparation, await currentMobileScript(path))
+      return { result, review }
     } finally { openingPreparation.release(draft.id) }
   }
 
@@ -3013,10 +3017,10 @@ export async function apply(ctx, config = {}) {
     } else if (preparationId) preparation = openingPreparation.resolve(preparationId, cardPath, openingId)
     if (mobileBasic && !mobileScript) preparation = { ...preparation, mobileStoryOnly:true }
     if (form || mobileScript) {
-      const { result, review } = reviewedMobileOpening(openingCard, form, mobileOpening, userName, preparation, mobileScript)
+      const { result, review, openingReview } = reviewedMobileOpening(openingCard, form, mobileOpening, userName, preparation, mobileScript)
       if (review !== mobileOpening.review) throw new Error('开局人物卡、选项或世界书已变化，请重新预览')
       userName = result.playerName
-      if (form) preparation = applyMobileOpening(preparation, result)
+      if (form) preparation = { ...applyMobileOpening(preparation, result), mobileOpeningReview:openingReview }
       mode = result.mode
       preparation = { ...preparation, mobileStoryOnly: result.mode === 'story',
         ...(result.mode === 'script' ? { mobileScriptSnapshot:mobileScript, mobileScript:layoutMobileScript(mobileScript), mobileScriptCursor:result.chunk - 1 } : {}) }

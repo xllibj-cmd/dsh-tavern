@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { crc32, deflateSync } from 'node:zlib'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { projectMobileGameSave, validateMobileGameSave, buildMobileGameSave, readMobileGameSave, remapMobileGameSave } from '../tavern-plugin/lib/domain/mobile-game-save.js'
 import { buildGameSave, readGameSave } from '../tavern-plugin/lib/domain/game-save.js'
 import { readZipEntries, writeZipEntries } from '../tavern-plugin/lib/domain/zip-entries.js'
@@ -1477,4 +1477,79 @@ test('备份入口拒绝隐藏或未完成的继承终端',async()=>{
   const broken=structuredClone(input);broken.chat.messages.at(-1)[flag]=true
   assert.throws(()=>buildMobileGameSave(broken,options),{code:'TAVERN_MOBILE_SAVE_UNSUPPORTED'})
  }
+})
+
+function declarativeSaveFixture() {
+  const input = fixture()
+  const card = { name:'Hero', first_mes:'Opening',
+    extensions:{ dsh_tavern:{ openingSetup:{ version:2, fields:[
+      { type:'text', key:'alias', label:'Alias', variable:'hero.alias' },
+      { type:'multi', key:'traits', label:'Traits', options:['calm','bold'], variable:'traits' }
+    ], message:'{alias}' } } } }
+  input.card.payload.text = JSON.stringify(card)
+  const state = input.chat
+  state.cardDefinitionSnapshot = { kind:'dsh-tavern-character-workspace', version:1, name:'Hero', path:state.cardPath, raw:card }
+  state.mvu = { enabled:false }
+  state.macroState = { userName:'阿禾', local:{}, global:{} }
+  state.mobileOpeningReview = { version:1,
+    digest:createHash('sha256').update(JSON.stringify(card.extensions.dsh_tavern.openingSetup)).digest('hex'),
+    userName:'阿禾',values:{alias:'chat-old cards/old.json',traits:['calm']} }
+  state.variables = { stat_data:{ hero:{ alias:'chat-old cards/old.json' }, traits:['calm'] } }
+  state.messages.unshift({ role:'assistant', turn:1, text:'Opening', greeting:true, swipeId:1, swipes:['Earlier','Opening'],
+    variables:[{},structuredClone(state.variables)] })
+  const older = structuredClone(state)
+  older._storageRevision = 1
+  input.revisions.push({ revision:1, state:older })
+  state.timeline.checkpoints.push({ beforeRevision:1 })
+  return input
+}
+
+test('phone save roundtrips only declared opening variables in current and rollback snapshots', () => {
+  const input = declarativeSaveFixture()
+  const bytes = buildMobileGameSave(input, options)
+  const restored = readMobileGameSave(bytes, options)
+  assert.equal(restored.manifest.mobileProjection.version,5)
+  assert.deepEqual(restored.chat.variables,input.chat.variables)
+  assert.deepEqual(restored.chat.messages[0].variables,input.chat.messages[0].variables)
+  assert.deepEqual(restored.chat.macroState,input.chat.macroState)
+  assert.equal(JSON.parse(restored.card.payload.text).extensions.dsh_tavern.openingSetup.version,2)
+  assert.deepEqual(restored.revisions[0].state.variables,input.chat.variables)
+  const mapped = remapMobileGameSave(restored,{ chatId:'new-chat',sessionId:'new-session',cardPath:'cards/new.json' },options)
+  assert.equal(mapped.chat.id,'new-chat')
+  assert.equal(mapped.chat.variables.stat_data.hero.alias,'chat-old cards/old.json')
+})
+
+test('phone save rejects undeclared, overlong, dynamic or misplaced opening variable state', () => {
+  for (const mutate of [
+    input => { delete input.chat.cardDefinitionSnapshot },
+    input => { delete input.chat.mobileOpeningReview },
+    input => { input.chat.variables.stat_data.traits = {invalid:true}; input.chat.messages[0].variables[1] = structuredClone(input.chat.variables) },
+    input => { input.revisions[0].state.variables.stat_data.hero.extra = 3 },
+    input => { input.chat.variables.stat_data.traits = ['x'.repeat(128001)] },
+    input => { input.chat.variables.stat_data.hero.alias = '<% invalid %>' },
+    input => { input.chat.variables.stat_data.hero.alias = JSON.parse('{"__proto__":{}}') },
+    input => { input.chat.variables.stat_data.hero.alias = { scripts:['invalid'] } },
+    input => { input.chat.messages.at(-1).variables = [structuredClone(input.chat.variables)] },
+    input => { input.chat.messages[0].variables[1].stat_data.hero.alias = 'changed' },
+    input => { input.chat.mvu.enabled = true }
+  ]) {
+    const input = declarativeSaveFixture()
+    mutate(input)
+    assert.throws(() => buildMobileGameSave(input,options),/Mobile save|harmonyos-basic/)
+  }
+})
+
+test('phone declarative backup preserves the exact reviewed PNG card and avatar', async () => {
+  const { pngWithCard, cardAssetSource } = await import('../tavern-plugin/lib/domain/card-assets.js')
+  const input = declarativeSaveFixture()
+  const raw = { spec:'chara_card_v3', spec_version:'3.0', data:JSON.parse(input.card.payload.text) }
+  const avatar = pngWithCard(pixelPng,JSON.stringify(raw))
+  input.card.payload = { kind:'png',name:'hero.png',fileB64:avatar.toString('base64') }
+  const result = readMobileGameSave(buildMobileGameSave(input,options),options)
+  assert.deepEqual(result.chat.variables,input.chat.variables)
+  assert.deepEqual(Buffer.from(result.card.payload.fileB64,'base64'),avatar)
+  assert.deepEqual(cardAssetSource(result.card.payload).card,raw)
+  const payloadOnly = fixture()
+  payloadOnly.card.payload = input.card.payload
+  assert.equal(readMobileGameSave(buildMobileGameSave(payloadOnly,options),options).manifest.mobileProjection.version,5)
 })

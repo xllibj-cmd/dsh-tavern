@@ -848,6 +848,18 @@ test('real mobile declarative opening previews without writing and rechecks chan
   assert.equal(persisted.variables.stat_data.points,2);
   assert.equal(persisted.messages[0].variables[0].stat_data.points,2);
   assert.equal(persisted.openingWorldbookSnapshot.document.entries[0].disable,true);
+  const { buildMobileGameSave, readMobileGameSave } = await import('./tavern-plugin/lib/domain/mobile-game-save.js');
+  const { createMobileCapabilities } = await import('./tavern-plugin/lib/domain/mobile-capabilities.js');
+  const saveOptions = {capabilities:createMobileCapabilities('harmonyos-basic')};
+  const portable = readMobileGameSave(buildMobileGameSave({
+    chat:{...persisted,sessionId:'fixture-native'},revisions:[],
+    session:{header:{id:'fixture-native',version:2},events:[]},
+    card:{path:card.path,payload:payload('form-play',raw)},tavernVersion:'2.7.0'
+  },saveOptions),saveOptions);
+  assert.equal(portable.chat.variables.stat_data.points,2);
+  assert.equal(portable.chat.messages[0].variables[0].stat_data.points,2);
+  assert.equal(portable.chat.macroState.userName,'阿禾');
+
   assert.deepEqual(result.view.tavernHelperScripts,[]);
   const source = JSON.parse(await readFile(join(data,'resources',book.path),'utf8'));
   assert.equal(source.entries[0].disable,undefined);

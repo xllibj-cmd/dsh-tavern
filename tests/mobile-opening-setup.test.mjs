@@ -44,3 +44,10 @@ test('准入仅开放声明式字段；拒绝作者 HTML、越界点路径及原
   }
   assert.equal(Object.hasOwn(Object.prototype,'danger'),false)
 })
+
+test('opening rejects flat paths whose materialized state exceeds the portable depth', () => {
+  const candidate = structuredClone(card)
+  candidate.extensions.dsh_tavern.openingSetup.fields[0].variable = Array(26).fill('a').join('.')
+  const form = readMobileOpeningSetup(candidate)
+  assert.throws(() => resolveMobileOpening(form,{digest:form.digest,values:{alias:'阿禾'}}),/字段结构过大/)
+})

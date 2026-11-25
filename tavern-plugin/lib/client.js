@@ -15418,6 +15418,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
                                     "；回退版本：" + preview.revisions + "\n来源版本：" + preview.tavernVersion +
                                     "\n内容：角色卡" + (preview.content?.avatar ? "及头像" : "") +
                                     (preview.content?.staticWorldbook ? "、静态世界书快照与绑定" : "（无静态世界书）") +
+                                    (preview.content?.declarativeOpening ? "、声明式开局状态" : "") +
                                     "、前台上下文 " + String(preview.content?.nativeEvents ?? "待核对") + " 条事件。" +
                                     (preview.duplicate ? "\n此备份已导入过；继续将创建另一份副本。" : "") +
                                     (preview.warnings.length ? "\n以下非剧情元数据不会恢复：\n" + preview.warnings.map(item =>
