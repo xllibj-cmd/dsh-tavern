@@ -71,3 +71,28 @@ test('静态卡包可携带声明式 v2 开局但不接受模板或执行扩展'
  raw.data.extensions.dsh_tavern.openingSetup.message='<% active %>'
  assert.throws(()=>readMobileCardArchive({name:'setup.dshcard',archiveB64:zip({value:raw})}),{code:'MOBILE_RESOURCE_CARD_ARCHIVE'})
 })
+
+test('静态导出生成可重新导入的 v1 卡包，保留内嵌书和开局，不携带其他成员',async()=>{
+ const {buildMobileCardArchive}=await import('../tavern-plugin/lib/domain/mobile-card-archive.js')
+ const raw=structuredClone(card)
+ raw.data.extensions.dsh_tavern={openingSetup:{version:2,fields:[{key:'route',type:'text',label:'路线'}],message:'{route}'}}
+ const output=buildMobileCardArchive(raw)
+ assert.equal(output.filename,'dsh-tavern-card.dshcard')
+ const restored=readMobileCardArchive({ name:output.filename, archiveB64:output.bytes.toString('base64') })
+ assert.deepEqual(JSON.parse(restored.payload.text),raw)
+ assert.equal(restored.hasWorldBook,true)
+ assert.equal(restored.hasOpening,true)
+ raw.data.extensions.scripts=[{name:'blocked'}]
+ assert.throws(()=>buildMobileCardArchive(raw),{code:'MOBILE_RESOURCE_CARD_ARCHIVE'})
+})
+
+test('静态导出不会产出缺失剧本绑定的开局选项',async()=>{
+ const {buildMobileCardArchive}=await import('../tavern-plugin/lib/domain/mobile-card-archive.js')
+ const raw=structuredClone(card)
+ raw.data.extensions.dsh_tavern={openingSetup:{version:2,fields:[{key:'route',type:'choice',label:'路线',options:[
+  {label:'自由',scriptStart:{mode:'story'}},{label:'跳转',scriptStart:{chunk:1}}
+ ]}],message:'出发。'}}
+ assert.throws(()=>buildMobileCardArchive(raw),/开局选项依赖外部剧本/)
+ raw.data.extensions.dsh_tavern.openingSetup.fields[0].options.pop()
+ assert.ok(buildMobileCardArchive(raw).bytes.length>0)
+})

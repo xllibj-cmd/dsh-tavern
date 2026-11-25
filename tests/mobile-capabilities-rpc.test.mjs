@@ -1058,3 +1058,59 @@ test('phone previews and durably imports static dshcard as a new playable card w
  } finally { await restarted.dispose(); }
 
 `));
+
+test('real static card export is download-only, authenticated and reimportable without the live external binding', () => profile(`
+ const { Writable, Readable } = await import('node:stream');
+ const raw={spec:'chara_card_v3',spec_version:'3.0',data:{
+  name:'封装测试',first_mes:'档案开场。',
+  extensions:{dsh_tavern:{openingSetup:{version:2,fields:[{key:'place',type:'text',label:'地点'}],message:'去{place}。'}}},
+  character_book:{entries:[{id:1,keys:['灯'],content:'内嵌静态记录',enabled:true}]}
+ }};
+ const card=(await host.rpc('importCard',{payload:payload('archive-source',raw)})).card;
+ const external=(await host.rpc('importWorldBook',{payload:payload('bound-external',{entries:{0:{uid:0,key:['灯'],content:'独立绑定不应进包'}}})})).worldBook;
+ await host.rpc('bindWorldBook',{cardPath:card.path,source:{kind:'standalone',path:external.path}});
+ const readWorking=()=>readFile(join(data,'resources',card.path),'utf8');
+ const before=await readWorking();
+ const {transfer}=await host.rpc('prepareMobileCardArchiveExport',{path:card.path});
+ assert.equal(transfer.direction,'download');assert.equal(transfer.filename,'dsh-tavern-card.dshcard');
+ assert.ok(transfer.bytes<128*1024);
+ host.services.set('connection',{requestRejection:req=>req.headers.cookie==='synthetic-auth'?undefined:401});
+ class Response extends Writable {
+  _write(chunk,encoding,callback){this.chunks.push(Buffer.from(chunk));callback();}
+  writeHead(status,headers){this.status=status;this.headers=headers;this.headersSent=true;}
+ }
+ async function download(cookie){
+  const req=Readable.from([]);
+  Object.assign(req,{method:'GET',url:'/api/dsh-tavern/mobile-save/download/'+transfer.ticket,headers:{cookie}});
+  const res=new Response();res.chunks=[];
+  await host.request(req,res);
+  return {status:res.status,headers:res.headers,bytes:Buffer.concat(res.chunks)};
+ }
+ assert.equal((await download('')).status,401);
+ const {status,headers,bytes}=await download('synthetic-auth');
+ assert.equal(status,200);assert.equal(headers['X-DSH-SHA256'],transfer.sha256);assert.equal(bytes.length,transfer.bytes);
+ const {readMobileCardArchive}=await import('./tavern-plugin/lib/domain/mobile-card-archive.js');
+ const archiveB64=bytes.toString('base64'), name=transfer.filename;
+ const restored=readMobileCardArchive({name,archiveB64}), out=JSON.parse(restored.payload.text);
+ assert.equal(restored.hasOpening,true);assert.equal(out.data.name,raw.data.name);
+ assert.deepEqual(out.data.character_book,raw.data.character_book);
+ assert.doesNotMatch(restored.payload.text,/独立绑定不应进包/);
+ const {preview}=await host.rpc('previewMobileCardArchive',{name,archiveB64});
+ const copied=await host.rpc('submitMobileResourceEdit',{request:{requestId:'export-reimport',kind:'resource.cardArchiveImport',
+  target:{version:preview.version},payload:{ticket:preview.ticket,digest:preview.digest}}});
+ assert.notEqual(copied.result.path,card.path);assert.equal(await readWorking(),before);
+ const open=await host.rpc('getCardOpenings',{path:copied.result.path});
+ const choice={digest:open.mobileOpening.digest,values:{place:'河口'}};
+ const reviewed=await host.rpc('previewMobileOpening',{path:copied.result.path,openingId:'primary',...choice});
+ assert.equal(reviewed.result.message,'去河口。');
+ const started=await host.rpc('startChat',{path:copied.result.path,openingId:'primary',mode:'story',
+  mobileOpening:{...choice,review:reviewed.review}});
+ assert.equal(started.view.mode,'story');
+ // Refuse an oversized working file without trying to parse its JSON.
+ await writeFile(join(data,'resources','cards','too-large.json'),'x'.repeat(2*1024*1024+1));
+ await assert.rejects(host.rpc('prepareMobileCardArchiveExport',{path:'cards/too-large.json'}),/工作文件超过 2 MiB/);
+
+ const dynamic=(await host.rpc('importCard',{payload:payload('active',{name:'活动',first_mes:'<% dynamic %>'})})).card;
+ await assert.rejects(host.rpc('prepareMobileCardArchiveExport',{path:dynamic.path}),/MOBILE_RESOURCE_CARD_ARCHIVE/);
+ await assert.rejects(host.rpc('prepareMobileCardArchiveExport',{path:card.path,destination:'/tmp/elsewhere'}),/MOBILE_CARD_ARCHIVE_ARGUMENTS/);
+`));

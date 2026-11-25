@@ -76,7 +76,7 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
     unlinkSync: disk.unlinkSync, rmdirSync: p => disk.rmSync(p, { recursive: true }), fsyncSync: disk.fsyncSync
   };
   const globals = {
-    MobileSaveWriter: class { cancel() { calls.push(['backup-cancel']); } async save(origin, ticket, context, progress) { calls.push(['backup-save',origin,ticket]); progress('保存完成'); return 'saved'; } },
+    MobileSaveWriter: class { cancel() { calls.push(['backup-cancel']); } async save(origin, ticket, context, progress, mode) { calls.push(['backup-save',origin,ticket,mode]); progress('保存完成'); return 'saved'; } },
     Date: class extends Date { static now() { return wallTime; } },
     fs, hash: { async hash(p) { return digest(disk.readFileSync(p)).toUpperCase(); } },
     util: { TextDecoder: { create: () => ({ decodeToString: b => Buffer.from(b).toString() }) }, generateRandomUUID: () => 'uuid-' + nextTimer++ },
@@ -662,3 +662,44 @@ test('native save accepts only a fixed same-origin ticket and import picker limi
     assert.deepEqual(Array.from(f.pickerRequests[0].fileSuffixFilters),['DSH可恢复存档|.dshsave']);
   } finally { f.cleanup(); }
 });
+
+test('static card writes dispatch only for a main-frame same-origin typed ticket', async()=>{
+ const f=fixture()
+ try {
+  f.page.entryOrigin='http://127.0.0.1:1234'
+  const ticket='12345678-1234-4234-8234-123456789abc'
+  const route='/__harmony_host__/card-archive-save/'
+  for(const [url,main] of [
+   [f.page.entryOrigin+route+ticket,false],
+   [f.page.entryOrigin+route+ticket+'?url=other',true],
+   ['https://example.invalid'+route+ticket,true]
+  ]) assert.equal(f.page.interceptHostNavigation(url,main),true)
+  assert.equal(f.calls.filter(([op])=>op==='backup-save').length,0)
+  assert.equal(f.page.interceptHostNavigation(f.page.entryOrigin+route+ticket),true)
+  await new Promise(done=>setImmediate(done))
+  const actions=f.calls.filter(([op])=>op==='backup-save')
+  assert.deepEqual(actions,[['backup-save',f.page.entryOrigin,ticket,'card-archive']])
+ }finally{f.cleanup()}
+})
+
+test('previous save cleanup cannot clear a new static card export status',async()=>{
+ const f=fixture()
+ try{
+  f.page.entryOrigin='http://127.0.0.1:1234'
+  const ticket='12345678-1234-4234-8234-123456789abc'
+  await f.page.saveGameBackup(ticket)
+  const previous=[...f.timers.values()].find(item=>item.ms===6000)
+  assert.ok(previous)
+  let finished
+  f.page.backupWriter.save=async(_origin,_ticket,_context,progress)=>{
+   progress('正在写入静态人物卡包')
+   return await new Promise(resolve=>{finished=resolve})
+  }
+  const active=f.page.saveStaticDocument(ticket,'card-archive')
+  previous.fn()
+  assert.equal(f.page.backupStatus,'正在写入静态人物卡包')
+  assert.equal(f.page.backupActive,true)
+  finished('saved')
+  await active
+ }finally{f.cleanup()}
+})

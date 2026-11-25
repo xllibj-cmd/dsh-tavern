@@ -30,9 +30,12 @@ export class MobileSaveWriter {
 
   async save(origin: string, ticket: string, context: common.UIAbilityContext,
     progress: (message: string) => void, mode: string = 'backup'): Promise<string> {
-    if (mode !== 'backup' && mode !== 'system-prompts') { throw new Error('BACKUP_INVALID_MODE'); }
+    if (mode !== 'backup' && mode !== 'system-prompts' && mode !== 'card-archive') { throw new Error('BACKUP_INVALID_MODE'); }
     const prompts = mode === 'system-prompts';
-    const maxBytes = prompts ? 1024 * 1024 : 50 * 1024 * 1024;
+    const archive = mode === 'card-archive';
+    const maxBytes = prompts ? 1024 * 1024 : (archive ? 128 * 1024 : 50 * 1024 * 1024);
+    const title = prompts ? '系统提示词' : (archive ? '静态人物卡包' : '备份');
+    const suffix = prompts ? '系统提示词|.json' : (archive ? '静态DSH人物卡|.dshcard' : 'DSH存档|.dshsave');
     if (this.busy) { throw new Error('BACKUP_BUSY'); }
     if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin) ||
       Number(origin.split(':').pop()) > 65535 ||
@@ -43,10 +46,11 @@ export class MobileSaveWriter {
     this.cancelled = false;
     let file: fs.File | undefined;
     let saved = false;
+    let emptyConfirmed = false;
     try {
       const cookie = webview.WebCookieManager.fetchCookieSync(origin);
       if (cookie === '') { throw new Error('BACKUP_AUTH_REQUIRED'); }
-      progress(prompts ? '正在校验系统提示词票据' : '正在校验备份票据');
+      progress('正在校验' + title + '票据');
       this.request = http.createHttp();
       const response = await this.request.request(origin + '/api/dsh-tavern/getMobileSaveTransfer', {
         method: http.RequestMethod.POST, header: { Cookie: cookie, 'Content-Type': 'application/json' },
@@ -58,18 +62,21 @@ export class MobileSaveWriter {
       if (response.responseCode !== 200 || typeof response.result !== 'string') { throw new Error('BACKUP_AUTH_REQUIRED'); }
       const envelope = JSON.parse(response.result) as SaveEnvelope;
       const info = envelope.transfer;
+      const filenameMatches = info && (prompts ? info.filename === 'dsh-tavern-system-prompts.json'
+        : (archive ? info.filename === 'dsh-tavern-card.dshcard' : /^[^/\\:\x00-\x1f]{1,180}\.dshsave$/.test(info.filename)));
       if (!envelope.ok || !info || info.ticket !== ticket || info.direction !== 'download' || info.phase !== 'ready' ||
         !Number.isSafeInteger(info.bytes) || info.bytes <= 0 || info.bytes > maxBytes ||
-        !/^[0-9a-f]{64}$/.test(info.sha256) || (prompts ? info.filename !== 'dsh-tavern-system-prompts.json' : !/^[^/\\:\x00-\x1f]{1,180}\.dshsave$/.test(info.filename))) {
+        !/^[0-9a-f]{64}$/.test(info.sha256) || !filenameMatches) {
         throw new Error('BACKUP_INVALID_TRANSFER');
       }
       if (this.cancelled) { return 'cancelled'; }
       const chooser = new picker.DocumentViewPicker(context);
-      const uris = await chooser.save({ newFileNames: [info.filename], fileSuffixChoices: prompts ? ['系统提示词|.json'] : ['DSH存档|.dshsave'] });
+      const uris = await chooser.save({ newFileNames: [info.filename], fileSuffixChoices: [suffix] });
       if (this.cancelled || uris.length !== 1) { return 'cancelled'; }
       file = fs.openSync(uris[0], fs.OpenMode.WRITE_ONLY);
       // Never silently overwrite a pre-existing nonempty document.
-      if (fs.statSync(file.fd).size !== 0) { fs.closeSync(file); file = undefined; throw new Error('BACKUP_DESTINATION_NOT_EMPTY'); }
+      if (fs.statSync(file.fd).size !== 0) { throw new Error('BACKUP_DESTINATION_NOT_EMPTY'); }
+      emptyConfirmed = true;
       const md = cryptoFramework.createMd('SHA256');
       let received = 0;
       let failure = '';
@@ -93,7 +100,7 @@ export class MobileSaveWriter {
           }
           md.updateSync({ data: new Uint8Array(chunk) });
           received += chunk.byteLength;
-          progress((prompts ? '正在写入系统提示词：' : '正在写入备份：') + received + ' / ' + info.bytes + ' 字节');
+          progress('正在写入' + title + '：' + received + ' / ' + info.bytes + ' 字节');
         } catch (error) {
           failure = 'BACKUP_WRITE_FAILED'; this.abort?.(); request.destroy();
         }
@@ -109,18 +116,24 @@ export class MobileSaveWriter {
       if (actual !== info.sha256) { throw new Error('BACKUP_INTEGRITY_FAILED'); }
       fs.fsyncSync(file.fd);
       saved = true;
-      progress(prompts ? '系统提示词已保存；文件为明文，请妥善保管' : '备份已保存；文件包含对话明文，请妥善保管');
+      progress(archive ? '静态人物卡包已保存；文件为明文，请妥善保管' :
+        (prompts ? '系统提示词已保存；文件为明文，请妥善保管' : '备份已保存；文件包含对话明文，请妥善保管'));
       return 'saved';
     } catch (error) {
       if (this.cancelled) { return 'cancelled'; }
       throw new Error('BACKUP_SAVE_FAILED');
     } finally {
-      this.request?.off('dataReceive'); this.request?.off('dataEnd'); this.request?.destroy();
-      this.request = undefined; this.abort = undefined;
-      if (file) {
-        try { if (!saved) { fs.truncateSync(file.fd, 0); } } finally { fs.closeSync(file); }
+      try {
+        this.request?.off('dataReceive'); this.request?.off('dataEnd'); this.request?.destroy();
+      } finally {
+        this.request = undefined; this.abort = undefined;
+        try {
+          if (file) {
+            try { if (emptyConfirmed && !saved) { fs.truncateSync(file.fd, 0); } }
+            finally { fs.closeSync(file); }
+          }
+        } finally { this.busy = false; }
       }
-      this.busy = false;
     }
   }
 }

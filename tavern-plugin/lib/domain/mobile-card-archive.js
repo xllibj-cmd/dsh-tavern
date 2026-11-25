@@ -1,8 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { assertExactMobileCardDocument, readBoundedMobileZip } from './mobile-game-save.js'
+import { writeZipEntries } from './zip-entries.js'
+import { openingSetupOptions, readMobileOpeningSetup } from './mobile-opening-setup.js'
 import { createMobileCapabilities } from './mobile-capabilities.js'
 
 export const MOBILE_CARD_ARCHIVE_LIMIT = 128 * 1024
+export const MOBILE_CARD_ARCHIVE_FILENAME = 'dsh-tavern-card.dshcard'
+const expandedLimit = 1024 * 1024
 const MOBILE_CARD_ARCHIVE_BASE64_LIMIT = Math.ceil(MOBILE_CARD_ARCHIVE_LIMIT / 3) * 4
 const entries = new Set(['dsh.json', 'card.json'])
 const capabilities = createMobileCapabilities('harmonyos-basic')
@@ -27,7 +31,7 @@ export function readMobileCardArchive({ name, archiveB64 } = {}) {
   const bytes = Buffer.from(archiveB64,'base64')
   if (bytes.length > MOBILE_CARD_ARCHIVE_LIMIT || bytes.toString('base64') !== archiveB64) deny('归档超过 128 KiB 或无效')
   let files
-  try { files = readBoundedMobileZip(bytes, {compressedLimit:MOBILE_CARD_ARCHIVE_LIMIT, expandedLimit:1024*1024,
+  try { files = readBoundedMobileZip(bytes, {compressedLimit:MOBILE_CARD_ARCHIVE_LIMIT, expandedLimit,
     entryLimit:2, entryNames:entries, exactLayout:true}) }
   catch { deny('仅支持未加密、只含 dsh.json 和 card.json 的归档') }
   const {json:manifest} = document(files.get('dsh.json'))
@@ -50,6 +54,22 @@ export function readMobileCardArchive({ name, archiveB64 } = {}) {
     hasOpening:Boolean(card.data.extensions?.dsh_tavern?.openingSetup),
     version:manifest.card?.version || '', payload:{ kind:'text', name:filename, text }
   }
+}
+
+// The exporter uses the same closed contract as the importer, not the desktop
+// CHARX export (which can traverse asset packs and include executable metadata).
+export function buildMobileCardArchive(document) {
+  const manifest = JSON.stringify({format:'dshcard',formatVersion:1})
+  const text = JSON.stringify(document)
+  if (typeof text !== 'string' || Buffer.byteLength(text) + Buffer.byteLength(manifest) > expandedLimit)
+    deny('人物卡展开内容超过 1 MiB')
+  const bytes = writeZipEntries([{path:'dsh.json',content:manifest},{path:'card.json',content:text}])
+  if (bytes.length > MOBILE_CARD_ARCHIVE_LIMIT) deny('归档超过 128 KiB')
+  readMobileCardArchive({name:MOBILE_CARD_ARCHIVE_FILENAME,archiveB64:bytes.toString('base64')})
+  const setup = readMobileOpeningSetup(document)
+  if (setup?.spec.fields.some(field => openingSetupOptions(field).some(option => option.scriptStart?.chunk)))
+    deny('开局选项依赖外部剧本，静态卡包不包含该绑定')
+  return {filename:MOBILE_CARD_ARCHIVE_FILENAME,bytes}
 }
 
 // Keep the selected card in a small, expiring in-process preview cache. Only

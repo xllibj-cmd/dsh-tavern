@@ -191,7 +191,7 @@ async function mount(t, options = {}) {
   const errors = [], calls = []
   const loseKinds = options.loseKinds || new Set()
   const allowedMethods = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'cardPlugins', 'getCardOrganization', 'getScriptInfo', 'getWorldBookBinding',
-    'listMobileCardImports', 'getMobileScriptLibrary', 'previewMobileCardArchive',
+    'listMobileCardImports', 'getMobileScriptLibrary', 'previewMobileCardArchive', 'prepareMobileCardArchiveExport',
     'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobileCardManagement', 'previewMobileCardDelete', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
     'listWorldBooks', 'getWorldBook', 'getWorldBookAssociations', 'confirmSessionPatch'])
   page.on('pageerror', error => errors.push(error.message))
@@ -208,6 +208,7 @@ async function mount(t, options = {}) {
       else if (method === 'getCard') result = { card: server.cards.get(args.path) }
       else if (method === 'cardPlugins') result = { plugins: [] }
       else if (method === 'getCardOrganization') result = await server.organization.read()
+      else if (method === 'prepareMobileCardArchiveExport') result = { transfer:{ ticket:'12345678-1234-4234-8234-123456789abc' } }
       else if (method === 'previewMobileCardArchive') {
         result={preview:server.archivePreviews.create(args,await server.service.libraryVersion())}
       }
@@ -793,4 +794,32 @@ test('手机静态卡包先预览，取消不写；丢响应后重选只查原�
   assert.equal(queries()[0].args.requestId,submits(kind)[0].args.request.requestId)
   assert.deepEqual(ctx.errors,[])
   assert.deepEqual(ctx.unexpected(),[])
+})
+
+test('手机静态卡包导出先说明范围，确认后只导航至固定原生保存路由', async t=>{
+ const ctx=await mount(t,{tabMeta:{cardPath:'cards/lin.json'}})
+ const {page,calls,confirmDialog,confirmButton}=ctx
+ const onExport=()=>page.getByRole('button',{name:'导出静态 .dshcard',exact:true}).click()
+ const route='http://tavern.test/__harmony_host__/card-archive-save/12345678-1234-4234-8234-123456789abc'
+ const navigations=[]
+ let noteNavigation
+ const intercepted=new Promise(resolve=>{noteNavigation=resolve})
+ await page.route('**/__harmony_host__/**',async request=>{
+  navigations.push(request.request().url());noteNavigation();await request.abort()
+ })
+ await onExport()
+ const scope=await confirmDialog.innerText()
+ assert.match(scope,/内嵌静态世界书/)
+ assert.match(scope,/不包含头像素材、外部世界书、剧本、插件或会话/)
+ await confirmDialog.getByRole('button',{name:'取消',exact:true}).click()
+ assert.equal(calls.some(call=>call.method==='prepareMobileCardArchiveExport'),false)
+ assert.deepEqual(navigations,[])
+ await onExport()
+ const expectedNavigation=page.waitForRequest(route)
+ await confirmButton().click()
+ await Promise.all([expectedNavigation,intercepted])
+ assert.deepEqual(calls.filter(call=>call.method==='prepareMobileCardArchiveExport').map(({args:{_performance,_traceId,...args}})=>args),[{path:'cards/lin.json'}])
+ assert.deepEqual(navigations,[route])
+ assert.deepEqual(ctx.errors,[])
+ assert.deepEqual(ctx.unexpected(),[])
 })

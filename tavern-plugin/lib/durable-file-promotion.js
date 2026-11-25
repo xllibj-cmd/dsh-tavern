@@ -1,3 +1,4 @@
+import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -92,7 +93,7 @@ export function createDurableFilePromotion(options = {}) {
     return Number.isSafeInteger(revision) && revision > 0 ? revision : null
   }
 
-  async function pendingSnapshots(target, retryAfterPromotion = true) {
+  async function pendingSnapshots(target, retryAfterPromotion = true, includeBytes = true) {
     let names
     try { names = await readdir(path.dirname(target)) } catch (error) { if (error?.code === 'ENOENT') return []; throw error }
     const snapshots = []
@@ -101,7 +102,7 @@ export function createDurableFilePromotion(options = {}) {
       if (revision === null) continue
       const snapshotPath = path.join(path.dirname(target), name)
       let value
-      try { value = await readFile(snapshotPath) } catch (error) {
+      try { if (includeBytes) value = await readFile(snapshotPath) } catch (error) {
         if (error?.code === 'ENOENT' && retryAfterPromotion) return pendingSnapshots(target, false)
         error.message = `待恢复快照损坏，无法安全读取：${snapshotPath}。${error.message}`
         throw error
@@ -123,6 +124,35 @@ export function createDurableFilePromotion(options = {}) {
     const snapshots = await pendingSnapshots(target)
     if (snapshots.length > 0) return snapshots[snapshots.length - 1].value
     try { return await readFile(target) } catch (error) { if (error?.code === 'ENOENT') return undefined; throw error }
+  }
+
+  async function readBounded(target, maxBytes, retryAfterPromotion = true) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('无效读取上限')
+    const snapshots = await pendingSnapshots(target, false, false)
+    const candidate = snapshots.at(-1)?.path || target
+    let handle
+    try { handle = await open(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
+    catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+      if (candidate === target) return undefined
+      if (retryAfterPromotion) return readBounded(target, maxBytes, false)
+      throw error
+    }
+    const limit = () => Object.assign(new Error('资源超过读取上限'), {code:'DSH_TAVERN_READ_LIMIT'})
+    try {
+      const info = await handle.stat()
+      if (!info.isFile()) throw new Error('资源不是常规文件')
+      if (info.size > maxBytes) throw limit()
+      const buffer = Buffer.alloc(Math.min(info.size + 1, maxBytes + 1))
+      let offset = 0
+      while (offset < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset)
+        if (!bytesRead) break
+        offset += bytesRead
+      }
+      if (offset > maxBytes || offset === buffer.length) throw limit()
+      return buffer.subarray(0, offset)
+    } finally { await handle.close() }
   }
 
   async function replaceTarget(temporary, target) {
@@ -204,6 +234,7 @@ export function createDurableFilePromotion(options = {}) {
       } catch (error) { if (error?.code === 'ENOENT') return ''; throw error }
     },
     async read(target) { return readTarget(path.resolve(target)) },
+    async readBounded(target, maxBytes) { return readBounded(path.resolve(target), maxBytes) },
     // Newline-framed diagnostic logs: ordinary commits append and fsync only
     // the new frame. Creation, rotation and torn-tail recovery use the same
     // durable promotion protocol as snapshots, under the same writer lock.

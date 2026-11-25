@@ -19,7 +19,7 @@ import { installDialogueAdmission } from './domain/host-dialogue-admission.js'
 import { installMobileSaveVisibility } from './domain/mobile-save-visibility.js'
 import { createMobileSaveTransfers } from './domain/mobile-save-transfers.js'
 import { createMobileSaveImport } from './domain/mobile-save-import.js'
-import { createMobileCardArchivePreviews } from './domain/mobile-card-archive.js'
+import { buildMobileCardArchive, createMobileCardArchivePreviews } from './domain/mobile-card-archive.js'
 import { buildMobileGameSave, readMobileGameSave, remapMobileGameSave } from './domain/mobile-game-save.js'
 import { sceneSaveKeyMap } from './domain/scene-save.js'
 import { createGameSaveSnapshot } from './domain/game-save-snapshot.js'
@@ -5378,7 +5378,7 @@ export async function apply(ctx, config = {}) {
         'listMobileForkTargets','prepareMobileFork','commitMobileFork','queryMobileFork','recoverMobileFork',
         'getStorageMigration','migrateStorage',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
-        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileCardCompatibility', 'previewMobileCardArchive', 'getMobileScriptLibrary', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
+        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileCardCompatibility', 'previewMobileCardArchive', 'prepareMobileCardArchiveExport', 'getMobileScriptLibrary', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit', 'generateMobileCardDraft',
         'getConversationBackgroundModel', 'getConversationGenerationSettings', 'getMobileGenerationModelDetails', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
@@ -5959,6 +5959,22 @@ export async function apply(ctx, config = {}) {
       case 'importMobileCard': {
         const archive = await mobileCardImport.archive(args && args.id)
         return { card: archive ? await importCardArchiveFile(archive.file, archive.name) : await importCard(await mobileCardImport.read(args && args.id)) }
+      }
+      case 'prepareMobileCardArchiveExport': {
+        if (!mobileBasic || !args || Object.keys(args).join(',') !== 'path' || typeof args.path !== 'string' || args.path.length > 300)
+          throw new Error('MOBILE_CARD_ARCHIVE_ARGUMENTS')
+        const cardPath = normalizeResourcePath(args.path, 'card')
+        const workspace = await fileResources.readCard(cardPath, {maxBytes:2*1024*1024}).catch(error => {
+          if (error?.code === 'DSH_TAVERN_READ_LIMIT') throw new Error('人物卡工作文件超过 2 MiB，不能导出静态卡包')
+          throw error
+        })
+        if (!workspace) throw new Error('人物卡不存在')
+        if (!cardPreparation.isWorkspace(workspace)) throw new Error('请先在人物卡库打开并核对旧卡，再导出静态卡包')
+        // Do not expand live bindings, attached asset packs, or a session into
+        // a static export. Preserve only what the card document itself owns.
+        const document = cardPreparation.present({ card:workspace, as:'sillytavern-v3' })
+        const ticket = await mobileSaveTransfers.createDownload(buildMobileCardArchive(document), mobileSaveAuthority)
+        return { transfer:await mobileSaveTransfers.status(ticket, mobileSaveAuthority) }
       }
       case 'previewMobileCardArchive': {
         if (!mobileBasic || !args || Object.keys(args).sort().join(',') !== 'archiveB64,name') throw new Error('MOBILE_CARD_ARCHIVE_ARGUMENTS')

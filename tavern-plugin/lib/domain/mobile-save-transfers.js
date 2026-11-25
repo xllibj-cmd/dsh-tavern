@@ -1,3 +1,4 @@
+import { MOBILE_CARD_ARCHIVE_FILENAME, MOBILE_CARD_ARCHIVE_LIMIT } from './mobile-card-archive.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, lstat, open, readdir, rename, unlink, chmod } from 'node:fs/promises'
@@ -17,6 +18,12 @@ export const MOBILE_SAVE_TRANSFER_CODES = Object.freeze({
 const C = MOBILE_SAVE_TRANSFER_CODES
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const error = code => Object.assign(new Error(code), { code })
+const staticDownloadLimits = new Map([
+  ['dsh-tavern-system-prompts.json', 1024 * 1024],
+  [MOBILE_CARD_ARCHIVE_FILENAME, MOBILE_CARD_ARCHIVE_LIMIT]
+])
+const validFilename = (name, direction) => typeof name === 'string' && name.length <= 200 &&
+  !/[\/\\:\x00-\x1f\x7f]/u.test(name) && (name.endsWith('.dshsave') || direction === 'download' && staticDownloadLimits.has(name))
 const snapshot = ({ ownsFile, ...record }) => ({ ...record })
 
 /** Dedicated private root, ONE live factory per root (no multi-process writers).
@@ -132,9 +139,8 @@ export function createMobileSaveTransfers({ root, now = Date.now, maxBytes = MOB
             !Number.isSafeInteger(record.bytes) || record.bytes < 0 || record.bytes > MOBILE_SAVE_TRANSFER_MAX_BYTES ||
             !Number.isSafeInteger(record.createdAt) || !Number.isSafeInteger(record.expiresAt) ||
             record.expiresAt - record.createdAt !== MOBILE_SAVE_TRANSFER_TTL_MS ||
-            record.filename === 'dsh-tavern-system-prompts.json' && record.bytes > 1024 * 1024 ||
-            typeof record.filename !== 'string' || !(record.filename.endsWith('.dshsave') || record.direction === 'download' && record.filename === 'dsh-tavern-system-prompts.json') ||
-            record.filename.length > 200 || /[\/\\:\x00-\x1f\x7f]/u.test(record.filename) ||
+            !validFilename(record.filename, record.direction) ||
+            record.bytes > (staticDownloadLimits.get(record.filename) ?? MOBILE_SAVE_TRANSFER_MAX_BYTES) ||
             (record.ownsFile !== undefined && typeof record.ownsFile !== 'boolean') ||
             (record.errorCode !== undefined && !Object.values(C).includes(record.errorCode))) throw error(C.IO)
       } finally { await handle.close() }
@@ -216,9 +222,8 @@ export function createMobileSaveTransfers({ root, now = Date.now, maxBytes = MOB
   const api = {
     async createDownload({ bytes, filename } = {}, context) {
       await allowed('createDownload', undefined, context, 'download')
-      if (!(bytes instanceof Uint8Array) || typeof filename !== 'string' || filename.length > 200 ||
-          !(filename.endsWith('.dshsave') || filename === 'dsh-tavern-system-prompts.json') || /[\/\\:\x00-\x1f\x7f]/u.test(filename)) throw error(C.INVALID)
-      if (bytes.byteLength > maxBytes || filename === 'dsh-tavern-system-prompts.json' && bytes.byteLength > 1024 * 1024) throw error(C.LIMIT)
+      if (!(bytes instanceof Uint8Array) || !validFilename(filename, 'download')) throw error(C.INVALID)
+      if (bytes.byteLength > Math.min(maxBytes, staticDownloadLimits.get(filename) ?? maxBytes)) throw error(C.LIMIT)
       const data = Buffer.from(bytes)
       const stamp = now()
       const record = { ticket: randomUUID(), direction: 'download', phase: 'writing', bytes: 0,

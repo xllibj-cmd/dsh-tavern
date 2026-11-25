@@ -72,6 +72,7 @@ struct Index {
   private backupWriter: MobileSaveWriter = new MobileSaveWriter();
   @State backupStatus: string = '';
   @State backupActive: boolean = false;
+  private backupOperation: number = 0;
   @State rootPath: string = '';
   @State hostReport: string = '未运行';
   @State nodeState: string = '未启动';
@@ -379,7 +380,14 @@ struct Index {
     if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/system-prompts-save/')) {
       const ticket = url.slice((this.entryOrigin + '/__harmony_host__/system-prompts-save/').length);
       if (mainFrame && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket)) {
-        void this.saveSystemPrompts(ticket);
+        void this.saveStaticDocument(ticket, 'system-prompts');
+      }
+      return true;
+    }
+    if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/card-archive-save/')) {
+      const ticket = url.slice((this.entryOrigin + '/__harmony_host__/card-archive-save/').length);
+      if (mainFrame && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket)) {
+        void this.saveStaticDocument(ticket, 'card-archive');
       }
       return true;
     }
@@ -407,6 +415,7 @@ struct Index {
     if (this.backupActive) { return; }
     const generation = this.themeGeneration;
     this.backupActive = true;
+    const operation = ++this.backupOperation;
     try {
       const outcome = await this.backupWriter.save(this.entryOrigin, ticket,
         this.getUIContext().getHostContext() as common.UIAbilityContext,
@@ -416,24 +425,26 @@ struct Index {
       if (generation === this.themeGeneration) { this.backupStatus = '备份保存未完成；请重新导出，不要把空文件或部分文件当成备份'; }
     } finally {
       this.backupActive = false;
-      setTimeout(() => { if (generation === this.themeGeneration) { this.backupStatus = ''; } }, 6000);
+      setTimeout(() => { if (generation === this.themeGeneration && operation === this.backupOperation) { this.backupStatus = ''; } }, 6000);
     }
   }
 
-  private async saveSystemPrompts(ticket: string): Promise<void> {
+  private async saveStaticDocument(ticket: string, mode: string): Promise<void> {
     if (this.backupActive) { return; }
     const generation = this.themeGeneration;
     this.backupActive = true;
+    const operation = ++this.backupOperation;
+    const title = mode === 'card-archive' ? '静态人物卡包' : '系统提示词';
     try {
       const outcome = await this.backupWriter.save(this.entryOrigin, ticket,
         this.getUIContext().getHostContext() as common.UIAbilityContext,
-        message => { if (generation === this.themeGeneration) { this.backupStatus = message; } }, 'system-prompts');
-      if (generation === this.themeGeneration && outcome === 'cancelled') { this.backupStatus = '已取消保存系统提示词'; }
+        message => { if (generation === this.themeGeneration) { this.backupStatus = message; } }, mode);
+      if (generation === this.themeGeneration && outcome === 'cancelled') { this.backupStatus = '已取消保存' + title; }
     } catch (error) {
-      if (generation === this.themeGeneration) { this.backupStatus = '系统提示词保存未完成；请重新导出，不要使用部分文件'; }
+      if (generation === this.themeGeneration) { this.backupStatus = title + '保存未完成；请重新导出，不要使用部分文件'; }
     } finally {
       this.backupActive = false;
-      setTimeout(() => { if (generation === this.themeGeneration) { this.backupStatus = ''; } }, 6000);
+      setTimeout(() => { if (generation === this.themeGeneration && operation === this.backupOperation) { this.backupStatus = ''; } }, 6000);
     }
   }
 

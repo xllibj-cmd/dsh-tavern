@@ -48,3 +48,16 @@ test('超过安全期限的写锁即使 PID 存活也会被回收', async functi
 
   assert.equal((await readFile(target, 'utf8')), '{"saved":true}')
 })
+
+test('bounded resource read selects latest pending, refuses oversized data instead of falling back',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'dsh-bounded-pending-'))
+ t.after(()=>rm(root,{recursive:true,force:true}))
+ const target=path.join(root,'card.json')
+ await writeFile(target,'old')
+ await writeFile(target+'.pending-1-11111111-1111-4111-8111-111111111111','pending')
+ const files=createDurableFilePromotion()
+ assert.equal((await files.readBounded(target,7)).toString(),'pending')
+ await assert.rejects(files.readBounded(target,6),{code:'DSH_TAVERN_READ_LIMIT'})
+ assert.equal(await files.readBounded(path.join(root,'missing'),4),undefined)
+ assert.equal(await readFile(target,'utf8'),'old')
+})
