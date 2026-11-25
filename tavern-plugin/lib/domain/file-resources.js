@@ -307,9 +307,9 @@ export function createFileResourceStore(options = {}) {
     return { card: saved, originalPath: 'originals/cards/' + payload.name, backupPath: backupRelative }
   }
 
-  async function readText(relative) {
+  async function readText(relative, { maxBytes } = {}) {
     const target = absolute(relative)
-    const value = await durableFiles.read(target)
+    const value = maxBytes === undefined ? await durableFiles.read(target) : await durableFiles.readBounded(target,maxBytes)
     return value === undefined ? undefined : value.toString('utf8')
   }
 
@@ -333,8 +333,7 @@ export function createFileResourceStore(options = {}) {
 
   async function readCard(relative, { maxBytes } = {}) {
     const normalized = normalizeResourcePath(relative, 'card')
-    const text = maxBytes === undefined ? await readText(normalized) :
-      (await durableFiles.readBounded(absolute(normalized), maxBytes))?.toString('utf8')
+    const text = await readText(normalized,{maxBytes})
     if (text === undefined) return undefined
     try { return JSON.parse(text) } catch {
       throw new Error('人物卡 JSON 格式无效：' + normalized)

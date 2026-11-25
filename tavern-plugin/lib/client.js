@@ -19113,6 +19113,11 @@ function MobileSystemPromptSidebarTab() {
 				typeof record.fields?.[key] === "string" ? record.fields[key].slice(0, limit) : ""]));
 			const source = typeof record.source === "string" ? record.source : "";
 			const instruction = typeof record.instruction === "string" ? record.instruction : "";
+			const references = Array.isArray(record.references) ? record.references.filter(ref=>
+				["card","worldbook"].includes(ref?.kind) && typeof ref.path === "string").slice(0,3) : [];
+			const [referenceCatalog, setReferenceCatalog] = React.useState(null);
+			const [referenceLoading, setReferenceLoading] = React.useState(false);
+			const [referencePath, setReferencePath] = React.useState("");
 			const [error, setError] = React.useState("");
 			const [busy, setBusy] = React.useState(false);
 			const [loadingSource, setLoadingSource] = React.useState(false);
@@ -19148,15 +19153,33 @@ function MobileSystemPromptSidebarTab() {
 				} catch (cause) { setError(String(cause?.message || cause)); }
 				finally { submitting.current = false; setLoadingSource(false); }
 			}
+			async function loadReferenceCatalog() {
+				if (submitting.current || snapshot.current.requestId) return;
+				submitting.current = true;
+				setReferenceLoading(true); setError("");
+				try { setReferenceCatalog(await rpc("listMobileCreationReferences", {})); }
+				catch (cause) { setError(String(cause?.message || cause)); }
+				finally { submitting.current = false; setReferenceLoading(false); }
+			}
+			function addReference() {
+				const item = referenceCatalog?.items?.find(ref=>ref.path === referencePath);
+				if (!item || references.some(ref=>ref.path===item.path) || references.length>=3) return;
+				edit({ references:[...references,{kind:item.kind,path:item.path}] });
+				setReferencePath("");
+			}
 			async function generate() {
-				if (submitting.current || record.requestId || (!source.trim() && !instruction.trim())) return;
+				if (submitting.current || record.requestId || (!source.trim() && !instruction.trim() && !references.length)) return;
 				submitting.current = true;
 				setBusy(true);
 				setError("");
 				try {
+					const preview = references.length ? await rpc("previewMobileCreationReferences", { references }) : null;
+					const excerpt = preview ? "\n\n以下库内摘录会与手写素材和要求一起发送：\n\n" +
+						preview.items.map(item => "【" + (item.kind==="card" ? "人物卡" : "世界书") + " · " + item.label +
+							"】" + (item.truncated ? "（仅前 3,000 字符）" : "") + "\n" + item.text).join("\n\n") : "";
 					if (!await askConfirm("将素材和要求发送给当前默认模型，生成可编辑草案？不会写入人物卡库。"
-						+ (Object.values(draft).some(Boolean) ? "生成成功会替换当前未发布草稿。" : ""))) return;
-					const result = await rpc("generateMobileCardDraft", { source, instruction });
+						+ (Object.values(draft).some(Boolean) ? "生成成功会替换当前未发布草稿。" : "") + excerpt)) return;
+					const result = await rpc("generateMobileCardDraft", { source, instruction, ...(preview ? {referenceTicket:preview.ticket} : {}) });
 					persist({ ...snapshot.current, fields: result.draft });
 				} catch (cause) { setError(String(cause?.message || cause)); }
 				finally { submitting.current = false; setBusy(false); }
@@ -19202,22 +19225,37 @@ function MobileSystemPromptSidebarTab() {
 				} catch (cause) { setError(String(cause?.message || cause)); }
 				finally { submitting.current = false; setBusy(false); }
 			}
-			const locked = busy || loadingSource || Boolean(record.requestId);
+			const locked = busy || loadingSource || referenceLoading || Boolean(record.requestId);
 			return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" },
 				h("div", { className: "dsh-tavern-status-head" },
-					h("button", { className: "dsh-tavern-btn", disabled: busy || loadingSource, onClick: onClose }, "← 返回人物卡库"),
+					h("button", { className: "dsh-tavern-btn", disabled: busy || loadingSource || referenceLoading, onClick: onClose }, "← 返回人物卡库"),
 					h("div", { className: "dsh-tavern-status-title" }, "制卡草稿")),
-				h("details", null, h("summary", null, "从文本素材生成草案"),
+				h("details", null, h("summary", null, "从文本或库内参考生成草案"),
 					h("label", null, "选择 TXT / Markdown", h("input", { type: "file", accept: ".txt,.md", disabled: locked,
 						onChange: event => { const file = event.target.files?.[0]; if (file) void loadSource(file); event.target.value = ""; } })),
 					h("label", null, "素材片段（也可粘贴）", h("textarea", { value: source, maxLength: 12000, disabled: locked, onChange: event => edit({ source: event.target.value }) })),
 					h("label", null, "制卡要求", h("textarea", { value: instruction, maxLength: 2000, disabled: locked, onChange: event => edit({ instruction: event.target.value }) })),
-					h("button", { className: "dsh-tavern-btn", disabled: locked || (!source.trim() && !instruction.trim()), onClick: generate }, "发送给模型生成草案")),
+					h("fieldset", null,
+						h("legend", null, "库内参考（最多三份，不改原件）"),
+						h("button", { type:"button", className:"dsh-tavern-btn", disabled:locked,
+							onClick:loadReferenceCatalog }, referenceLoading ? "正在读取…" : referenceCatalog ? "刷新参考列表" : "选择人物卡或静态世界书"),
+						referenceCatalog ? h("label", null, "参考资源", h("select",{value:referencePath,disabled:locked,"aria-label":"参考资源",
+							onChange:event=>setReferencePath(event.target.value)},
+							h("option",{value:""},"请选择资源"),
+							(referenceCatalog.items || []).map(item=>h("option",{key:item.path,value:item.path,disabled:references.some(ref=>ref.path===item.path)},
+								(item.kind==="card" ? "人物卡 · " : "世界书 · ") + item.label)))) : null,
+						referenceCatalog?.truncated ? h("p",null,"每类最多列出 200 份。") : null,
+						referenceCatalog ? h("button",{type:"button",className:"dsh-tavern-btn",disabled:locked || !referencePath || references.length>=3,onClick:addReference},"添加参考") : null,
+						...references.map(item=>h("div",{key:item.path},item.path.split("/").pop(), " ",
+							h("button",{type:"button",className:"dsh-tavern-btn",disabled:locked,
+								"aria-label":"移除参考 "+item.path.split("/").pop(),
+								onClick:()=>edit({references:references.filter(ref=>ref.path!==item.path)})},"移除")))),
+					h("button", { className: "dsh-tavern-btn", disabled: locked || (!source.trim() && !instruction.trim() && !references.length), onClick: generate }, "发送给模型生成草案")),
 				...mobileCardDraftFields.map(([key, label, limit]) => h("label", { key }, label,
 					h(key === "name" ? "input" : "textarea", { value: draft[key], "aria-label": label, maxLength: limit, disabled: locked,
 						onChange: event => edit({ fields: { ...draft, [key]: event.target.value } }) }))),
 				error && h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error),
-				h("button", { className: "dsh-tavern-btn", disabled: busy || loadingSource || (!record.requestId && (!draft.name.trim() || !draft.first_mes.trim())),
+				h("button", { className: "dsh-tavern-btn", disabled: busy || loadingSource || referenceLoading || (!record.requestId && (!draft.name.trim() || !draft.first_mes.trim())),
 					onClick: publish }, record.requestId ? "查询上次制卡发布" : "预览并保存新卡"));
 		}
 		function CardLibraryTab(props) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
+import { createMobileCreationReferences } from '../tavern-plugin/lib/domain/mobile-creation-references.js'
 import { createMobileCardArchivePreviews } from '../tavern-plugin/lib/domain/mobile-card-archive.js'
 import { writeZipEntries } from '../tavern-plugin/lib/domain/zip-entries.js'
 import { chromium } from 'playwright'
@@ -184,6 +185,9 @@ function createServer() {
 
 async function mount(t, options = {}) {
   const server = createServer()
+  const creationReferences = createMobileCreationReferences({
+    read: ({kind,path}) => kind === 'card' ? server.cards.get(path) : server.worldbooks.get(path)?.view.raw,
+  })
   const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}) })
   t.after(() => browser.close())
   const page = await browser.newPage()
@@ -192,6 +196,7 @@ async function mount(t, options = {}) {
   const loseKinds = options.loseKinds || new Set()
   const allowedMethods = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'cardPlugins', 'getCardOrganization', 'getScriptInfo', 'getWorldBookBinding',
     'listMobileCardImports', 'getMobileScriptLibrary', 'previewMobileCardArchive', 'prepareMobileCardArchiveExport',
+    'listMobileCreationReferences', 'previewMobileCreationReferences', 'generateMobileCardDraft',
     'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobileCardManagement', 'previewMobileCardDelete', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
     'listWorldBooks', 'getWorldBook', 'getWorldBookAssociations', 'confirmSessionPatch'])
   page.on('pageerror', error => errors.push(error.message))
@@ -208,6 +213,15 @@ async function mount(t, options = {}) {
       else if (method === 'getCard') result = { card: server.cards.get(args.path) }
       else if (method === 'cardPlugins') result = { plugins: [] }
       else if (method === 'getCardOrganization') result = await server.organization.read()
+      else if (method === 'listMobileCreationReferences') result = {items:[
+        ...[...server.cards.keys()].map(path => ({kind:'card',path,label:path})),
+        ...[...server.worldbooks.keys()].map(path => ({kind:'worldbook',path,label:path})),
+      ]}
+      else if (method === 'previewMobileCreationReferences') result = await creationReferences.preview(args.references)
+      else if (method === 'generateMobileCardDraft') {
+        const items = await creationReferences.take(args.referenceTicket)
+        result = {draft:{name:'新渡口守灯人',description:items.map(item => item.text).join('\n'),first_mes:'来迟了。'}}
+      }
       else if (method === 'prepareMobileCardArchiveExport') result = { transfer:{ ticket:'12345678-1234-4234-8234-123456789abc' } }
       else if (method === 'previewMobileCardArchive') {
         result={preview:server.archivePreviews.create(args,await server.service.libraryVersion())}
@@ -741,6 +755,43 @@ test('手机空白制卡草稿可重开，取消不写，丢响应只查询原�
   assert.equal(queries()[0].args.requestId, submits('resource.cardCreate')[0].args.request.requestId)
   assert.deepEqual(context.errors, [])
   assert.deepEqual(context.unexpected(), [])
+})
+
+test('手机库内参考：取消不生成，确认只提交票据，生成不写库', async t => {
+  const ctx = await mount(t)
+  const {page,calls,confirmDialog,confirmButton,server} = ctx
+  const button = name => page.getByRole('button',{name,exact:true})
+  await button('从空白制卡').click()
+  await page.getByText('从文本或库内参考生成草案',{exact:true}).click()
+  await button('选择人物卡或静态世界书').click()
+  for (const path of ['cards/lin.json','worldbooks/lore.json']) {
+    await page.getByLabel('参考资源',{exact:true}).selectOption(path)
+    await button('添加参考').click()
+  }
+  const generate = button('发送给模型生成草案')
+  const generations = () => calls.filter(call => call.method === 'generateMobileCardDraft')
+  await generate.click()
+  await confirmDialog.waitFor()
+  assert.match(await confirmDialog.innerText(), /湖畔守灯人/)
+  assert.match(await confirmDialog.innerText(), /龙居于湖底/)
+  await confirmDialog.getByRole('button',{name:'取消',exact:true}).click()
+  await confirmDialog.waitFor({state:'hidden'})
+  assert.equal(generations().length,0)
+  await generate.click()
+  await confirmButton().click()
+  await page.waitForFunction(() => document.querySelector('input[aria-label="角色名称"]')?.value === '新渡口守灯人')
+  const previews = calls.filter(call => call.method === 'previewMobileCreationReferences')
+  assert.equal(previews.length,2)
+  assert.equal(generations().length,1)
+  const args = generations()[0].args
+  assert.equal(args.referenceTicket,previews[1].result.ticket)
+  assert.equal(args.source,'')
+  assert.equal(args.instruction,'')
+  assert.doesNotMatch(JSON.stringify(args), /cards\/|worldbooks\/|湖畔守灯人|龙居于湖底/)
+  assert.equal(calls.some(call => call.method === 'submitMobileResourceEdit'),false)
+  assert.equal(server.cards.size,1)
+  assert.deepEqual(ctx.errors,[])
+  assert.deepEqual(ctx.unexpected(),[])
 })
 
 test('手机剧本导入确认后写入，丢响应只查询原身份', async t => {

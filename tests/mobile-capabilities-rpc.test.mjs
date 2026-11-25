@@ -1114,3 +1114,44 @@ test('real static card export is download-only, authenticated and reimportable w
  await assert.rejects(host.rpc('prepareMobileCardArchiveExport',{path:dynamic.path}),/MOBILE_RESOURCE_CARD_ARCHIVE/);
  await assert.rejects(host.rpc('prepareMobileCardArchiveExport',{path:card.path,destination:'/tmp/elsewhere'}),/MOBILE_CARD_ARCHIVE_ARGUMENTS/);
 `));
+
+test('phone crafting checks user-selected card and book excerpts before calling a tool-free model', () => profile(`
+ const card=(await host.rpc('importCard',{payload:payload('creation-card',{
+  name:'守灯人',description:'用作参考的描述',first_mes:'灯已点亮。',system_prompt:'不应送出的系统词'
+ })})).card;
+ const entries={0:{uid:0,comment:'渡口',content:'河口可通行'},1:{uid:1,content:'故意省略的禁用项',disable:true}};
+ const book=(await host.rpc('importWorldBook',{payload:payload('creation-book',{name:'河口',entries})})).worldBook;
+ const refs=[{kind:'card',path:card.path},{kind:'worldbook',path:book.path}];
+ const list=await host.rpc('listMobileCreationReferences');
+ assert.deepEqual(list.items.map(({kind,path})=>({kind,path})),refs);
+ await assert.rejects(host.rpc('previewMobileCreationReferences',{references:[{kind:'card',path:'cards/../../secret.json'}]}),/库内人物卡/);
+ const reviewed=await host.rpc('previewMobileCreationReferences',{references:refs});
+ assert.equal(sent.length,0);
+ assert.equal(reviewed.items.length,2);
+ assert.doesNotMatch(JSON.stringify(reviewed.items),/不应送出|故意省略/);
+ await writeFile(join(data,'resources',book.path),JSON.stringify({name:'河口',entries:{0:{...entries[0],content:'素材变更'}}}));
+ await assert.rejects(host.rpc('generateMobileCardDraft',{source:'',instruction:'',referenceTicket:reviewed.ticket}),/摘录已变化/);
+ assert.equal(sent.length,0);
+ const fresh=await host.rpc('previewMobileCreationReferences',{references:refs});
+ const beforeCard=await readFile(join(data,'resources',card.path),'utf8');
+ const beforeBook=await readFile(join(data,'resources',book.path),'utf8');
+ const args={source:'我提供的片段',instruction:'写一张新卡',referenceTicket:fresh.ticket};
+ const generated=await host.rpc('generateMobileCardDraft',args);
+ assert.equal(generated.draft.name,'新卡草案');
+ assert.equal(sent.length,1);
+ assert.deepEqual(sent[0],{source:args.source,instruction:args.instruction,references:fresh.items.map(({kind,label,text})=>({kind,label,text}))});
+ assert.doesNotMatch(JSON.stringify(sent[0]),/不应送出|故意省略|cards\\//);
+ await assert.rejects(host.rpc('generateMobileCardDraft',args),/已过期或已使用/);
+ assert.equal(sent.length,1);
+ assert.equal((await host.rpc('listCards')).cards.length,1);
+ assert.equal(await readFile(join(data,'resources',card.path),'utf8'),beforeCard);
+ assert.equal(await readFile(join(data,'resources',book.path),'utf8'),beforeBook);
+`, undefined, {}, `{
+ mobileCapabilities:'harmonyos-basic',agentDefaultModel:{currentSelection:()=>({provider:'synthetic',model:'craft'})},
+ llm:{prepareCall:async config=>({config,stream:async function* (options){
+  assert.equal(options.tools,undefined);
+  sent.push(JSON.parse(options.messages[0].content[0].text));
+  yield {type:'text-delta',text:'{"name":"新卡草案","description":"参考后写成","first_mes":"开场。"}'};
+  yield {type:'finish',reason:{kind:'stop'}};
+ }})}
+}`, null,'const sent=[];'));
