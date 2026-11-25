@@ -6,8 +6,8 @@ import {mkdtemp,readFile,writeFile,mkdir,rm,lstat,readdir,symlink,link,rename,ap
 import {join,dirname} from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
 import {createMobileForkPublication} from '../tavern-plugin/lib/domain/mobile-conversation-fork-publication.js'
-const runtime=(await readFile('/private/tmp/dsh-v30-transaction-runtime-path','utf8')).trim()
-const require=createRequire(join(runtime,'package.json'))
+assert.ok(process.env.DSH_BOOT_MODULE,'run with the pinned DSH_BOOT_MODULE')
+const require=createRequire(process.env.DSH_BOOT_MODULE)
 const load=name=>import(pathToFileURL(require.resolve(name)).href)
 const {Context}=await load('@deepseek-ai/cordis')
 const {Session}=await load('@deepseek-ai/dsh-session')
