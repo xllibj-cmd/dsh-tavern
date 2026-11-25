@@ -23,8 +23,8 @@ async function fixture(t, options = {}) {
   let result
   if (method === 'listMobileForkTargets') result = { turns: [{ turn: 2, messageCount: 4 }, { turn: 4 }], requiresInheritedHistoryReadOnly: !behavior.badReadOnly }
   if (method === 'prepareMobileFork') {
-   if (behavior.previewError) throw Error('MOBILE_FORK_BUSY')
-   result = { ticket: randomUUID(), target: { sessionId: args.sessionId, turn: args.turn }, summary: { turn: args.turn, messageCount: args.turn * 2, title: '原局 <img src=x> 故事正文不落盘', requiresInheritedHistoryReadOnly: !behavior.badReadOnly } }
+   if (behavior.previewError) throw Error(behavior.previewError === true ? 'MOBILE_FORK_BUSY' : behavior.previewError)
+   result = { ticket: randomUUID(), target: { sessionId: args.sessionId, turn: args.turn }, summary: { turn: args.turn, messageCount: args.turn * 2, title: '原局 <img src=x> 故事正文不落盘', requiresInheritedHistoryReadOnly: !behavior.badReadOnly, ...options.scriptSummary } }
    prepared.push(structuredClone(result))
   }
   if (method === 'commitMobileFork') {
@@ -363,4 +363,25 @@ test('outbox 拒绝额外正文/其他会话记录，读写均限当前 session 
  assert.equal(await page.evaluate(() => storageWrites.length), 0)
  assert.ok((await page.evaluate(() => storageReads)).every(key => key === namespace + 'source'))
  assert.equal(await page.getByText('MUST_NOT_RENDER_OR_OVERWRITE', { exact: true }).count(), 0)
+})
+
+test('剧本分支预览明确续读位置或已结束，未确认不提交', async t => {
+ for(const [cursor,expected] of [[2,'分支将从剧本第 3 / 4 块继续'],[4,'分支中的剧本已结束']]) {
+  const f=await fixture(t,{scriptSummary:{scriptCursor:cursor,scriptTotal:4}})
+  await f.preview(4)
+  await f.page.getByText(expected,{exact:true}).waitFor()
+  assert.deepEqual(f.calls.map(row=>row.method),['listMobileForkTargets','prepareMobileFork'])
+ }
+})
+
+test('缺少历史快照时提示改选轮次，不显示确认或创建请求', async t => {
+ const f=await fixture(t)
+ f.behavior.previewError='MOBILE_FORK_HISTORY_STATE'
+ await f.page.getByRole('button',{name:'选择分支轮次',exact:true}).click()
+ await f.page.getByLabel('分支轮次',{exact:true}).selectOption('2')
+ await f.page.getByRole('button',{name:'预览分支',exact:true}).click()
+ await f.page.getByText(/请选择其他已完成轮次/).waitFor()
+ assert.equal(await f.page.getByRole('button',{name:'确认创建分支',exact:true}).count(),0)
+ assert.equal(f.calls.some(row=>row.method==='commitMobileFork'),false)
+ assert.equal(await f.page.evaluate(()=>window.storageWrites.length),0)
 })

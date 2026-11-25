@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { conversationStateAtTurn, conversationForkBoundary } from './conversation-fork-point.js'
 import { assertConversationForkable, forkConversationChat } from './conversation-fork.js'
 import { projectMobileForkChatState } from './mobile-game-save.js'
+import { checkMobileNativeAnchors } from './mobile-native-anchors.js'
+import { createMobileCapabilities } from './mobile-capabilities.js'
 import { assistantResultForTurn } from './session-turn-result.js'
 import { sessionEvents } from './session-events.js'
 
@@ -43,7 +45,7 @@ function journalRows(value, field, statuses) {
  return rows
 }
 function idle(chat, busy) {
- if (busy || chat?.mode !== 'story' || chat.requestMode && chat.requestMode !== 'dsh' || chat.mobileArchived === true) fail('UNAVAILABLE')
+ if (busy || !['story','script'].includes(chat?.mode) || chat.scriptState?.prepared || chat.requestMode && chat.requestMode !== 'dsh' || chat.mobileArchived === true) fail('UNAVAILABLE')
  const dialogue = journalRows(chat.dialogueCommands,'entries',['received','running','committed','projecting','completed','failed','interrupted'])
  const management = journalRows(chat.mobileConversationManagement,'requests',['committed','completed','failed'])
  if (dialogue.some(row => !['completed','failed','interrupted'].includes(row.status)) ||
@@ -80,7 +82,7 @@ function head(chat) {
  * mutation floor, and validate backup restoration before exposing the new game.
  * This recipe does not itself install those guards. Tickets are bounded
  * metadata only; restart/expiry requires a fresh user preview. */
-export function createMobileForkPreparation({ read, readRevision, native, assertStatic, isBusy = () => false, now = Date.now }) {
+export function createMobileForkPreparation({ read, readRevision, native, assertStatic, capabilities = createMobileCapabilities('harmonyos-basic'), isBusy = () => false, now = Date.now }) {
  if ([read,readRevision,native,assertStatic,isBusy,now].some(value => typeof value !== 'function')) fail('ADAPTER')
  const tickets = new Map()
  async function sourceFor(sessionId) {
@@ -100,9 +102,16 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
   const turns = visible.map(row => Number(row.turn))
   if (new Set(turns).size !== turns.length) fail('AMBIGUOUS')
   if (!turns.slice(-50).includes(turn)) fail('HISTORY_LIMIT')
-  const selected = await conversationStateAtTurn(source,turn,readRevision)
+  let selected
+  try { selected = await conversationStateAtTurn(source,turn,readRevision) }
+  catch (error) { if (error?.code === 'DSH_FORK_HISTORY_STATE') fail('HISTORY_STATE'); throw error }
   await assertStatic(selected.state)
-  const state = projectMobileForkChatState(selected.state)
+  let state
+  try { state = projectMobileForkChatState(selected.state, { source, capabilities }) }
+  catch (error) {
+   if (['TAVERN_MOBILE_SAVE_UNSUPPORTED','TAVERN_MOBILE_CAPABILITY_DENIED'].includes(error?.code)) fail('STATIC_STATE')
+   throw error
+  }
   await assertStatic(state)
   const endedAt = conversationForkBoundary(session,selected.state,turn)
   const nativeTurn = Number(selected.state.regeneratedDshTurns?.[turn]) || turn
@@ -111,6 +120,7 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
   const following = events.find(event=>event.type==='turn/start' && event.seq>endedAt)
   if (following && atSeq>=following.seq) fail('NATIVE_BOUNDARY')
   const eventsPrefix = prefix(events,atSeq)
+  if (!checkMobileNativeAnchors(state, eventsPrefix)) fail('STATIC_STATE')
   return { state, atSeq, stateDigest: digest(state), nativeDigest: digest(eventsPrefix), stateChatId: selected.state.id, stateRevision: selected.state._storageRevision,
    nativeTurn: Number(eventsPrefix.findLast(event => event.type === 'turn/end')?.data.turn) }
  }
@@ -136,7 +146,8 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
    const ticket = randomUUID(), target = { ...expected, turn, atSeq: selected.atSeq,
     stateChatId: selected.stateChatId, stateRevision: selected.stateRevision, stateDigest: selected.stateDigest, nativeDigest: selected.nativeDigest }
    tickets.set(ticket,{target,createdAt:time,expiresAt:time+10*60*1000})
-   return { ticket, target: structuredClone(target), summary: { turn, messageCount:selected.state.messages.length, title:selected.state.title || selected.state.cardName || '', requiresInheritedHistoryReadOnly:true } }
+   return { ticket, target: structuredClone(target), summary: { turn, messageCount:selected.state.messages.length, title:selected.state.title || selected.state.cardName || '', requiresInheritedHistoryReadOnly:true,
+    ...(selected.state.mode === 'script' ? { scriptCursor:selected.state.scriptState.cursor, scriptTotal:selected.state.scriptState.totalChunks } : {}) } }
   },
   async materialize(sessionId,ticket,targets) {
    const plan = tickets.get(ticket)

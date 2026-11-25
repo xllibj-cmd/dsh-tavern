@@ -152,3 +152,21 @@ test('journal或staging目录被替换时同请求不得被当作首次执行，
   assert.equal(f.calls.native,1);assert.equal(f.calls.publish,1)
  }
 })
+
+test('预览后的静态状态校验失败保留固定回执，重启只查询原拒绝',async t=>{
+ const f=await fixture(t)
+ const deps={...f.deps,preparation:{materialize:async()=>{
+  f.calls.materialize++
+  throw Object.assign(new Error('private detail omitted'),{code:'MOBILE_FORK_STATIC_STATE'})
+ }}}
+ await assert.rejects(createMobileForkTransaction(deps).commit(request),{code:'MOBILE_FORK_STATIC_STATE'})
+ const restarted=createMobileForkTransaction({...deps,store:await createMobileForkStore({root:f.root})})
+ const receipt=await restarted.query(request.requestId)
+ assert.equal(receipt.phase,'failed')
+ assert.equal(receipt.errorCode,'MOBILE_FORK_STATIC_STATE')
+ assert.doesNotMatch(JSON.stringify(receipt),/private detail/)
+ await assert.rejects(restarted.commit(request),{code:'MOBILE_FORK_STATIC_STATE'})
+ assert.equal(f.calls.materialize,1)
+ assert.equal(f.calls.native,0)
+ assert.equal(f.calls.publish,0)
+})

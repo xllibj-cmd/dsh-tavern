@@ -68,7 +68,8 @@ export function createMobileForkTransaction({store,preparation,withSource,forkNa
      if(!durable)throw forkError('STORE')
      if(durable.phase==='publishing'||durable.phase==='completed')throw forkError('PUBLICATION_PENDING')
      await store.discard(durable)
-     await save({...durable,phase:'failed',errorCode:preparing?'MOBILE_FORK_REJECTED':'MOBILE_FORK_FAILED'})
+     const rejectedState=['MOBILE_FORK_STATIC_STATE','MOBILE_FORK_HISTORY_STATE'].includes(cause?.code)
+     await save({...durable,phase:'failed',errorCode:preparing?(rejectedState?cause.code:'MOBILE_FORK_REJECTED'):'MOBILE_FORK_FAILED'})
      throw cause
     }
    })
@@ -77,7 +78,7 @@ export function createMobileForkTransaction({store,preparation,withSource,forkNa
   async recover(id){return exclusive(async()=>{const record=await read(id);return record?clone(await recoverRecord(record)):null})},
   async recoverAll(){const ids=await store.list();for(const id of ids)await api.recover(id);return ids}
  }
- const codes=new Set(['ADAPTER','INVALID','RECORD','CONFLICT','SESSION','TICKET','STALE','TARGET','TARGET_CONFLICT','UNAVAILABLE','PENDING','STORE','OWNERSHIP','LIMIT','PUBLICATION_PENDING','REJECTED','FAILED','INTERRUPTED','NATIVE_BOUNDARY','HISTORY_LIMIT','INBOX','JSON','JSON_LIMIT','JOURNAL','AMBIGUOUS'].map(code=>'MOBILE_FORK_'+code))
+ const codes=new Set(['ADAPTER','INVALID','RECORD','CONFLICT','SESSION','TICKET','STALE','TARGET','TARGET_CONFLICT','UNAVAILABLE','PENDING','STORE','OWNERSHIP','LIMIT','PUBLICATION_PENDING','REJECTED','FAILED','INTERRUPTED','NATIVE_BOUNDARY','HISTORY_LIMIT','INBOX','JSON','JSON_LIMIT','JOURNAL','AMBIGUOUS','STATIC_STATE','HISTORY_STATE'].map(code=>'MOBILE_FORK_'+code))
  return Object.freeze(Object.fromEntries(Object.entries(api).map(([name,method])=>[name,async(...args)=>{
   try{return await method(...args)}catch(cause){throw Object.assign(new Error(codes.has(cause?.code)?cause.code:'MOBILE_FORK_FAILED'),{code:codes.has(cause?.code)?cause.code:'MOBILE_FORK_FAILED'})}
  }])))

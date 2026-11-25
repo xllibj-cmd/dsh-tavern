@@ -2291,6 +2291,7 @@ export async function apply(ctx, config = {}) {
   }
   const mobileForkAdmission=(sessionId,work)=>dialogueCommands.admitResource(sessionId,work)
   const mobileForkPreparation=mobileForkAvailable ? createMobileForkPreparation({
+    capabilities:mobileCapabilities,
     read:async sessionId=>{const id=(await readSessionMap())[sessionId];return id?readChat(id):null},readRevision:readChatRevision,
     native:observeForkNative,isBusy:async id=>(await sessionActivity(id))?.busy===true||agentRegistry.get(id)?.phase?.kind==='running',
     assertStatic:async chat=>{

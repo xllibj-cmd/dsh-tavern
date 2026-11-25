@@ -23,7 +23,7 @@ export function validateMobileForkRecord(value,id){
   if(value.format!=='dsh.mobile-conversation-fork'||value.version!==1||request.requestId!==id||typeof value.nonce!=='string'||!forkUuid.test(value.nonce)||!['received','staged','publishing','completed','failed'].includes(value.phase))throw 0
   if(value.proof!==null){forkKeys(value.proof,['sha256','bytes']);if(typeof value.proof.sha256!=='string'||!/^[a-f0-9]{64}$/.test(value.proof.sha256)||!Number.isSafeInteger(value.proof.bytes)||value.proof.bytes<1||value.proof.bytes>150*1024*1024)throw 0}
   if(['staged','publishing','completed'].includes(value.phase)&&value.proof===null||value.phase==='received'&&value.proof!==null)throw 0
-  if(value.phase==='failed'?!['MOBILE_FORK_INTERRUPTED','MOBILE_FORK_REJECTED','MOBILE_FORK_OWNERSHIP','MOBILE_FORK_FAILED'].includes(value.errorCode):value.errorCode!==null)throw 0
+  if(value.phase==='failed'?!['MOBILE_FORK_INTERRUPTED','MOBILE_FORK_REJECTED','MOBILE_FORK_STATIC_STATE','MOBILE_FORK_HISTORY_STATE','MOBILE_FORK_OWNERSHIP','MOBILE_FORK_FAILED'].includes(value.errorCode):value.errorCode!==null)throw 0
   return {...value,request,targets,proof:value.proof&&{...value.proof}}
  }catch{throw forkError('RECORD')}
 }

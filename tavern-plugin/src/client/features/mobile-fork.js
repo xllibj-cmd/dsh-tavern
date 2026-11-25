@@ -51,7 +51,9 @@ function createMobileForkComponent(React, call, storage) {
    catch (err) {
     // Do not echo arbitrary transport/server messages (which can contain data).
     const known = /^MOBILE_FORK_[A-Z_]+$/.test(err?.code || err?.message || '') ? (err.code || err.message) : '';
-    patch({ error: known ? '分支操作未完成（' + known + '）。已提交请求请核对原身份；未提交请重新预览。' : '操作未完成或响应丢失。已提交请求只能核对原身份；存储不可用时不会提交。' });
+    const historical = ['MOBILE_FORK_HISTORY_STATE', 'MOBILE_FORK_STATIC_STATE'].includes(known);
+    patch({ error: historical ? '该轮缺少可用的历史状态或静态状态校验未通过（' + known + '）。请选择其他已完成轮次。' :
+      known ? '分支操作未完成（' + known + '）。已提交请求请核对原身份；未提交请重新预览。' : '操作未完成或响应丢失。已提交请求只能核对原身份；存储不可用时不会提交。' });
    } finally {
     if (current()) { patch({ busy: false }); active.current = null; }
    }
@@ -90,7 +92,10 @@ function createMobileForkComponent(React, call, storage) {
    if (!context.current()) return;
    if (typeof result?.ticket !== 'string' || !result.ticket || result.ticket.length > 160 || result.target?.sessionId !== context.sessionId ||
        result.summary?.turn !== turn || result.summary.requiresInheritedHistoryReadOnly !== true ||
-       !Number.isSafeInteger(result.summary.messageCount) || result.summary.messageCount < 0 || typeof result.summary.title !== 'string') throw Error('MOBILE_FORK_PREVIEW');
+       !Number.isSafeInteger(result.summary.messageCount) || result.summary.messageCount < 0 || typeof result.summary.title !== 'string' ||
+       ((result.summary.scriptCursor !== undefined || result.summary.scriptTotal !== undefined) &&
+        (!Number.isSafeInteger(result.summary.scriptCursor) || result.summary.scriptCursor < 0 ||
+         !Number.isSafeInteger(result.summary.scriptTotal) || result.summary.scriptTotal < 1 || result.summary.scriptCursor > result.summary.scriptTotal))) throw Error('MOBILE_FORK_PREVIEW');
    context.patch({ preview: { ticket: result.ticket, summary: result.summary } });
   }); }
   function commit() { return act(async context => {
@@ -130,6 +135,9 @@ function createMobileForkComponent(React, call, storage) {
     button('预览分支', preview, !view.turn || pending)) : null,
    view.preview ? h('div', { role: 'region', 'aria-label': '分支预览' },
     h('p', null, '第' + view.preview.summary.turn + '轮 · ' + view.preview.summary.messageCount + '条消息'),
+    view.preview.summary.scriptCursor !== undefined ? h('p', null,
+      view.preview.summary.scriptCursor >= view.preview.summary.scriptTotal ? '分支中的剧本已结束' :
+        '分支将从剧本第 ' + (view.preview.summary.scriptCursor + 1) + ' / ' + view.preview.summary.scriptTotal + ' 块继续') : null,
     h('p', null, view.preview.summary.title || '未命名对话'),
     h('p', null, '分支前历史只读；不改原局；不自动请求。确认后仅创建新局，不自动切换或发送。'),
     button('确认创建分支', commit, pending || !view.storageReady)) : null,

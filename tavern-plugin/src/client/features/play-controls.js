@@ -1157,7 +1157,7 @@
                         h(UserPreferenceProfileTab, { key: owner + ":profile", scope: { sessionId: owner }, conversationOnly: true }),
                         h(TavernStatusBarSetting, { key: owner + ":status", sessionId: owner })),
                     TAVERN_HARMONY_BASIC ? h(MobileHistoryReader, { key: owner + ":history", sessionId: owner }) : null,
-                    TAVERN_HARMONY_BASIC ? (mode === "script" ? h("p", { className: "dsh-local-intro" }, "手机剧本局暂不支持分支。") : h(MobileFork, { key: owner + ":fork", sessionId: owner })) : null,
+                    TAVERN_HARMONY_BASIC ? h(MobileFork, { key: owner + ":fork", sessionId: owner }) : null,
                     TAVERN_HARMONY_BASIC ? h(TavernConversationGenerationSettings, { key: owner + ":generation", sessionId: owner }) : null,
                     h(TavernConversationBackgroundModel, { key: owner, sessionId: owner }),
                     h("details", { className: "dsh-local-advanced" }, h("summary", null, "高级"),

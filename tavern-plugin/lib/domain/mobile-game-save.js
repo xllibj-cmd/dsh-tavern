@@ -1,5 +1,6 @@
 import { layoutMobileScriptSnapshot, MOBILE_SCRIPT_BYTE_LIMIT } from './mobile-script-snapshot.js'
 import { chunkOffsets } from './script-layout.js'
+import { checkMobileNativeAnchors, mobileNativeTurnIndex } from './mobile-native-anchors.js'
 import { mobileForkBoundary } from './mobile-fork-boundary.js'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -165,8 +166,9 @@ function assertOpeningState(chat, capabilities) {
   } catch { fail(path, 'opening review no longer resolves against the persisted form') }
   if (!isDeepStrictEqual(captured, review.values) || !isDeepStrictEqual(expected, chat.variables))
     fail(path, 'opening state does not match the reviewed initialization')
-  if (chat.mode === 'script' && (start?.mode === 'story' ||
-      (start?.chunk && chat.scriptState.initialCursor !== start.chunk - 1))) fail(path, 'opening review contradicts the script starting point')
+  if ((start?.chunk && (chat.mode !== 'script' || chat.scriptState.initialCursor !== start.chunk - 1)) ||
+      (start?.mode === 'story' && chat.mode !== 'story'))
+    fail(path, 'opening review contradicts the script starting point')
   capabilities.assertContent({ openingValues:bound, openingInput:review.values, userName:review.userName })
   if (greeting) {
     const selected = greeting.swipeId
@@ -553,13 +555,26 @@ function state(input, path, shared) {
 // capability grant: that caller must validate live and historical static
 // resources before and after projection, and must never publish from this alone.
 // Unknown fields are not read, so old receipts/queues/credentials stay outside.
-export function projectMobileForkChatState(input) {
+export function projectMobileForkChatState(input, { source = input, capabilities } = {}) {
   const result = state(input, '$.chat')
-  if (result.mode !== 'story' || result.mobileScriptSnapshot || result.scriptState) fail('chat.mode', 'script forks are not yet supported')
-  emptyObject(result.variables ?? {}, '$.chat.variables')
-  if (result.mobileOpeningReview) fail('chat.mobileOpeningReview', 'declarative forks are not yet supported')
-  for (const message of result.messages) for (const vars of message.variables || []) emptyObject(vars, '$.chat.messages.variables')
-  if (own(input, 'macroState') !== undefined) result.macroState = record({ userName: string, local: emptyObject, global: emptyObject })(own(input, 'macroState'), '$.chat.macroState')
+  const mode = own(source, 'mode')
+  if (!['story','script'].includes(mode) || result.mode !== mode) fail('chat.mode', 'fork mode mismatch')
+  if (mode === 'script') {
+    const current = {
+      mode,
+      mobileScriptSnapshot:mobileScriptSource(own(source, 'mobileScriptSnapshot'), 'source.mobileScriptSnapshot'),
+      scriptState:committedScript(own(source, 'scriptState'), 'source.scriptState')
+    }
+    const layout = layoutMobileScriptSnapshot(current.mobileScriptSnapshot)
+    if (!layout) fail('chat.mobileScriptSnapshot', 'invalid pinned script source')
+    capabilities.assertContent(current.mobileScriptSnapshot.text)
+    const offsets = chunkOffsets(layout.chunks)
+    assertPinnedScript(current, current, layout, offsets)
+    assertPinnedScript(result, current, layout, offsets)
+  }
+  assertOpeningState(result, capabilities)
+  if (mode === 'script' || result.mobileOpeningReview) projectPortablePlayerName(result, input, capabilities)
+  else if (own(input, 'macroState') !== undefined) result.macroState = record({ userName: string, local: emptyObject, global: emptyObject })(own(input, 'macroState'), '$.chat.macroState')
   if (own(input, 'disabledWritingSkills') !== undefined) result.disabledWritingSkills = list(string)(own(input, 'disabledWritingSkills'), '$.chat.disabledWritingSkills')
   if (own(input, 'hiddenDshErrorTurns') !== undefined) result.hiddenDshErrorTurns = list(positiveInteger)(own(input, 'hiddenDshErrorTurns'), '$.chat.hiddenDshErrorTurns')
   return result
@@ -623,6 +638,18 @@ function own(value, key) {
 const nonempty = value => value != null && value !== false && value !== '' &&
   (typeof value !== 'object' || Object.keys(value).length > 0)
 
+function projectPortablePlayerName(value, raw, capabilities) {
+  const macro = own(raw, 'macroState')
+  if (macro === undefined) return
+  // Only the name participates in rendering; never read the macro stores.
+  const name = string(own(macro, 'userName'), 'chat.macroState.userName')
+  if (!name.trim() || name.length > 80) fail('chat.macroState.userName', 'invalid player name')
+  capabilities.assertContent(name)
+  value.macroState = { userName:name, local:{}, global:{} }
+  const warnings = OMITTED.get(value)
+  if (warnings) OMITTED.set(value, warnings.filter(item => !item.fieldPath.endsWith('.macroState')))
+}
+
 function validateProjection(save, original, capabilities) {
   const { chat, revisions, session } = save
   const identity = (value, path) => /^[a-zA-Z0-9_-]{1,160}$/.test(string(value, path)) ? value : fail(path, 'invalid identity')
@@ -642,13 +669,8 @@ function validateProjection(save, original, capabilities) {
     if (known.size && row.revision < Math.max(...known)) fail('revisions', 'revisions must be ascending')
     known.add(row.revision)
   }
+  const anchorTurns = mobileNativeTurnIndex(session.events)
   const nativeTurns = new Set(session.events.filter(event => event.type === 'turn/start').map(event => event.data.turn))
-  const nativeEventTurns = new Map()
-  let nativeTurn
-  for (const event of session.events) {
-    if (event.type === 'turn/start') nativeTurn = event.data.turn
-    nativeEventTurns.set(event.seq, nativeTurn)
-  }
   if (!['story','script'].includes(chat.mode)) fail('chat.mode', 'unsupported portable game mode')
   const layout = chat.mode === 'script' ? layoutMobileScriptSnapshot(chat.mobileScriptSnapshot) : null
   if (chat.mode === 'script' && !layout) fail('chat.mobileScriptSnapshot', 'missing or invalid pinned text script')
@@ -678,15 +700,9 @@ function validateProjection(save, original, capabilities) {
       regenerated.some(([logical, physical]) => !nativeTurns.has(Number(logical)) || !nativeTurns.has(physical) || physical <= Number(logical))) fail('regeneratedDshTurns', 'invalid native turn mapping')
     const suppressed = value.suppressedDshTurns || []
     if (new Set(suppressed).size !== suppressed.length || suppressed.some(turn => !nativeTurns.has(turn))) fail('suppressedDshTurns', 'invalid native turn references')
+    if (!checkMobileNativeAnchors(value, session.events, anchorTurns)) fail('nativeAnchor', 'invalid native anchor references')
     for (const msg of value.messages) {
       if (msg.mobileBodyProjection !== undefined && msg.role !== 'assistant') fail('mobileBodyProjection', 'only assistant bodies may force presentation')
-      if (msg.nativeAnchor) {
-        const anchor = msg.nativeAnchor, input = session.events[anchor.input], reply = session.events[anchor.reply]
-        const mappedTurn = value.regeneratedDshTurns?.[String(msg.turn)]
-        if (msg.role !== 'assistant' || ![msg.turn, mappedTurn].includes(anchor.turn) || anchor.input >= anchor.reply ||
-          input?.type !== 'user/message' || (input.data.turn ?? nativeEventTurns.get(anchor.input)) !== anchor.turn ||
-          reply?.type !== 'assistant/message' || reply.data.turn !== anchor.turn) fail('nativeAnchor', 'invalid native anchor references')
-      }
       if (!['user', 'assistant'].includes(msg.role)) fail('chat.messages.role', 'unsupported story message role')
       if (msg.displayMode !== undefined && !['markdown', 'text', 'html'].includes(msg.displayMode)) fail('chat.messages.displayMode', 'unsupported story display mode')
       try {
@@ -707,16 +723,7 @@ function validateProjection(save, original, capabilities) {
       if (nonempty(own(raw, key))) fail('chat.' + key, 'unsupported nonempty runtime snapshot')
     }
     assertOpeningState(value, capabilities)
-    if ((value.mode === 'script' || openingFormOf(value.cardDefinitionSnapshot)) && own(raw, 'macroState') !== undefined) {
-      const macro = own(raw, 'macroState')
-      // Read only the static player name; macro stores are not portable.
-      const name = string(own(macro, 'userName'), 'chat.macroState.userName')
-      if (!name.trim() || name.length > 80) fail('chat.macroState.userName', 'invalid player name')
-      capabilities.assertContent(name)
-      value.macroState = { userName:name, local:{}, global:{} }
-      const warnings = OMITTED.get(value)
-      if (warnings) OMITTED.set(value, warnings.filter(item => !item.fieldPath.endsWith('.macroState')))
-    }
+    if (value.mode === 'script' || openingFormOf(value.cardDefinitionSnapshot)) projectPortablePlayerName(value, raw, capabilities)
     for (const cp of value.timeline?.checkpoints || []) {
       integer(cp.beforeRevision, 'checkpoint.beforeRevision')
       if (!known.has(cp.beforeRevision) || cp.beforeRevision >= value._storageRevision) fail('checkpoint.beforeRevision', 'missing or forward revision link')

@@ -192,3 +192,85 @@ test('目标列表只返回最近50个完成可见轮次的惰性预览目标，
  assert.equal(list.requiresInheritedHistoryReadOnly,true)
  assert.ok(list.turns.every(row=>Object.keys(row).sort().join()==='messageCount,turn'))
 })
+
+async function scriptedForkFixture() {
+ const {createScriptContinuity}=await import('../tavern-plugin/lib/domain/script-continuity.js')
+ const {layoutMobileScriptSnapshot}=await import('../tavern-plugin/lib/domain/mobile-script-snapshot.js')
+ const {readMobileOpeningSetup}=await import('../tavern-plugin/lib/domain/mobile-opening-setup.js')
+ const snapshot={version:1,path:'materials/Old.md',text:['甲','乙','丙','丁','戊'].map(s=>s.repeat(551)+'。').join('\n\n')}
+ const script=layoutMobileScriptSnapshot(snapshot), continuity=createScriptContinuity()
+ const raw={name:'Hero',extensions:{dsh_tavern:{openingSetup:{version:2,fields:[
+  {key:'route',type:'choice',label:'路线',options:[{label:'东',scriptStart:{chunk:2},variables:{route:'east'}}]}
+ ],message:'走东路。'}}}}
+ const f=fixture(2)
+ let state=continuity.start(script,1)
+ for(const [index,chat] of f.states){
+  const event={nativeTurn:index*2,userText:'继续'}
+  const preparing=continuity.transition({script,state,event:{...event,kind:'prepare'}})
+  state=continuity.transition({script,state:preparing.state,event:{...event,kind:'commit'}}).state
+  Object.assign(chat,{mode:'script',mobileScriptSnapshot:structuredClone(snapshot),scriptState:state,variables:{stat_data:{route:'east'}},
+   mvu:{enabled:false},cardDefinitionSnapshot:{kind:'dsh-tavern-character-workspace',version:1,name:'Hero',raw},
+   mobileOpeningReview:{version:1,digest:readMobileOpeningSetup(raw).digest,userName:'巡夜人',values:{route:'东'}},
+   macroState:{userName:'巡夜人',local:{},global:{}}})
+ }
+ return {...f,snapshot,script,continuity,api:createMobileForkPreparation({...f.deps,assertStatic:async()=>{}})}
+}
+
+test('剧本分支继承选中轮次的锁定文本及游标，独立推进不改源局',async()=>{
+ const f=await scriptedForkFixture(), before=structuredClone(f.current)
+ const preview=await f.api.prepare('session-source',2)
+ assert.equal(preview.summary.scriptCursor,2)
+ const result=await f.api.materialize('session-source',preview.ticket,targets)
+ assert.equal(result.chat.mode,'script')
+ assert.deepEqual(result.chat.mobileScriptSnapshot,f.snapshot)
+ assert.deepEqual(result.chat.variables,{stat_data:{route:'east'}})
+ assert.equal(result.chat.macroState.userName,'巡夜人')
+ assert.equal(result.chat.scriptState.cursor,2)
+ assert.equal(result.chat.mobileForkBoundary.turn,2)
+ assert.equal(result.chat.nativeCommits && Object.keys(result.chat.nativeCommits).length,0)
+ const next=f.continuity.transition({script:f.script,state:result.chat.scriptState,event:{kind:'prepare',nativeTurn:3,userText:'另走一线'}})
+ assert.match(next.reference.text,/丙{8}/)
+ assert.deepEqual(f.current,before)
+})
+
+test('剧本分支拒绝历史快照替换、未提交进度及伪造开局数据',async()=>{
+ for(const mutate of [
+  f=>{f.states.get(1).mobileScriptSnapshot.text+='换了剧本'},
+  f=>{f.states.get(1).scriptState.prepared={nativeTurn:2}},
+  f=>{f.current.scriptState.prepared={nativeTurn:4}},
+  f=>{f.states.get(1).variables.stat_data.route='west'},
+  f=>{f.states.get(1).messages[1].nativeAnchor={turn:2,input:0,reply:1}},
+  f=>{for(const chat of f.states.values()){chat.mode='story';delete chat.mobileScriptSnapshot;delete chat.scriptState}}
+ ]) {
+  const f=await scriptedForkFixture();mutate(f)
+  await assert.rejects(f.api.prepare('session-source',2),/Mobile save|MOBILE_FORK/)
+ }
+})
+
+test('自由故事分支同样保留经原表单复算的开局状态，不携带宏存储',async()=>{
+ const {readMobileOpeningSetup}=await import('../tavern-plugin/lib/domain/mobile-opening-setup.js')
+ const f=await scriptedForkFixture()
+ for(const chat of f.states.values()){
+  delete chat.mobileScriptSnapshot
+  delete chat.scriptState
+  chat.mode='story'
+  const raw=chat.cardDefinitionSnapshot.raw
+  raw.extensions.dsh_tavern.openingSetup.fields[0].options[0].scriptStart={mode:'story'}
+  chat.mobileOpeningReview.digest=readMobileOpeningSetup(raw).digest
+  Object.defineProperty(chat.macroState,'global',{enumerable:true,get(){assert.fail('fork must not read macro store')}})
+ }
+ const preview=await f.api.prepare('session-source',2)
+ const fork=await f.api.materialize('session-source',preview.ticket,targets)
+ assert.equal(fork.chat.mode,'story')
+ assert.deepEqual(fork.chat.variables,{stat_data:{route:'east'}})
+ assert.deepEqual(fork.chat.macroState,{userName:'巡夜人',local:{},global:{}})
+ assert.deepEqual(fork.chat.mobileOpeningReview,f.states.get(1).mobileOpeningReview)
+ assert.equal(preview.summary.scriptCursor,undefined)
+})
+
+test('目标列表不读取完整历史；缺失快照在预览返回明确错误',async()=>{
+ const f=await scriptedForkFixture()
+ f.states.delete(1)
+ assert.deepEqual((await f.api.list('session-source')).turns.map(row=>row.turn),[2,4])
+ await assert.rejects(f.api.prepare('session-source',2),{code:'MOBILE_FORK_HISTORY_STATE'})
+})
