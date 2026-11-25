@@ -689,6 +689,11 @@ export function createFileResourceStore(options = {}) {
 
   async function writeImportedCard(payload, card, options) {
     await ensure()
+    const archiveImport = operationScope.getStore()?.kind === 'resource.cardArchiveImport'
+    if (archiveImport) {
+      const previous = await currentOperationReceipt()
+      if (previous) return previous.path
+    }
     let rawName = safeResourceName(payload && payload.name || '未命名人物卡.json')
     if (options.unique) {
       const parsed = path.parse(rawName)
@@ -707,7 +712,7 @@ export function createFileResourceStore(options = {}) {
     const saved = clone(card)
     delete saved.id
     const originalPath = absolute('cards/' + originalName, true)
-    if (operationScope.getStore()?.kind === 'resource.cardCreate') {
+    if (archiveImport || operationScope.getStore()?.kind === 'resource.cardCreate') {
       const previous = await currentOperationReceipt()
       if (previous) {
         if (previous.path !== relative || previous.result?.name !== options.creationName) throw conflict()
@@ -720,7 +725,7 @@ export function createFileResourceStore(options = {}) {
         }
         await plan.write(originalPath, originalData)
         await plan.write(absolute(relative), JSON.stringify(saved, null, 2))
-        await stageOperationReceipt(plan, relative, { mode: 'create', path: relative, name: options.creationName, created: true })
+        await stageOperationReceipt(plan, relative, { mode: archiveImport ? 'archive' : 'create', path: relative, name: options.creationName, created: true })
       })
       return relative
     }

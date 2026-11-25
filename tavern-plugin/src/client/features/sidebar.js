@@ -780,7 +780,7 @@
 			}
 			async function importCard(file) {
 				setBusy(true); setError("");
-				try { await importTavernCardFile(file, call); await refresh(); notifyDataChanged(["cards"]); }
+				try { if (await importTavernCardFile(file, call)) { await refresh(); notifyDataChanged(["cards"]); } }
 				catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
 			}

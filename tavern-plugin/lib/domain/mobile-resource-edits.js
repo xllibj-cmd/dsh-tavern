@@ -40,7 +40,7 @@ function resourcePath(value) {
 const CARD_FIELDS = Object.freeze(['name','description','personality','scenario','first_mes','alternate_greetings','mes_example','system_prompt','post_history_instructions','creator_notes','tags'])
 const WORLD_BOOK_UPDATE_FIELDS = Object.freeze(['name','description','scanDepth','tokenBudget','recursiveScanning','operations'])
 const WORLD_BOOK_ENTRY_FIELDS = Object.freeze(WORLD_BOOK_PATCH_FIELDS)
-const KINDS = new Set(['resource.scriptChange','resource.cardCreate','resource.cardSave','resource.worldbookSave','resource.presetImport','resource.presetSave','resource.applyToGame','resource.cardOrganize','resource.cardRename','resource.cardDelete'])
+const KINDS = new Set(['resource.scriptChange','resource.cardCreate','resource.cardArchiveImport','resource.cardSave','resource.worldbookSave','resource.presetImport','resource.presetSave','resource.applyToGame','resource.cardOrganize','resource.cardRename','resource.cardDelete'])
 
 
 function cardPatchOf(raw) {
@@ -159,6 +159,10 @@ function requestOf(raw) {
    if (!body.trim() || Buffer.byteLength(body) > 100000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(body)) invalid()
    payload.name = name
   }
+ } else if (kind === 'resource.cardArchiveImport') {
+  keys(payload, ['ticket','digest'])
+  if (typeof payload.ticket !== 'string' || !/^[0-9a-f-]{36}$/.test(payload.ticket)) invalid()
+  digest(payload.digest)
  } else if (kind === 'resource.cardCreate') {
   keys(payload, ['fields'])
   keys(payload.fields, ['name','description','first_mes'])
@@ -261,7 +265,7 @@ function bookEntryChanges(before, after) {
  * same atomic update, library journals persist operation intent separately; interrupted effects require reconciliation).
  * Digests bind the reviewed resource and the reviewed game target; a stale target
  * never silently merges. No body text is ever globally searched or replaced. */
-export function createMobileResourceEdits({ store, readCard, updateCard, importCard, createCard, changeScript, readWorldBook, updateWorldBook, importWorldBook,
+export function createMobileResourceEdits({ store, readCard, updateCard, importCard, createCard, importCardArchive, changeScript, readWorldBook, updateWorldBook, importWorldBook,
  readPreset, writePreset, importPreset, preparePresetEdit, readPresetUpload,
  chatForSession, updateChat, libraryEffect = (_plan, work) => work(), recoverLibraryEffect = async () => null, synchronize = async () => {}, exclusive = async (_owner, work) => work(), applyCardReplacement, cardManagement = null, now = Date.now }) {
  for (const name of ['readJson','writeJson','updateJson']) {
@@ -543,6 +547,10 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
       if (request.kind === 'resource.scriptChange') {
        if (!changeScript) throw error('MOBILE_RESOURCE_DEPS')
        return changeScript(request.payload)
+      }
+      if (request.kind === 'resource.cardArchiveImport') {
+       if (!importCardArchive) throw error('MOBILE_RESOURCE_DEPS')
+       return importCardArchive(request.payload, request.target.version)
       }
       if (request.kind === 'resource.cardCreate') {
        if (!createCard) throw error('MOBILE_RESOURCE_DEPS')

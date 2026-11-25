@@ -841,9 +841,9 @@ function checkInventory(files, manifest, requireIntegrity) {
 
 // The shared ZIP reader normalizes names and coalesces duplicates. Refuse
 // ambiguous central-directory names first instead of validating a lossy Map.
-function checkArchiveNames(input) {
+function checkArchiveNames(input, { compressedLimit, expandedLimit, entryLimit, entryNames, exactLayout }) {
   const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input)
-  if (bytes.length > 50 * 1024 * 1024) fail('archive', 'archive exceeds 50 MiB')
+  if (bytes.length > compressedLimit) fail('archive', 'archive exceeds ' + (compressedLimit / (1024 * 1024)) + ' MiB')
   let end = -1
   for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 65557); offset--) {
     if (bytes.readUInt32LE(offset) === 0x06054b50 && offset + 22 + bytes.readUInt16LE(offset + 20) === bytes.length) { end = offset; break }
@@ -852,7 +852,7 @@ function checkArchiveNames(input) {
   const count = bytes.readUInt16LE(end + 10), centralSize = bytes.readUInt32LE(end + 12), centralStart = bytes.readUInt32LE(end + 16)
   if (bytes.readUInt16LE(end + 4) || bytes.readUInt16LE(end + 6) || bytes.readUInt16LE(end + 8) !== count) fail('archive', 'multi-disk ZIP is unsupported')
   if (count === 0xffff || centralSize === 0xffffffff || centralStart === 0xffffffff) fail('archive', 'ZIP64 directory is unsupported')
-  if (count > 10000 || centralStart + centralSize !== end) fail('archive', 'invalid ZIP central directory size/count')
+  if (count > entryLimit || centralStart + centralSize !== end) fail('archive', 'invalid ZIP central directory size/count')
   const metadata = new Map(), ranges = []
   let offset = centralStart, expanded = 0
   function extra(start, length, boundary) {
@@ -879,10 +879,11 @@ function checkArchiveNames(input) {
     if (compressed === 0xffffffff || size === 0xffffffff || local === 0xffffffff) fail('archive', 'ZIP64 entry is unsupported')
     if (next > end) fail('archive', 'entry exceeds central directory')
     expanded += size
-    if (expanded > 150 * 1024 * 1024) fail('archive', 'expanded archive exceeds 150 MiB')
+    if (expanded > expandedLimit) fail('archive', 'expanded archive exceeds ' + (expandedLimit / (1024 * 1024)) + ' MiB')
     if (method === 0 && compressed !== size) fail('archive', 'invalid stored ZIP sizes')
     const nameBytes = bytes.subarray(offset + 46, offset + 46 + nameLength), name = nameBytes.toString('utf8')
     if (!name || !Buffer.from(name, 'utf8').equals(nameBytes) || /[\\\x00-\x1f\x7f]/.test(name) || name.split('/').some(segment => !segment || segment === '.' || segment === '..') || metadata.has(name)) fail('archive', 'ambiguous archive member')
+    if (entryNames && !entryNames.has(name)) fail('archive', 'unsupported archive member')
     extra(offset + 46 + nameLength, extraLength, next)
     if (local + 30 > centralStart || bytes.readUInt32LE(local) !== 0x04034b50) fail('archive', 'invalid local header or local crosses central directory')
     const localNameLength = bytes.readUInt16LE(local + 26), localExtraLength = bytes.readUInt16LE(local + 28)
@@ -908,16 +909,22 @@ function checkArchiveNames(input) {
   if (offset !== end) fail('archive', 'central directory count/size is not exact')
   ranges.sort((left, right) => left.start - right.start)
   for (let index = 1; index < ranges.length; index++) if (ranges[index - 1].end > ranges[index].start) fail('archive', 'overlapping ZIP local entry intervals')
+  if (exactLayout && (!ranges.length || ranges[0].start !== 0 || ranges.at(-1).end !== centralStart ||
+      ranges.slice(1).some((range, index) => range.start !== ranges[index].end))) fail('archive', 'unexpected data outside archive members')
   return metadata
 }
-function readPhoneZip(bytes) {
-  const metadata = checkArchiveNames(bytes), files = readZipEntries(bytes)
+export function readBoundedMobileZip(bytes, {
+  compressedLimit = 50 * 1024 * 1024, expandedLimit = 150 * 1024 * 1024,
+  entryLimit = 10000, entryNames, exactLayout = false
+} = {}) {
+  const metadata = checkArchiveNames(bytes, { compressedLimit, expandedLimit, entryLimit, entryNames, exactLayout })
+  const files = readZipEntries(bytes, { expandedLimit })
   if (files.size !== metadata.size) fail('archive', 'central directory file count mismatch')
   let expanded = 0
   for (const [name, expected] of metadata) {
     const actual = files.get(name)
     expanded += actual?.length || 0
-    if (expanded > 150 * 1024 * 1024) fail('archive', 'expanded archive exceeds 150 MiB')
+    if (expanded > expandedLimit) fail('archive', 'expanded archive exceeds ' + (expandedLimit / (1024 * 1024)) + ' MiB')
     if (!actual || actual.length !== expected.size || pngCrc(actual) !== expected.crc) fail('archive', 'actual decompressed CRC/size mismatch: ' + name)
   }
   return files
@@ -927,7 +934,7 @@ function readPhoneZip(bytes) {
  * disk writes. Legacy packages without inventory are accepted unless required.
  */
 export function readMobileGameSave(bytes, { requireIntegrity = false, tavernVersion, ...options } = {}) {
-  const files = readPhoneZip(bytes)
+  const files = readBoundedMobileZip(bytes)
   const manifest = parseJson(files.get('manifest.json')?.toString('utf8'), 'manifest')
   if (manifest?.format !== GAME_SAVE_FORMAT || manifest.formatVersion !== GAME_SAVE_FORMAT_VERSION) fail('manifest', 'unsupported save format')
   checkInventory(files, manifest, requireIntegrity)
@@ -1103,6 +1110,11 @@ function validatePngPayload(payload, capabilities) {
     capabilities.assertContent(decoded)
     if (JSON.stringify(decoded) !== JSON.stringify(extracted)) fail('PNG.b64', 'PNG card/fallback mismatch')
   }
+}
+export function assertExactMobileCardDocument(raw, capabilities) {
+  capabilities.assertContent(raw)
+  const checked = cardDocument(raw, 'card.json')
+  assertPreservedCard(raw, checked, 'card.json')
 }
 function assertPreservedCard(raw, checked, path) {
   if (!raw || typeof raw !== 'object') return

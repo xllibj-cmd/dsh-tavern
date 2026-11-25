@@ -57,6 +57,20 @@ window.__ModuleLoader__.load({
 
 		/** Import one card file: archives (CHARX, DSH cards) go up as raw files, others as parsed JSON. */
 		async function importTavernCardFile(file, call) {
+			if (TAVERN_HARMONY_BASIC && /\.dshcard$/i.test(String(file.name || ""))) {
+				if (file.size > 128 * 1024) throw new Error("静态 .dshcard 归档上限 128 KiB");
+				const archiveB64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+				const payload = { name:file.name, archiveB64 };
+				const { preview } = await rpc("previewMobileCardArchive", payload);
+				const contents = ["人物卡", preview.hasWorldBook ? "静态世界书" : "", preview.hasOpening ? "声明式开局" : ""].filter(Boolean);
+				const summary = "人物卡：" + preview.name + (preview.cardVersion ? "（" + preview.cardVersion + "）" : "") +
+					"\n内容：" + contents.join("、") + "。\n仅另存为新卡，不覆盖既有卡，不运行插件。";
+				if (!await askTavernConfirm(summary)) return null;
+				const result = await tavernSubmitMobileResource({ owner:"resources", kind:"resource.cardArchiveImport",
+					target:{version:preview.version}, payload:{ticket:preview.ticket,digest:preview.digest} });
+				return { card:result.result };
+			}
+			if (TAVERN_HARMONY_BASIC && /\.charx$/i.test(String(file.name || ""))) throw new Error("手机暂不支持 CHARX；请选择 PNG、JSON 或静态 .dshcard");
 			if (/\.(charx|dshcard)$/i.test(String(file.name || ""))) {
 				const response = await fetch("/api/dsh-tavern/card-upload", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
 				let reply = null;
@@ -204,8 +218,9 @@ window.__ModuleLoader__.load({
 			function load() {
 				return rpcWithTimeout("listMobileCardImports", {}).then(function (result) { setCatalog(result); return result; }, function () { setCatalog({ available: false, files: [] }); return { available: false, files: [] }; });
 			}
-			React.useEffect(function () { load(); }, []);
+			React.useEffect(function () { if (!TAVERN_HARMONY_BASIC) load(); }, []);
 			async function activate() {
+				if (TAVERN_HARMONY_BASIC) { props.inputRef.current?.click(); return; }
 				const current = catalog || await load();
 				if (current.available) { setOpen(true); load(); }
 				else if (props.inputRef.current) props.inputRef.current.click();

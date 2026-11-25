@@ -368,3 +368,26 @@ test('导入并绑剧本中断后恢复原件、工作版、绑定与原操作�
   assert.equal(await readFile(path.join(root,'originals/materials/chapter.md'),'utf8'),payload.text)
   assert.deepEqual(await resumed.withOperationReceipt(request, () => resumed.changeMobileScript(payload)),proof.result)
 })
+
+test('卡包导入中断只恢复同一个另存目标，保留已存在的同名卡', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mobile-card-archive-crash-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const operation={requestId:'static-archive-once',hash:'b'.repeat(64),kind:'resource.cardArchiveImport'}
+  const original=createFileResourceStore({dataRoot:root})
+  const base=await original.importCard({name:'test.json',text:'{"name":"不能覆盖"}'},{name:'不能覆盖'})
+  const store=createFileResourceStore({dataRoot:root,mutationFault({journal,index}) {
+    if (journal.label==='create-card:cards/test (1).json' && index===1)
+      throw Object.assign(new Error('power loss'),{code:'DSH_TAVERN_SIMULATED_CRASH'})
+  }})
+  const save=service=>service.withOperationReceipt(operation,()=>service.importCard({name:'test.json',text:'{"name":"归档"}'},
+    {name:'归档'},{creationName:'归档',unique:true}))
+  await assert.rejects(save(store),/power loss/)
+  const restarted=createFileResourceStore({dataRoot:root})
+  const proof=await restarted.readOperationReceipt(operation.requestId)
+  assert.equal(proof.result.mode,'archive')
+  assert.equal(proof.result.path,'cards/test (1).json')
+  assert.equal(await save(restarted),proof.result.path)
+  assert.equal((await restarted.readCard(base)).name,'不能覆盖')
+  assert.equal((await restarted.originalCardPayload(proof.result.path)).text,'{"name":"归档"}')
+  assert.equal((await restarted.list('card')).length,2)
+})

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
+import { createMobileCardArchivePreviews } from '../tavern-plugin/lib/domain/mobile-card-archive.js'
+import { writeZipEntries } from '../tavern-plugin/lib/domain/zip-entries.js'
 import { chromium } from 'playwright'
 import { browserReactScript } from './fixtures/browser-react.mjs'
 import { assembleTavernClient } from '../bin/build-tavern-client.mjs'
@@ -15,6 +17,7 @@ const clientSource = await assembleTavernClient()
 const hashOf = value => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex')
 
 function createServer() {
+  const archivePreviews=createMobileCardArchivePreviews()
   const clone = value => structuredClone(value)
   const files = new Map()
   const store = {
@@ -86,6 +89,13 @@ function createServer() {
       if (scriptPath) scriptBindings.set(cardPath, { path:scriptPath, title:name, available:true, chunkCount:1, sourceChars:6 })
       else scriptBindings.delete(cardPath)
       return { action, cardPath, scriptPath }
+    },
+    importCardArchive: async (payload,version) => {
+      const archive=archivePreviews.resolve(payload,version)
+      const path='cards/'+archive.payload.name
+      assert.equal(cards.has(path),false)
+      cards.set(path,{...card,path,name:archive.name})
+      return {mode:'archive',path,name:archive.name,created:true}
     },
     createCard: async fields => {
       const path = 'cards/' + fields.name + '.json'
@@ -169,7 +179,7 @@ function createServer() {
     const record = worldbooks.get(path)
     return { kind: 'standalone', path, name: record.view.displayName, entryCount: record.view.entryCount, enabledCount: record.view.enabledCount, diagnostics: 0, importedAt: 1, updatedAt: 2, globalEnabled: false }
   }), embedded: [], diagnostics: [] })
-  return { service, management, organization, playChats, failures, listCards, deps, cards, worldbooks, chat, files, catalog, bookRecord, scriptBindings }
+  return { service, management, organization, playChats, failures, listCards, deps, cards, worldbooks, chat, files, catalog, bookRecord, scriptBindings , archivePreviews }
 }
 
 async function mount(t, options = {}) {
@@ -181,7 +191,7 @@ async function mount(t, options = {}) {
   const errors = [], calls = []
   const loseKinds = options.loseKinds || new Set()
   const allowedMethods = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'cardPlugins', 'getCardOrganization', 'getScriptInfo', 'getWorldBookBinding',
-    'listMobileCardImports', 'getMobileScriptLibrary',
+    'listMobileCardImports', 'getMobileScriptLibrary', 'previewMobileCardArchive',
     'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobileCardManagement', 'previewMobileCardDelete', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
     'listWorldBooks', 'getWorldBook', 'getWorldBookAssociations', 'confirmSessionPatch'])
   page.on('pageerror', error => errors.push(error.message))
@@ -198,6 +208,9 @@ async function mount(t, options = {}) {
       else if (method === 'getCard') result = { card: server.cards.get(args.path) }
       else if (method === 'cardPlugins') result = { plugins: [] }
       else if (method === 'getCardOrganization') result = await server.organization.read()
+      else if (method === 'previewMobileCardArchive') {
+        result={preview:server.archivePreviews.create(args,await server.service.libraryVersion())}
+      }
       else if (method === 'getMobileScriptLibrary') result = { binding:server.scriptBindings.get(args.cardPath) || null, scripts:[], version:await server.service.libraryVersion() }
       else if (method === 'getScriptInfo') result = { script: null }
       else if (method === 'getWorldBookBinding') result = { binding: { kind: 'none', source: null, name: '', available: true } }
@@ -746,6 +759,36 @@ test('手机剧本导入确认后写入，丢响应只查询原身份', async t 
   await panel.getByRole('button',{name:'查询上次剧本操作'}).click()
   await ctx.waitForQueries()
   await panel.getByText('夜巡.md · 1 块 · 6 字',{exact:false}).waitFor()
+  assert.equal(submits(kind).length,1)
+  assert.equal(queries()[0].args.requestId,submits(kind)[0].args.request.requestId)
+  assert.deepEqual(ctx.errors,[])
+  assert.deepEqual(ctx.unexpected(),[])
+})
+
+test('手机静态卡包先预览，取消不写；丢响应后重选只查原请求', async t => {
+  const kind='resource.cardArchiveImport'
+  const ctx=await mount(t,{loseKinds:new Set([kind])})
+  const {page,server,submits,queries,confirmDialog,confirmButton}=ctx
+  const raw={spec:'chara_card_v3',spec_version:'3.0',data:{name:'卡包守灯人',first_mes:'开场。'}}
+  const buffer=Buffer.from(writeZipEntries([
+    {path:'dsh.json',content:'{"format":"dshcard","formatVersion":1}'},
+    {path:'card.json',content:JSON.stringify(raw)}
+  ]))
+  const choose=()=>page.locator('input[type=file][accept*=".dshcard"]').setInputFiles({name:'package.dshcard',mimeType:'application/zip',buffer})
+  await choose()
+  assert.match(await confirmDialog.innerText(),/卡包守灯人/)
+  await confirmDialog.getByRole('button',{name:'取消',exact:true}).click()
+  await page.getByText('已取消导入',{exact:true}).waitFor()
+  assert.equal(submits(kind).length,0)
+  await choose()
+  await confirmButton().click()
+  await ctx.waitForSubmit(kind)
+  assert.equal(server.cards.get('cards/package.json').name,'卡包守灯人')
+  await page.getByText(/1 张失败/).waitFor()
+  await choose()
+  await confirmButton().click()
+  await ctx.waitForQueries()
+  await page.getByText('卡包守灯人',{exact:true}).first().waitFor()
   assert.equal(submits(kind).length,1)
   assert.equal(queries()[0].args.requestId,submits(kind)[0].args.request.requestId)
   assert.deepEqual(ctx.errors,[])

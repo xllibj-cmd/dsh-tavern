@@ -19,7 +19,7 @@ function findEndOfCentralDirectory(buffer, fail, label) {
 }
 
 /** Read a plain ZIP into path → bytes. Caller-provided fail() owns the error wording. */
-export function readZipEntries(input, { label = 'ZIP', fail = message => { throw new Error(label + ' 解析失败：' + message) } } = {}) {
+export function readZipEntries(input, { label = 'ZIP', expandedLimit = MAX_EXPANDED_BYTES, fail = message => { throw new Error(label + ' 解析失败：' + message) } } = {}) {
   const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input)
   if (buffer.length === 0) fail('文件为空')
   if (buffer.length > MAX_ARCHIVE_BYTES) fail('文件超过 50 MB')
@@ -51,7 +51,7 @@ export function readZipEntries(input, { label = 'ZIP', fail = message => { throw
     if ((flags & 1) !== 0) fail(label + ' 包含加密文件')
     if (method !== 0 && method !== 8) fail('包含不支持的压缩格式')
     expanded += uncompressedSize
-    if (expanded > MAX_EXPANDED_BYTES) fail('解压后内容超过 150 MB')
+    if (expanded > Math.min(MAX_EXPANDED_BYTES, expandedLimit)) fail('解压后内容超过 ' + Math.min(MAX_EXPANDED_BYTES, expandedLimit) / (1024 * 1024) + ' MB')
     if (localOffset + 30 > buffer.length || buffer.readUInt32LE(localOffset) !== 0x04034b50) fail('本地文件头损坏')
     const localNameLength = buffer.readUInt16LE(localOffset + 26)
     const localExtraLength = buffer.readUInt16LE(localOffset + 28)

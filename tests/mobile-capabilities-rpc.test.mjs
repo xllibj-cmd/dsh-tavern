@@ -1009,3 +1009,52 @@ test('desktop import rejects phone-only pinned scripts before creating resources
   await assert.rejects(host.rpc('importGameSave',{fileB64:Buffer.from(bytes).toString('base64')}),/支持手机投影 v6 的鸿蒙版/);
   assert.equal((await host.rpc('listCards')).cards.length,0);
 `, {}));
+
+test('phone previews and durably imports static dshcard as a new playable card without overwriting', () => profile(`
+ const {writeZipEntries}=await import('./tavern-plugin/lib/domain/zip-entries.js');
+ const original=(await host.rpc('importCard',{payload:payload('card-package',{name:'原卡',first_mes:'原局。'})})).card;
+ const raw={spec:'chara_card_v3',spec_version:'3.0',data:{
+  name:'档案角色',first_mes:'档案开场。',
+  character_book:{entries:[{id:1,keys:['灯'],content:'静态 灯。',enabled:true}]}
+ }};
+ const archiveB64=Buffer.from(writeZipEntries([{path:'dsh.json',content:JSON.stringify({
+  format:'dshcard',formatVersion:1,card:{version:'1.0'},plugins:[],packs:[]
+ })},{path:'card.json',content:JSON.stringify(raw)}])).toString('base64');
+ const body={name:'card-package.dshcard',archiveB64};
+ const {preview}=await host.rpc('previewMobileCardArchive',body);
+ assert.equal(preview.name,'档案角色');assert.equal(preview.hasWorldBook,true);
+ assert.equal((await host.rpc('listCards')).cards.length,1);
+ const request={requestId:'archive-import',kind:'resource.cardArchiveImport',target:{version:preview.version},
+  payload:{ticket:preview.ticket,digest:preview.digest}};
+ await assert.rejects(host.rpc('submitMobileResourceEdit',{request:{...request,requestId:'tampered-digest',
+  payload:{...request.payload,digest:'0'.repeat(64)}}}),/归档预览已变化/);
+ await assert.rejects(host.rpc('submitMobileResourceEdit',{request:{...request,requestId:'no-preview',
+  payload:{...request.payload,ticket:'11111111-1111-4111-8111-111111111111'}}}),/归档预览已变化/);
+
+ assert.equal((await host.rpc('listCards')).cards.length,1);
+ const saved=await host.rpc('submitMobileResourceEdit',{request});
+ assert.equal(saved.status,'completed');assert.notEqual(saved.result.path,original.path);
+ assert.deepEqual(await host.rpc('submitMobileResourceEdit',{request}),saved);
+ assert.deepEqual(await host.rpc('queryMobileResourceEdit',{requestId:'archive-import'}),saved);
+ assert.equal((await host.rpc('listCards')).cards.length,2);
+ assert.deepEqual(JSON.parse(await readFile(join(data,'originals',saved.result.path),'utf8')),raw);
+ const journal=JSON.parse(await readFile(join(data,'mobile-resource-commands/resources.json'),'utf8'));
+ assert.deepEqual(journal.plans['archive-import'].request.payload,{ticket:preview.ticket,digest:preview.digest});
+ assert.ok(!JSON.stringify(journal).includes(archiveB64));
+
+ const library=(await host.rpc('getCard',{path:original.path})).card;assert.equal(library.name,'原卡');
+ const started=await host.rpc('startChat',{path:saved.result.path,mode:'story'});
+ assert.equal(started.view.mode,'story');
+ await assert.rejects(host.rpc('importCardUpload',{name:body.name,uploadId:'unexpected'}),/harmonyos-basic/);
+ await host.dispose();
+ const restarted=await createPluginHost({config:{mobileCapabilities:'harmonyos-basic'}});
+ try {
+  const {runtimeGeneration:oldGeneration,...expected}=saved;
+  const {runtimeGeneration,...receipt}=await restarted.rpc('queryMobileResourceEdit',{requestId:'archive-import'});
+  assert.notEqual(runtimeGeneration,oldGeneration);
+  assert.deepEqual(receipt,expected);
+  assert.deepEqual(await restarted.rpc('submitMobileResourceEdit',{request}),{...expected,runtimeGeneration});
+  assert.equal((await restarted.rpc('listCards')).cards.length,2);
+ } finally { await restarted.dispose(); }
+
+`));

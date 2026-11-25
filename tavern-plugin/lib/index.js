@@ -19,6 +19,7 @@ import { installDialogueAdmission } from './domain/host-dialogue-admission.js'
 import { installMobileSaveVisibility } from './domain/mobile-save-visibility.js'
 import { createMobileSaveTransfers } from './domain/mobile-save-transfers.js'
 import { createMobileSaveImport } from './domain/mobile-save-import.js'
+import { createMobileCardArchivePreviews } from './domain/mobile-card-archive.js'
 import { buildMobileGameSave, readMobileGameSave, remapMobileGameSave } from './domain/mobile-game-save.js'
 import { sceneSaveKeyMap } from './domain/scene-save.js'
 import { createGameSaveSnapshot } from './domain/game-save-snapshot.js'
@@ -3293,6 +3294,7 @@ export async function apply(ctx, config = {}) {
       return await resourceGraph.readOperationReceipt(requestId)
     }
   }) : null
+  const mobileCardArchivePreviews = mobileBasic ? createMobileCardArchivePreviews() : null
   const mobileResourceEdits = mobileBasic ? createMobileResourceEdits({
     store: profileData,
     libraryEffect: async ({ request, hash }, work) => {
@@ -3319,6 +3321,11 @@ export async function apply(ctx, config = {}) {
       }
       if (request.kind === 'resource.scriptChange') {
         if (proof.path !== request.payload.cardPath || proof.result?.cardPath !== proof.path || proof.result.action !== request.payload.action) throw new Error('剧本操作证明损坏')
+        return proof.result
+      }
+      if (request.kind === 'resource.cardArchiveImport') {
+        if (proof.result?.mode !== 'archive' || proof.result.path !== proof.path ||
+            typeof proof.result.name !== 'string' || proof.result.created !== true) throw new Error('人物卡归档导入证明损坏')
         return proof.result
       }
       if (request.kind === 'resource.cardCreate') {
@@ -3348,6 +3355,12 @@ export async function apply(ctx, config = {}) {
         throw Object.assign(new Error('剧本没有通过手机纯文本检查'), { code: 'MOBILE_RESOURCE_INVALID', cause })
       }
       return await fileResources.changeMobileScript(payload)
+    },
+    importCardArchive: async (payload, version) => {
+      const archive = mobileCardArchivePreviews.resolve(payload, version)
+      const workspace = cardPreparation.create({ kind:'import', payload:archive.payload })
+      const path = await fileResources.importCard(archive.payload, workspace, { unique:true, creationName:archive.name })
+      return { mode:'archive', path, name:archive.name, created:true }
     },
     createCard: async fields => {
       const workspace = cardPreparation.create({ kind: 'draft', draft: fields, allowMissingPlayer: true })
@@ -5365,7 +5378,7 @@ export async function apply(ctx, config = {}) {
         'listMobileForkTargets','prepareMobileFork','commitMobileFork','queryMobileFork','recoverMobileFork',
         'getStorageMigration','migrateStorage',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
-        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileCardCompatibility', 'getMobileScriptLibrary', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
+        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileCardCompatibility', 'previewMobileCardArchive', 'getMobileScriptLibrary', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit', 'generateMobileCardDraft',
         'getConversationBackgroundModel', 'getConversationGenerationSettings', 'getMobileGenerationModelDetails', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
@@ -5946,6 +5959,10 @@ export async function apply(ctx, config = {}) {
       case 'importMobileCard': {
         const archive = await mobileCardImport.archive(args && args.id)
         return { card: archive ? await importCardArchiveFile(archive.file, archive.name) : await importCard(await mobileCardImport.read(args && args.id)) }
+      }
+      case 'previewMobileCardArchive': {
+        if (!mobileBasic || !args || Object.keys(args).sort().join(',') !== 'archiveB64,name') throw new Error('MOBILE_CARD_ARCHIVE_ARGUMENTS')
+        return { preview:mobileCardArchivePreviews.create(args, await mobileResourceEdits.libraryVersion()) }
       }
       case 'importCard': return { card: await importCard(args && args.payload) }
       case 'importCardUpload': {

@@ -22,7 +22,9 @@
 		function tavernMobileResourceIntent(command) {
 			const target = Object.assign({}, command.target || {});
 			delete target.version;
-			return tavernMobileResourceStable({ kind: command.kind, target: target, payload: tavernMobileResourceClean(command.payload || {}) });
+			const payload = tavernMobileResourceClean(command.payload || {});
+			if (command.kind === "resource.cardArchiveImport") delete payload.ticket; // fresh preview ticket, same selected archive digest
+			return tavernMobileResourceStable({ kind: command.kind, target: target, payload });
 		}
 		function tavernMobileResourceOutbox(owner) {
 			if (tavernMobileResourceOutboxes.has(owner)) return tavernMobileResourceOutboxes.get(owner);
@@ -367,9 +369,12 @@
 			}
 			async function importCardFiles(files) {
 				if (!files.length || busy || importing.current) return;
+				if (TAVERN_HARMONY_BASIC && files.length > 1 && files.some(file => /\.dshcard$/i.test(file.name))) {
+					setError("静态 .dshcard 请单独选择；未提交任何文件。"); return;
+				}
 				importing.current = true;
 				setBusy(true); setError("");
-				let imported = 0;
+				let imported = 0, cancelled = 0;
 				let lastPath = "";
 				const failures = [], notices = [];
 				try {
@@ -378,12 +383,13 @@
 						setImportStatus("正在导入 " + (index + 1) + "/" + files.length + "：" + file.name);
 						try {
 							const result = await importTavernCardFile(file, rpc);
+							if (!result) { cancelled += 1; continue; }
 							imported += 1; lastPath = result.card.path;
 							const notice = tavernCardAssetNotice(result.card.assets, result.card);
 							if (notice) notices.push((files.length > 1 ? file.name + "：" : "") + notice);
 						} catch (err) { failures.push(file.name + "：" + String(err && err.message || err)); }
 					}
-					setImportStatus("已导入 " + imported + " 张" + (failures.length ? "，" + failures.length + " 张失败" : "") + (notices.length ? "。" + notices.join("\n") : ""));
+					setImportStatus((imported === 0 && cancelled && !failures.length ? "已取消导入" : "已导入 " + imported + " 张" + (cancelled ? "，已取消 " + cancelled + " 张" : "")) + (failures.length ? "，" + failures.length + " 张失败" : "") + (notices.length ? "。" + notices.join("\n") : ""));
 					if (failures.length) setError(failures.join("\n"));
 					if (imported) {
 						notifyTavernDataChanged(["cards"], "cards");

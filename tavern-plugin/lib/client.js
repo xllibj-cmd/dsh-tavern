@@ -339,6 +339,20 @@ window.__ModuleLoader__.load({
 
 		/** Import one card file: archives (CHARX, DSH cards) go up as raw files, others as parsed JSON. */
 		async function importTavernCardFile(file, call) {
+			if (TAVERN_HARMONY_BASIC && /\.dshcard$/i.test(String(file.name || ""))) {
+				if (file.size > 128 * 1024) throw new Error("静态 .dshcard 归档上限 128 KiB");
+				const archiveB64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+				const payload = { name:file.name, archiveB64 };
+				const { preview } = await rpc("previewMobileCardArchive", payload);
+				const contents = ["人物卡", preview.hasWorldBook ? "静态世界书" : "", preview.hasOpening ? "声明式开局" : ""].filter(Boolean);
+				const summary = "人物卡：" + preview.name + (preview.cardVersion ? "（" + preview.cardVersion + "）" : "") +
+					"\n内容：" + contents.join("、") + "。\n仅另存为新卡，不覆盖既有卡，不运行插件。";
+				if (!await askTavernConfirm(summary)) return null;
+				const result = await tavernSubmitMobileResource({ owner:"resources", kind:"resource.cardArchiveImport",
+					target:{version:preview.version}, payload:{ticket:preview.ticket,digest:preview.digest} });
+				return { card:result.result };
+			}
+			if (TAVERN_HARMONY_BASIC && /\.charx$/i.test(String(file.name || ""))) throw new Error("手机暂不支持 CHARX；请选择 PNG、JSON 或静态 .dshcard");
 			if (/\.(charx|dshcard)$/i.test(String(file.name || ""))) {
 				const response = await fetch("/api/dsh-tavern/card-upload", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
 				let reply = null;
@@ -486,8 +500,9 @@ window.__ModuleLoader__.load({
 			function load() {
 				return rpcWithTimeout("listMobileCardImports", {}).then(function (result) { setCatalog(result); return result; }, function () { setCatalog({ available: false, files: [] }); return { available: false, files: [] }; });
 			}
-			React.useEffect(function () { load(); }, []);
+			React.useEffect(function () { if (!TAVERN_HARMONY_BASIC) load(); }, []);
 			async function activate() {
+				if (TAVERN_HARMONY_BASIC) { props.inputRef.current?.click(); return; }
 				const current = catalog || await load();
 				if (current.available) { setOpen(true); load(); }
 				else if (props.inputRef.current) props.inputRef.current.click();
@@ -15523,7 +15538,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
 			}
 			async function importCard(file) {
 				setBusy(true); setError("");
-				try { await importTavernCardFile(file, call); await refresh(); notifyDataChanged(["cards"]); }
+				try { if (await importTavernCardFile(file, call)) { await refresh(); notifyDataChanged(["cards"]); } }
 				catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
 			}
@@ -18934,7 +18949,9 @@ function MobileSystemPromptSidebarTab() {
 		function tavernMobileResourceIntent(command) {
 			const target = Object.assign({}, command.target || {});
 			delete target.version;
-			return tavernMobileResourceStable({ kind: command.kind, target: target, payload: tavernMobileResourceClean(command.payload || {}) });
+			const payload = tavernMobileResourceClean(command.payload || {});
+			if (command.kind === "resource.cardArchiveImport") delete payload.ticket; // fresh preview ticket, same selected archive digest
+			return tavernMobileResourceStable({ kind: command.kind, target: target, payload });
 		}
 		function tavernMobileResourceOutbox(owner) {
 			if (tavernMobileResourceOutboxes.has(owner)) return tavernMobileResourceOutboxes.get(owner);
@@ -19279,9 +19296,12 @@ function MobileSystemPromptSidebarTab() {
 			}
 			async function importCardFiles(files) {
 				if (!files.length || busy || importing.current) return;
+				if (TAVERN_HARMONY_BASIC && files.length > 1 && files.some(file => /\.dshcard$/i.test(file.name))) {
+					setError("静态 .dshcard 请单独选择；未提交任何文件。"); return;
+				}
 				importing.current = true;
 				setBusy(true); setError("");
-				let imported = 0;
+				let imported = 0, cancelled = 0;
 				let lastPath = "";
 				const failures = [], notices = [];
 				try {
@@ -19290,12 +19310,13 @@ function MobileSystemPromptSidebarTab() {
 						setImportStatus("正在导入 " + (index + 1) + "/" + files.length + "：" + file.name);
 						try {
 							const result = await importTavernCardFile(file, rpc);
+							if (!result) { cancelled += 1; continue; }
 							imported += 1; lastPath = result.card.path;
 							const notice = tavernCardAssetNotice(result.card.assets, result.card);
 							if (notice) notices.push((files.length > 1 ? file.name + "：" : "") + notice);
 						} catch (err) { failures.push(file.name + "：" + String(err && err.message || err)); }
 					}
-					setImportStatus("已导入 " + imported + " 张" + (failures.length ? "，" + failures.length + " 张失败" : "") + (notices.length ? "。" + notices.join("\n") : ""));
+					setImportStatus((imported === 0 && cancelled && !failures.length ? "已取消导入" : "已导入 " + imported + " 张" + (cancelled ? "，已取消 " + cancelled + " 张" : "")) + (failures.length ? "，" + failures.length + " 张失败" : "") + (notices.length ? "。" + notices.join("\n") : ""));
 					if (failures.length) setError(failures.join("\n"));
 					if (imported) {
 						notifyTavernDataChanged(["cards"], "cards");

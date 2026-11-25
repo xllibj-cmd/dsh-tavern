@@ -91,7 +91,8 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
       DocumentViewPicker: class {
         select(options) {
           pickerRequests.push(options);
-          return Promise.resolve(['file://selected/card.json', 'file://selected/ignored.png']);
+          const archiveOnly = options.fileSuffixFilters?.[0]?.endsWith('|.dshcard');
+          return Promise.resolve([archiveOnly ? 'file://selected/card.dshcard' : 'file://selected/card.json', 'file://selected/ignored.png']);
         }
       }
     },
@@ -480,7 +481,8 @@ test('system picker follows the web accept contract and returns only one explici
     f.page.rootPath = f.storage.get('harmonyHostRoot');
     const handled = [];
     for (const [accept, label] of [
-      [['.png', '.json', '.charx', '.dshcard'], '角色卡或世界书|.json,.png'],
+      [['.png', '.json', '.charx', '.dshcard'], '人物卡|.json,.png,.dshcard'],
+      [['.dshcard'], '静态DSH人物卡|.dshcard'],
       [['.json', 'application/json'], 'JSON 角色卡或世界书|.json'],
       [['.png', 'image/png'], 'PNG 角色卡|.png']
     ]) {
@@ -489,7 +491,7 @@ test('system picker follows the web accept contract and returns only one explici
         result: { handleFileList: value => handled.push(value) }
       });
       assert.equal(JSON.stringify(f.pickerRequests.at(-1)), JSON.stringify({ fileSuffixFilters: [label], maxSelectNumber: 1 }));
-      assert.deepEqual(handled.at(-1), ['file://selected/card.json']);
+      assert.deepEqual(handled.at(-1), [accept.length === 1 ? 'file://selected/card.dshcard' : 'file://selected/card.json']);
     }
     for (const accept of [
       ['image/*'],
@@ -507,9 +509,9 @@ test('system picker follows the web accept contract and returns only one explici
       fileSelector: { getAcceptType: () => ['.md', 'text/markdown'] },
       result: { handleFileList: value => { handled.push(value); } }
     });
-    assert.equal(handled.length, 6);
-    assert.equal(handled[5].length, 0);
-    assert.equal(f.pickerRequests.length, 5);
+    assert.equal(handled.length, 7);
+    assert.equal(handled[6].length, 0);
+    assert.equal(f.pickerRequests.length, 6);
     assert.match(f.page.uiLog, /文件选择取消或未完成/);
   } finally { f.cleanup(); }
 });
