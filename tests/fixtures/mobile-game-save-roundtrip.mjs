@@ -94,13 +94,18 @@ try {
  }
  let scriptBefore
  if(scripted){
-  const snapshot={version:1,path:'materials/Roundtrip.md',text:'甲'.repeat(550)+'。\n\n'+'乙'.repeat(551)+'。\n\n'+'丙'.repeat(558)+'。'}
+  const snapshot={version:1,path:'materials/Roundtrip.md',text:'甲'.repeat(550)+'。\n\n'+'乙'.repeat(551)+'。\n\n'+'{{user}}，继续巡夜。'+'丙'.repeat(510)+'。'}
   const script={title:'Roundtrip.md',...scriptChunkLayout(snapshot.text)}
   const continuity=createScriptContinuity()
   scriptBefore=continuity.start(script,1)
   const prepared=continuity.transition({script,state:scriptBefore,event:{kind:'prepare',nativeTurn:1,userText:'hello'}})
   const committed=continuity.transition({script,state:prepared.state,event:{kind:'commit',nativeTurn:1,userText:'hello'}})
-  Object.assign(input.chat,{mode:'script',mobileScriptSnapshot:snapshot,scriptState:committed.state})
+  Object.assign(input.chat,{mode:'script',mobileScriptSnapshot:snapshot,scriptState:committed.state,
+   macroState:{userName:'巡夜测试名',local:{synthetic:'不应导出'},global:{}}})
+  const materials=join(root,'profile-data','tavern','data','resources','materials')
+  await mkdir(materials,{recursive:true})
+  await writeFile(join(materials,'Roundtrip.md'),'Local script intentionally differs.')
+
  }
  const parent=Session.create('session-parent',undefined,{id:'session-parent',version:3,createdAt:1,isSeeded:false,agentPreset:'tavern'})
  parent.append('turn/start',{turn:1})
@@ -254,18 +259,23 @@ try {
 
  if(scripted){
   assert.equal(opened.mode,'script')
+  assert.equal(opened.playerName,'巡夜测试名')
   assert.equal(opened.scriptProgress.cursor,2)
   assert.equal(restored.manifest.mobileProjection.version,6)
   assert.deepEqual(restored.chat.mobileScriptSnapshot,input.chat.mobileScriptSnapshot)
   assert.deepEqual(restored.chat.scriptState,input.chat.scriptState)
   assert.deepEqual(restored.revisions[0].state.scriptState,scriptBefore)
+  assert.deepEqual(restored.revisions[0].state.macroState,{userName:'巡夜测试名',local:{},global:{}})
   const library=await host.rpc('getMobileScriptLibrary',{cardPath:restored.chat.cardPath})
   assert.equal(library.binding,null)
-  assert.deepEqual(library.scripts,[])
+  assert.deepEqual(library.scripts.map(({path,boundCards})=>({path,boundCards})),[{path:'materials/Roundtrip.md',boundCards:[]}])
+  assert.equal(await readFile(join(root,'profile-data','tavern','data','resources','materials','Roundtrip.md'),'utf8'),'Local script intentionally differs.')
+
   const tool=host.registeredTools.get('tavern_read_script')
   const result=await tool.execute({offset:3,limit:1},{agent:{session:{id:imported.sessionId}}})
   assert.equal(result.found,true)
   assert.match(result.chunks[0].text,/丙{8}/)
+  assert.match(result.chunks[0].text,/巡夜测试名/)
   assert.equal(agentCreates,0)
  }
  assert.equal(restored.chat.openingWorldbookSnapshot.document.entries[0].content,'Gate closes at dusk')

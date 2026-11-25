@@ -707,7 +707,7 @@ function validateProjection(save, original, capabilities) {
       if (nonempty(own(raw, key))) fail('chat.' + key, 'unsupported nonempty runtime snapshot')
     }
     assertOpeningState(value, capabilities)
-    if (openingFormOf(value.cardDefinitionSnapshot) && own(raw, 'macroState') !== undefined) {
+    if ((value.mode === 'script' || openingFormOf(value.cardDefinitionSnapshot)) && own(raw, 'macroState') !== undefined) {
       const macro = own(raw, 'macroState')
       // Read only the static player name; macro stores are not portable.
       const name = string(own(macro, 'userName'), 'chat.macroState.userName')

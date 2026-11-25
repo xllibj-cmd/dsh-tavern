@@ -1574,6 +1574,10 @@ async function scriptSaveFixture() {
 
 test('mobile script save keeps pinned text, committed progress and rollback cursor without a script library member', async () => {
   const {input,snapshot} = await scriptSaveFixture()
+  for (const state of [input.chat,input.revisions[0].state]) {
+    state.macroState = { userName:'巡夜测试名' }
+    Object.defineProperty(state.macroState,'global',{enumerable:true,get(){assert.fail('macro store must not be read')}})
+  }
   const bytes = buildMobileGameSave(input,options)
   assert.equal(readZipEntries(bytes).has('script/script.json'),false)
   const restored = readMobileGameSave(bytes,options)
@@ -1581,12 +1585,25 @@ test('mobile script save keeps pinned text, committed progress and rollback curs
   assert.deepEqual(restored.chat.mobileScriptSnapshot,snapshot)
   assert.equal(restored.chat.scriptState.initialCursor,1)
   assert.equal(restored.chat.scriptState.cursor,2)
+  assert.deepEqual(restored.chat.macroState,{userName:'巡夜测试名',local:{},global:{}})
+  assert.deepEqual(restored.revisions[0].state.macroState,restored.chat.macroState)
   assert.equal(restored.revisions[0].state.scriptState.cursor,1)
   assert.deepEqual(restored.chat.scriptState.lastReference,input.chat.scriptState.lastReference)
   const mapped = remapMobileGameSave(restored,{chatId:'new-chat',sessionId:'new-session',cardPath:'cards/new.json'},options)
   assert.equal(mapped.chat.mode,'script')
   assert.deepEqual(mapped.chat.mobileScriptSnapshot,snapshot)
   assert.equal(mapped.revisions[0].state.cardPath,'cards/new.json')
+  const { createStoryTimeline } = await import('../tavern-plugin/lib/domain/story-timeline.js')
+  const { layoutMobileScriptSnapshot } = await import('../tavern-plugin/lib/domain/mobile-script-snapshot.js')
+  const { createScriptContinuity } = await import('../tavern-plugin/lib/domain/script-continuity.js')
+  const rolled = createStoryTimeline().apply({chat:mapped.chat,intent:{kind:'turn.rollback',beforeChat:mapped.revisions[0].state}}).chat
+  assert.equal(rolled.scriptState.cursor,1)
+  const next = createScriptContinuity().transition({
+    script:layoutMobileScriptSnapshot(rolled.mobileScriptSnapshot),state:rolled.scriptState,
+    event:{kind:'prepare',nativeTurn:2,userText:'重走这一段'}
+  })
+  assert.equal(next.reference.order,1)
+  assert.match(next.reference.text,/乙{8}/)
 })
 
 test('mobile script save refuses changed source, unsafe labels, pending state and fabricated progress', async () => {
