@@ -894,6 +894,7 @@ export async function apply(ctx, config = {}) {
       if (!await isMobileSaveResourceVisible(ref.path)) return undefined
       const maxBytes = 2*1024*1024
       try {
+        if (ref.kind === 'script') return (await readMobileTextScript(ref.path)).text
         if (ref.kind === 'card') {
           const file = await fileResources.readCard(ref.path,{maxBytes})
           return file && (cardPreparation.isWorkspace(file) ? file.raw : file)
@@ -901,15 +902,20 @@ export async function apply(ctx, config = {}) {
         const source = await fileResources.readText(ref.path,{maxBytes})
         return source === undefined ? undefined : JSON.parse(source)
       } catch (error) {
+        if (error?.code === 'ENOENT') return undefined
         if (error?.code !== 'DSH_TAVERN_READ_LIMIT' && !(error instanceof SyntaxError)) throw error
         throw Object.assign(new Error('参考资料过大或格式无效'),{code:'MOBILE_CREATION_REFERENCE_UNAVAILABLE'})
       }
     }
   }) : null
   async function mobileCreationReferenceCatalog() {
-    const groups = await Promise.all(['card','worldbook'].map(async kind => {
-      const paths = (await mobileResourcePaths(kind)).filter(path=>isMobileCreationReferencePath(kind,path))
-      return {items:paths.slice(0,200).map(path=>({kind,path,label:path.split('/').pop()})),truncated:paths.length>200}
+    const groups = await Promise.all(['card','worldbook','script'].map(async kind => {
+      const valid = relative => isMobileCreationReferencePath(kind, relative)
+      const catalog = kind === 'script'
+        ? await fileResources.mobileTextScriptPaths(relative => valid(relative) && isMobileSaveResourceVisible(relative))
+        : { paths:(await mobileResourcePaths(kind)).filter(valid) }
+      const paths = catalog.paths
+      return {items:paths.slice(0,200).map(path=>({kind,path,label:path.split('/').pop()})),truncated:catalog.truncated || paths.length>200}
     }))
     return {items:groups.flatMap(group=>group.items),truncated:groups.some(group=>group.truncated)}
   }

@@ -175,6 +175,7 @@
 		function createCardLibraryFeatureModule() {
 		const mobileCardDraftKey = "dsh-tavern.mobile-card-create-draft.v1";
 		const mobileCardDraftFields = [["name", "角色名称", 120], ["description", "角色描述", 30000], ["first_mes", "开场白", 30000]];
+		const mobileCreationReferenceLabels = new Map([["card","人物卡"],["worldbook","世界书"],["script","纯文本剧本"]]);
 		function MobileCardCreatePanel({ onSaved, onClose, askConfirm }) {
 			const h = React.createElement;
 			const [record, setRecord] = React.useState(() => {
@@ -187,7 +188,7 @@
 			const source = typeof record.source === "string" ? record.source : "";
 			const instruction = typeof record.instruction === "string" ? record.instruction : "";
 			const references = Array.isArray(record.references) ? record.references.filter(ref=>
-				["card","worldbook"].includes(ref?.kind) && typeof ref.path === "string").slice(0,3) : [];
+				mobileCreationReferenceLabels.has(ref?.kind) && typeof ref.path === "string").slice(0,3) : [];
 			const [referenceCatalog, setReferenceCatalog] = React.useState(null);
 			const [referenceLoading, setReferenceLoading] = React.useState(false);
 			const [referencePath, setReferencePath] = React.useState("");
@@ -248,7 +249,7 @@
 				try {
 					const preview = references.length ? await rpc("previewMobileCreationReferences", { references }) : null;
 					const excerpt = preview ? "\n\n以下库内摘录会与手写素材和要求一起发送：\n\n" +
-						preview.items.map(item => "【" + (item.kind==="card" ? "人物卡" : "世界书") + " · " + item.label +
+						preview.items.map(item => "【" + mobileCreationReferenceLabels.get(item.kind) + " · " + item.label +
 							"】" + (item.truncated ? "（仅前 3,000 字符）" : "") + "\n" + item.text).join("\n\n") : "";
 					if (!await askConfirm("将素材和要求发送给当前默认模型，生成可编辑草案？不会写入人物卡库。"
 						+ (Object.values(draft).some(Boolean) ? "生成成功会替换当前未发布草稿。" : "") + excerpt)) return;
@@ -311,12 +312,12 @@
 					h("fieldset", null,
 						h("legend", null, "库内参考（最多三份，不改原件）"),
 						h("button", { type:"button", className:"dsh-tavern-btn", disabled:locked,
-							onClick:loadReferenceCatalog }, referenceLoading ? "正在读取…" : referenceCatalog ? "刷新参考列表" : "选择人物卡或静态世界书"),
+							onClick:loadReferenceCatalog }, referenceLoading ? "正在读取…" : referenceCatalog ? "刷新参考列表" : "选择人物卡、世界书或纯文本剧本"),
 						referenceCatalog ? h("label", null, "参考资源", h("select",{value:referencePath,disabled:locked,"aria-label":"参考资源",
 							onChange:event=>setReferencePath(event.target.value)},
 							h("option",{value:""},"请选择资源"),
 							(referenceCatalog.items || []).map(item=>h("option",{key:item.path,value:item.path,disabled:references.some(ref=>ref.path===item.path)},
-								(item.kind==="card" ? "人物卡 · " : "世界书 · ") + item.label)))) : null,
+								mobileCreationReferenceLabels.get(item.kind) + " · " + item.label)))) : null,
 						referenceCatalog?.truncated ? h("p",null,"每类最多列出 200 份。") : null,
 						referenceCatalog ? h("button",{type:"button",className:"dsh-tavern-btn",disabled:locked || !referencePath || references.length>=3,onClick:addReference},"添加参考") : null,
 						...references.map(item=>h("div",{key:item.path},item.path.split("/").pop(), " ",

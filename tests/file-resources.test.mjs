@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -26,6 +26,27 @@ test('资源相对路径就是身份，并拒绝目录逃逸', () => {
   assert.throws(() => normalizeResourcePath('../cards/x.json'), /路径不合法/)
   assert.throws(() => normalizeResourcePath('materials/x.md', 'card'), /类型不匹配/)
   assert.throws(() => safeResourceName('CON.txt'), /文件名不合法/)
+})
+
+test('剧本目录拒绝链接，过滤后再计入候选上限', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-tavern-script-catalog-'))
+  try {
+    const outside = path.join(root, 'outside')
+    const library = path.join(root, 'library')
+    await mkdir(path.join(outside, 'materials'), { recursive: true })
+    await mkdir(library)
+    await writeFile(path.join(outside, 'materials', 'not-in-library.txt'), '不应列出这个文件')
+    await symlink(outside, path.join(library, 'resources'))
+    const store = createFileResourceStore({ dataRoot:library })
+    assert.deepEqual(await store.mobileTextScriptPaths(), { paths:[], truncated:false })
+    await rm(path.join(library, 'resources'))
+    const dir = path.join(library, 'resources', 'materials')
+    await mkdir(dir, { recursive:true })
+    await Promise.all(Array.from({length:201},(_,i)=>writeFile(path.join(dir,i+'.txt'),'素材')))
+    assert.equal((await store.mobileTextScriptPaths()).paths.length,200)
+    assert.deepEqual(await store.mobileTextScriptPaths(path=>path==='materials/200.txt'),
+      {paths:['materials/200.txt'],truncated:false})
+  } finally { await rm(root, { recursive:true, force:true }) }
 })
 
 test('人物卡或世界书重命名与删除会同步绑定关系', async () => {

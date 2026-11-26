@@ -526,6 +526,28 @@ export function createFileResourceStore(options = {}) {
     return entries.length ? prefix + entries[0] : null
   }
 
+  async function mobileTextScriptPaths(include = () => true) {
+    const paths = new Set()
+    let scanned = 0
+    let truncated = false
+    let directory
+    const materialDir = path.join(resourcesRoot, 'materials')
+    try {
+      if (!(await lstat(resourcesRoot)).isDirectory() || !(await lstat(materialDir)).isDirectory()) return { paths: [], truncated }
+      directory = await opendir(materialDir)
+    }
+    catch (error) { if (error.code === 'ENOENT') return { paths: [], truncated }; throw error }
+    for await (const entry of directory) {
+      if (++scanned > 1000) { truncated = true; break }
+      if (!entry.isFile() || isInternalFile(entry.name) || !/\.(txt|md)$/i.test(entry.name)) continue
+      const relative = 'materials/' + entry.name.normalize('NFC')
+      if (paths.has(relative) || !await include(relative)) continue
+      if (paths.size === 200) { truncated = true; break }
+      paths.add(relative)
+    }
+    return { paths:[...paths].sort((a,b) => a.localeCompare(b, 'zh-CN')), truncated }
+  }
+
   async function mobileScriptCatalog(cardPath) {
     const bindings = await readBindings()
     const current = await mobileScriptForCard(cardPath, bindings)
@@ -535,23 +557,8 @@ export function createFileResourceStore(options = {}) {
       if (!owners.has(material)) owners.set(material, [])
       owners.get(material).push({ path: card })
     }
-    const scripts = []
-    let scanned = 0
-    let directory
-    const materialDir = path.join(resourcesRoot, 'materials')
-    try {
-      if (!(await lstat(materialDir)).isDirectory()) return { current, scripts }
-      directory = await opendir(materialDir)
-    }
-    catch (error) { if (error.code === 'ENOENT') return { current, scripts }; throw error }
-    for await (const entry of directory) {
-      if (++scanned > 1000) break
-      if (!entry.isFile() || isInternalFile(entry.name) || !/\.(txt|md)$/i.test(entry.name)) continue
-      const path = 'materials/' + entry.name.normalize('NFC')
-      scripts.push({ path, title: entry.name, boundCards: owners.get(path) || [] })
-      if (scripts.length === 200) break
-    }
-    scripts.sort((a,b) => a.path.localeCompare(b.path, 'zh-CN'))
+    const { paths } = await mobileTextScriptPaths()
+    const scripts = paths.map(path => ({ path, title: path.split('/').pop(), boundCards: owners.get(path) || [] }))
     return { current, scripts }
   }
 
@@ -1228,5 +1235,5 @@ export function createFileResourceStore(options = {}) {
     return result
   }
 
-  return Object.freeze({ globalWorldBookSources, operationIdentity, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), changeMobileScript: serializeWorldBookMutation(changeMobileScript), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, mobileScriptForCard, mobileScriptCatalog, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
+  return Object.freeze({ globalWorldBookSources, operationIdentity, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), changeMobileScript: serializeWorldBookMutation(changeMobileScript), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, mobileScriptForCard, mobileScriptCatalog, mobileTextScriptPaths, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
 }

@@ -49,3 +49,15 @@ test('长摘录按预览边界截短，随后加入动态内容仍会阻断',asy
  edit(description+'<% inert_fixture %>')
  await assert.rejects(api.take(second.ticket))
 })
+
+test('剧本票据在异步复读途中到期也不返回摘录', async()=>{
+ let time=0,reads=0
+ const api=createMobileCreationReferences({now:()=>time,read:async()=>{
+  if(++reads===2){await Promise.resolve();time=300000}
+  return '渡口的灯亮了。'
+ }})
+ const {ticket}=await api.preview([{kind:'script',path:'materials/夜巡.md'}])
+ await assert.rejects(api.take(ticket),{code:'MOBILE_CREATION_REFERENCE_STALE'})
+ await assert.rejects(api.take(ticket),{code:'MOBILE_CREATION_REFERENCE_STALE'})
+ assert.equal(reads,2)
+})

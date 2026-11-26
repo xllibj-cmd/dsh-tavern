@@ -18,6 +18,10 @@ function askTavernConfirm(message, options) {
         const description = document.createElement('div');
         description.textContent = String(message);
         description.style.whiteSpace = 'pre-wrap';
+        description.style.overflowWrap = 'anywhere';
+        description.style.maxHeight = '54vh';
+        description.style.overflow = 'auto';
+        if (description.textContent.length > 500) description.tabIndex = 0;
         const actions = document.createElement('div');
         actions.className = 'dsh-tavern-prompt-actions';
         const cancel = document.createElement('button');

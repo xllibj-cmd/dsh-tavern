@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { createMobileCreationReferences } from '../tavern-plugin/lib/domain/mobile-creation-references.js'
 import { createMobileCardArchivePreviews } from '../tavern-plugin/lib/domain/mobile-card-archive.js'
 import { writeZipEntries } from '../tavern-plugin/lib/domain/zip-entries.js'
@@ -185,8 +186,10 @@ function createServer() {
 
 async function mount(t, options = {}) {
   const server = createServer()
+  const scripts = new Map([['materials/夜巡.md','第一幕：渡口雾散。'+'R'.repeat(3010)+'不应发送的剧本末尾']])
   const creationReferences = createMobileCreationReferences({
-    read: ({kind,path}) => kind === 'card' ? server.cards.get(path) : server.worldbooks.get(path)?.view.raw,
+    read: ({kind,path}) => kind === 'script' ? scripts.get(path) :
+      kind === 'card' ? server.cards.get(path) : server.worldbooks.get(path)?.view.raw,
   })
   const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}) })
   t.after(() => browser.close())
@@ -216,6 +219,7 @@ async function mount(t, options = {}) {
       else if (method === 'listMobileCreationReferences') result = {items:[
         ...[...server.cards.keys()].map(path => ({kind:'card',path,label:path})),
         ...[...server.worldbooks.keys()].map(path => ({kind:'worldbook',path,label:path})),
+        ...[...scripts.keys()].map(path => ({kind:'script',path,label:path.split('/').pop()})),
       ]}
       else if (method === 'previewMobileCreationReferences') result = await creationReferences.preview(args.references)
       else if (method === 'generateMobileCardDraft') {
@@ -760,20 +764,34 @@ test('手机空白制卡草稿可重开，取消不写，丢响应只查询原�
 test('手机库内参考：取消不生成，确认只提交票据，生成不写库', async t => {
   const ctx = await mount(t)
   const {page,calls,confirmDialog,confirmButton,server} = ctx
+  await page.setViewportSize({width:360,height:640})
+  await page.addStyleTag({content:await readFile(new URL('../tavern-plugin/lib/client-assets/tavern.css',import.meta.url),'utf8')})
   const button = name => page.getByRole('button',{name,exact:true})
   await button('从空白制卡').click()
   await page.getByText('从文本或库内参考生成草案',{exact:true}).click()
-  await button('选择人物卡或静态世界书').click()
-  for (const path of ['cards/lin.json','worldbooks/lore.json']) {
+  await button('选择人物卡、世界书或纯文本剧本').click()
+  for (const path of ['cards/lin.json','worldbooks/lore.json','materials/夜巡.md']) {
     await page.getByLabel('参考资源',{exact:true}).selectOption(path)
     await button('添加参考').click()
   }
+  assert.equal(await button('添加参考').isDisabled(),true)
+  await button('← 返回人物卡库').click()
+  await button('从空白制卡').click()
+  await page.getByText('从文本或库内参考生成草案',{exact:true}).click()
+  await button('移除参考 夜巡.md').waitFor()
   const generate = button('发送给模型生成草案')
   const generations = () => calls.filter(call => call.method === 'generateMobileCardDraft')
   await generate.click()
   await confirmDialog.waitFor()
   assert.match(await confirmDialog.innerText(), /湖畔守灯人/)
   assert.match(await confirmDialog.innerText(), /龙居于湖底/)
+  assert.match(await confirmDialog.innerText(), /纯文本剧本 · 夜巡\.md.*前 3,000 字符/s)
+  assert.match(await confirmDialog.innerText(), /第一幕：渡口雾散/)
+  assert.doesNotMatch(await confirmDialog.innerText(), /不应发送的剧本末尾/)
+  const reviewSize = await confirmDialog.locator('[tabindex="0"]').evaluate(el=>({
+    vertical:el.scrollHeight>el.clientHeight, horizontal:el.scrollWidth>el.clientWidth, top:el.scrollTop,
+  }))
+  assert.deepEqual(reviewSize,{vertical:true,horizontal:false,top:0})
   await confirmDialog.getByRole('button',{name:'取消',exact:true}).click()
   await confirmDialog.waitFor({state:'hidden'})
   assert.equal(generations().length,0)
@@ -787,7 +805,7 @@ test('手机库内参考：取消不生成，确认只提交票据，生成不�
   assert.equal(args.referenceTicket,previews[1].result.ticket)
   assert.equal(args.source,'')
   assert.equal(args.instruction,'')
-  assert.doesNotMatch(JSON.stringify(args), /cards\/|worldbooks\/|湖畔守灯人|龙居于湖底/)
+  assert.doesNotMatch(JSON.stringify(args), /cards\/|worldbooks\/|materials\/|湖畔守灯人|龙居于湖底|渡口雾散/)
   assert.equal(calls.some(call => call.method === 'submitMobileResourceEdit'),false)
   assert.equal(server.cards.size,1)
   assert.deepEqual(ctx.errors,[])

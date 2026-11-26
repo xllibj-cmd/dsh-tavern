@@ -14,7 +14,7 @@ async function profile(body, config = { mobileCapabilities: 'harmonyos-basic' },
       import assert from 'node:assert/strict';
       import { registerHooks, createRequire } from 'node:module';
       import { pathToFileURL } from 'node:url';
-      import { mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
+      import { mkdir, writeFile, readFile, readdir, symlink } from 'node:fs/promises';
       import { join } from 'node:path';
       const requireHost = createRequire(process.env.DSH_BOOT_MODULE);
       registerHooks({resolve(specifier, context, next) {
@@ -1148,22 +1148,48 @@ test('real static card export is download-only, authenticated and reimportable w
  await assert.rejects(host.rpc('prepareMobileCardArchiveExport',{path:card.path,destination:'/tmp/elsewhere'}),/MOBILE_CARD_ARCHIVE_ARGUMENTS/);
 `));
 
-test('phone crafting checks user-selected card and book excerpts before calling a tool-free model', () => profile(`
+test('phone crafting checks user-selected card, book and script excerpts before calling a tool-free model', () => profile(`
  const card=(await host.rpc('importCard',{payload:payload('creation-card',{
   name:'守灯人',description:'用作参考的描述',first_mes:'灯已点亮。',system_prompt:'不应送出的系统词'
  })})).card;
  const entries={0:{uid:0,comment:'渡口',content:'河口可通行'},1:{uid:1,content:'故意省略的禁用项',disable:true}};
  const book=(await host.rpc('importWorldBook',{payload:payload('creation-book',{name:'河口',entries})})).worldBook;
- const refs=[{kind:'card',path:card.path},{kind:'worldbook',path:book.path}];
+ const library=await host.rpc('getMobileScriptLibrary',{cardPath:card.path});
+ const scriptText='渡口的灯亮了。'+'雨'.repeat(3050)+'超出摘录的尾部';
+ const scriptPath=(await host.rpc('submitMobileResourceEdit',{request:{
+  requestId:'creation-import-script',kind:'resource.scriptChange',target:{version:library.version},
+  payload:{action:'importAndBind',cardPath:card.path,expectedPath:null,name:'夜巡.MD',text:scriptText}
+ }})).result.scriptPath;
+ const refs=[{kind:'card',path:card.path},{kind:'worldbook',path:book.path},{kind:'script',path:scriptPath}];
+ const materials=join(data,'resources','materials');
+ await writeFile(join(materials,'other.json'),'{}');
+ await mkdir(join(materials,'nested'));
+ await writeFile(join(materials,'nested','ignored.txt'),'不是顶层剧本');
+ await symlink(join(data,'resources',scriptPath),join(materials,'link.md'));
  const list=await host.rpc('listMobileCreationReferences');
  assert.deepEqual(list.items.map(({kind,path})=>({kind,path})),refs);
  await assert.rejects(host.rpc('previewMobileCreationReferences',{references:[{kind:'card',path:'cards/../../secret.json'}]}),/库内人物卡/);
+ await assert.rejects(host.rpc('previewMobileCreationReferences',{references:[{kind:'script',path:'materials/other.json'}]}),/纯文本剧本/);
+ await assert.rejects(host.rpc('previewMobileCreationReferences',{references:[{kind:'script',path:'materials/link.md'}]}),/常规文件/);
  const reviewed=await host.rpc('previewMobileCreationReferences',{references:refs});
  assert.equal(sent.length,0);
- assert.equal(reviewed.items.length,2);
+ assert.equal(reviewed.items.length,3);
+ assert.equal(reviewed.items[2].truncated,true);
+ assert.equal(reviewed.items[2].text,scriptText.slice(0,3000));
  assert.doesNotMatch(JSON.stringify(reviewed.items),/不应送出|故意省略/);
  await writeFile(join(data,'resources',book.path),JSON.stringify({name:'河口',entries:{0:{...entries[0],content:'素材变更'}}}));
  await assert.rejects(host.rpc('generateMobileCardDraft',{source:'',instruction:'',referenceTicket:reviewed.ticket}),/摘录已变化/);
+ assert.equal(sent.length,0);
+ const oldScript=await host.rpc('previewMobileCreationReferences',{references:[refs[2]]});
+ await writeFile(join(data,'resources',scriptPath),'改动'+scriptText);
+ await assert.rejects(host.rpc('generateMobileCardDraft',{source:'',instruction:'',referenceTicket:oldScript.ticket}),/摘录已变化/);
+ await writeFile(join(data,'resources',scriptPath),scriptText+'<% fixture %>');
+ await assert.rejects(host.rpc('previewMobileCreationReferences',{references:[refs[2]]}),/静态|动态/);
+ await writeFile(join(data,'resources',scriptPath),Buffer.alloc(102401,97));
+ await assert.rejects(host.rpc('previewMobileCreationReferences',{references:[refs[2]]}),/100 KB/);
+ await writeFile(join(data,'resources',scriptPath),Buffer.from([255]));
+ await assert.rejects(host.rpc('previewMobileCreationReferences',{references:[refs[2]]}),/UTF-8/);
+ await writeFile(join(data,'resources',scriptPath),scriptText);
  assert.equal(sent.length,0);
  const fresh=await host.rpc('previewMobileCreationReferences',{references:refs});
  const beforeCard=await readFile(join(data,'resources',card.path),'utf8');
@@ -1173,12 +1199,13 @@ test('phone crafting checks user-selected card and book excerpts before calling 
  assert.equal(generated.draft.name,'新卡草案');
  assert.equal(sent.length,1);
  assert.deepEqual(sent[0],{source:args.source,instruction:args.instruction,references:fresh.items.map(({kind,label,text})=>({kind,label,text}))});
- assert.doesNotMatch(JSON.stringify(sent[0]),/不应送出|故意省略|cards\\//);
+ assert.doesNotMatch(JSON.stringify(sent[0]),/不应送出|故意省略|超出摘录的尾部|cards\\/|materials\\//);
  await assert.rejects(host.rpc('generateMobileCardDraft',args),/已过期或已使用/);
  assert.equal(sent.length,1);
  assert.equal((await host.rpc('listCards')).cards.length,1);
  assert.equal(await readFile(join(data,'resources',card.path),'utf8'),beforeCard);
  assert.equal(await readFile(join(data,'resources',book.path),'utf8'),beforeBook);
+ assert.equal(await readFile(join(data,'resources',scriptPath),'utf8'),scriptText);
 `, undefined, {}, `{
  mobileCapabilities:'harmonyos-basic',agentDefaultModel:{currentSelection:()=>({provider:'synthetic',model:'craft'})},
  llm:{prepareCall:async config=>({config,stream:async function* (options){
