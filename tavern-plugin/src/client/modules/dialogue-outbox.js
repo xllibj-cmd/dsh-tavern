@@ -9,10 +9,11 @@
  * id() must return a fresh, globally unique string, including across restarts.
  * No work starts on construction. restore() only reads; recover()/retry() only query.
  * resubmitOriginal() is an explicit user action: query first, then resend the exact
- * persisted envelope only for a literal null (unknown), never minting a new ID.
+ * persisted envelope for unknown or an adapter-approved planned command,
+ * never minting a new ID.
  * Transport/storage/protocol errors reject without intentionally clearing the slot.
  */
-function createDialogueOutbox({ read, write, send, query, id }) {
+function createDialogueOutbox({ read, write, send, query, id, canResumePlanned }) {
     // Serialize this owner's operations, including reads and terminal acknowledgements.
     let tail = Promise.resolve();
     const usedIds = new Set();
@@ -109,12 +110,12 @@ function createDialogueOutbox({ read, write, send, query, id }) {
         });
     }
     // An explicit user action, never called from restore/recover/retry/submit.
-    function resubmitOriginal() {
+    function resubmitOriginal(expectedRequestId) {
         return enqueue(async function () {
             const record = await load();
-            if (!record) return null;
+            if (!record || expectedRequestId && record.requestId !== expectedRequestId) return null;
             const response = await query({ requestId: record.requestId }, record.sessionId);
-            if (response !== null) return accept(record, response);
+            if (response !== null && !canResumePlanned?.(response, record)) return accept(record, response);
             const current = await load();
             if (!current || canonical(current) !== canonical(record)) {
                 throw new Error("Dialogue outbox ownership changed during query");

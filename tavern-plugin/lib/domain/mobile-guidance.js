@@ -3,11 +3,18 @@ import { createGuideLibrary } from './guide-library.js'
 import { createUserPreferenceProfile } from './user-preference-profile.js'
 import { appendGuides, normalizeGuideText } from './guide-content.js'
 import { sanitizeAgentProjectionText } from './runtime-content-projection.js'
+import { createMobileCapabilities } from './mobile-capabilities.js'
 
 const LIBRARY = 'temporary-guide-library.json', PROFILES = 'user-preference-profile.json'
 const clone = value => structuredClone(value)
 const error = code => Object.assign(new Error(code), { code })
 const invalid = () => { throw error('MOBILE_GUIDANCE_INVALID') }
+const staticCapabilities = createMobileCapabilities('harmonyos-basic')
+function checkScriptGuides(mode, guides) {
+ if (mode !== 'script') return
+ try { staticCapabilities.assertContent(guides) }
+ catch { throw error('MOBILE_GUIDANCE_STATIC_ONLY') }
+}
 function text(value, limit = 3000) { if (typeof value !== 'string' || !value.trim() || value.length > limit) invalid(); return value.trim() }
 function identity(value) { if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)) invalid(); return value }
 function integer(value) { if (!Number.isSafeInteger(value) || value < 0) invalid(); return value }
@@ -121,23 +128,41 @@ export function createMobileGuidance({ store, chats, infer, exclusive = async (_
   await sourceChat(target)
   let result
   await chats.update(target.chatId,async current => {
-   if (current.sessionId !== target.sessionId || current.mode !== 'story') throw error('MOBILE_GUIDANCE_TARGET')
+   if (current.sessionId !== target.sessionId || !(current.mode === 'story' || current.mode === 'script' && kind.startsWith('guide.'))) throw error('MOBILE_GUIDANCE_TARGET')
    result = receipt(current,plan); if (result) return undefined
    if (current._storageRevision !== target.version) throw error('MOBILE_GUIDANCE_STALE')
    let value
    const guides = current.guides || []
-   if (kind === 'guide.add') { keys(payload,['text']); current.guides = appendGuides(guides,[payload.text],{now:now()}); value = {guides:current.guides} }
+   if (kind === 'guide.add') {
+    keys(payload,['text'])
+    checkScriptGuides(current.mode,payload.text)
+    current.guides = appendGuides(guides,[payload.text],{now:now()}); value = {guides:current.guides}
+   }
    else if (kind === 'guide.remove' || kind === 'guide.update') {
-    keys(payload,kind === 'guide.remove'?['id']:['id','text'])
-    const id = identity(payload.id)
-    if (guides.filter(item=>item.id===id).length !== 1) throw error('MOBILE_GUIDANCE_TARGET')
+    keys(payload,kind === 'guide.remove'?['id','expectedText']:['id','text','expectedText'])
+    // Save archives permit a bounded opaque Guide ID; it is only compared,
+    // never used as a storage path or as a property name.
+    const { id } = payload
+    if (typeof id !== 'string' || !id || id.length > 160) invalid()
+    const matches = guides.filter(item=>item.id===id)
+    if (kind === 'guide.update' || Object.hasOwn(payload,'expectedText')) {
+     text(payload.expectedText,2000)
+     if (matches.length !== 1 || matches[0].text !== payload.expectedText) throw error('MOBILE_GUIDANCE_STALE')
+    } else if (matches.length !== 1) throw error('MOBILE_GUIDANCE_TARGET')
+    if (kind === 'guide.update') checkScriptGuides(current.mode,payload.text)
     current.guides = kind === 'guide.remove' ? guides.filter(item=>item.id!==id) : guides.map(item=>item.id===id?{...item,text:normalizeGuideText(payload.text)}:item)
     value = {guides:current.guides}
    } else if (kind === 'guide.load') {
-    keys(payload,['id','libraryVersion'])
+    keys(payload,['id','libraryVersion','expected'])
     const raw = await store.readJson(LIBRARY)
     if (versionOf(raw,'library') !== integer(payload.libraryVersion)) throw error('MOBILE_GUIDANCE_STALE')
     const item = await createGuideLibrary({store:shadowStore(raw)}).get(payload.id)
+    if (Object.hasOwn(payload,'expected')) {
+     keys(payload.expected,['name','guides'])
+     if (payload.expected.name !== item.name || JSON.stringify(payload.expected.guides) !== JSON.stringify(item.guides))
+      throw error('MOBILE_GUIDANCE_STALE')
+    }
+    checkScriptGuides(current.mode,item.guides)
     current.guides = appendGuides(guides,item.guides,{deduplicate:true,now:now()}); value = {guides:current.guides}
    } else if (kind === 'preference.snapshot') {
     keys(payload,['action','profileId','profilesVersion'])

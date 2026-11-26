@@ -76,13 +76,17 @@
                 window.addEventListener("dsh-tavern-data-changed", onData);
                 return () => window.removeEventListener("dsh-tavern-data-changed", onData);
             }, [sessionId]);
-            async function load(id) {
+            async function load(item) {
                 setBusy(true); setError(""); setNotice("");
                 try {
-                    await rpc("loadGuideLibrary", { id }, sessionId);
+                    await rpc("loadGuideLibrary", { id: item.id, ...(tavernHarmonyBasic() ? { expected: { name: item.name, guides: item.guides } } : {}) }, sessionId);
                     liveTavernView.invalidate(sessionId);
                     setNotice("已加载到本局，保留已有指导并跳过重复内容。");
-                } catch (err) { setError(String(err.message || err)); }
+                } catch (err) {
+                    if (err?.code === "MOBILE_GUIDANCE_STALE") {
+                        await refresh(); setError("Guide 方案或本局已变化，请核对后重新加载。");
+                    } else setError(String(err.message || err));
+                }
                 finally { setBusy(false); }
             }
             async function update(item, patch) {
@@ -130,7 +134,7 @@
                                     h("button", { className: "dsh-tavern-btn", disabled: busy || drafts.length >= 20, onClick: () => setDrafts([...drafts, ""]) }, "添加 Guide"),
                                     h("button", { className: "dsh-tavern-btn", disabled: busy || !drafts.length || drafts.some(text => !text.trim()), onClick: () => update(editing, { guides: drafts }) }, "保存修改"),
                                     h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => setEditing(null) }, "取消"))) : h("div", { className: "dsh-tavern-guide-actions" },
-                                h("button", { className: "dsh-tavern-btn primary", disabled: busy || !!editing || !sessionId, onClick: () => load(item.id) }, "加载到本局"),
+                                h("button", { className: "dsh-tavern-btn primary", disabled: busy || !!editing || !sessionId, onClick: () => load(item) }, "加载到本局"),
                                 h("button", { className: "dsh-tavern-btn", disabled: busy || !!editing, onClick: () => { setEditing(item); setDrafts([...item.guides]); setError(""); setNotice(""); } }, "修改"),
                                 h("button", { className: "dsh-tavern-btn danger", disabled: busy || !!editing, onClick: () => remove(item) }, "删除方案"))))));
         }

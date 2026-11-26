@@ -1351,10 +1351,11 @@ window.__ModuleLoader__.load({
          * id() must return a fresh, globally unique string, including across restarts.
          * No work starts on construction. restore() only reads; recover()/retry() only query.
          * resubmitOriginal() is an explicit user action: query first, then resend the exact
-         * persisted envelope only for a literal null (unknown), never minting a new ID.
+         * persisted envelope for unknown or an adapter-approved planned command,
+         * never minting a new ID.
          * Transport/storage/protocol errors reject without intentionally clearing the slot.
          */
-        function createDialogueOutbox({ read, write, send, query, id }) {
+        function createDialogueOutbox({ read, write, send, query, id, canResumePlanned }) {
             // Serialize this owner's operations, including reads and terminal acknowledgements.
             let tail = Promise.resolve();
             const usedIds = new Set();
@@ -1451,12 +1452,12 @@ window.__ModuleLoader__.load({
                 });
             }
             // An explicit user action, never called from restore/recover/retry/submit.
-            function resubmitOriginal() {
+            function resubmitOriginal(expectedRequestId) {
                 return enqueue(async function () {
                     const record = await load();
-                    if (!record) return null;
+                    if (!record || expectedRequestId && record.requestId !== expectedRequestId) return null;
                     const response = await query({ requestId: record.requestId }, record.sessionId);
-                    if (response !== null) return accept(record, response);
+                    if (response !== null && !canResumePlanned?.(response, record)) return accept(record, response);
                     const current = await load();
                     if (!current || canonical(current) !== canonical(record)) {
                         throw new Error("Dialogue outbox ownership changed during query");
@@ -1655,7 +1656,7 @@ window.__ModuleLoader__.load({
         }
         async function rpc(method, args, sessionId, requestOptions) {
             const writes = ["saveBodyEdit", "regenBody", "replayTurn", "rollbackTurn", "undoRollbackTurn"];
-            const guidanceWrites = ["saveGuideLibrary", "loadGuideLibrary", "updateGuideLibrary", "deleteGuideLibrary", "addGuide", "deleteGuide",
+            const guidanceWrites = ["saveGuideLibrary", "loadGuideLibrary", "updateGuideLibrary", "deleteGuideLibrary", "addGuide", "updateMobileGuide", "deleteGuide",
                 "manageUserPreferenceProfile", "updateUserPreferenceProfile", "saveUserPreferenceProfile", "deleteUserPreferenceProfile",
                 "setConversationUserProfileEnabled", "setUserPreferenceProfileDefaultEnabled", "mobilePreferenceInterview"];
             if (guidanceWrites.includes(method) || method === "listGuideLibrary") {
@@ -1712,6 +1713,7 @@ window.__ModuleLoader__.load({
 
         function mobileGuidanceKind(method, args = {}) {
             if (method === "addGuide") return "guide.add";
+            if (method === "updateMobileGuide") return "guide.update";
             if (method === "deleteGuide") return "guide.remove";
             if (method === "saveGuideLibrary") return "library.save";
             if (method === "loadGuideLibrary") return "guide.load";
@@ -1729,7 +1731,7 @@ window.__ModuleLoader__.load({
 
         function mobileGuidanceResponse(record, state = null) {
             const result = record?.result || {};
-            if (["guide.add", "guide.remove", "guide.load"].includes(record.kind)) return { guides: result.guides };
+            if (["guide.add", "guide.update", "guide.remove", "guide.load"].includes(record.kind)) return { guides: result.guides };
             if (record.kind === "library.save" || record.kind === "library.update") return { item: result.item };
             if (record.kind === "library.delete") return { ok: true };
             if (record.kind === "preference.snapshot") return { ...(state ? { userProfile: state.profiles } : {}), currentConversation: result.currentConversation };
@@ -1761,17 +1763,28 @@ window.__ModuleLoader__.load({
                     }
                 },
                 id: () => "mobile-guidance-" + tavernRequestId(),
+                canResumePlanned: (response, record) => response?.command?.requestId === record.requestId &&
+                    response.mobileGuidance?.status === "planned" && record.kind.startsWith("guide."),
                 send: async envelope => {
                     const result = await rawRpc("submitMobileGuidance", { request: envelope }, envelope.target.sessionId || owner);
                     return { command: { requestId: result.requestId, status: result.status }, mobileGuidance: result };
                 },
                 query: async identity => {
                     const result = await rawRpc("queryMobileGuidance", identity, owner);
-                    return result?.status ? { command: { requestId: result.requestId, status: result.status }, mobileGuidance: result } : null;
+                    return result?.status ? { command: { requestId: result.requestId, status: result.status === "planned" ? "received" : result.status }, mobileGuidance: result } : null;
                 }
             });
             mobileGuidanceBoxes.set(owner, box);
             return box;
+        }
+
+        async function recoverMobileConversationGuide(sessionId, retryRequestId) {
+            const box = mobileGuidanceOutbox(sessionId);
+            const record = await box.restore();
+            if (!record?.kind.startsWith("guide.") || retryRequestId && record.requestId !== retryRequestId) return null;
+            const result = retryRequestId ? await box.resubmitOriginal(retryRequestId) : await box.recover();
+            if (result?.command?.requestId !== record.requestId) return null;
+            return { record, status: result.mobileGuidance?.status || result.command.status };
         }
 
         async function submitMobileGuidance({ owner, kind, target, payload }) {
@@ -1782,7 +1795,7 @@ window.__ModuleLoader__.load({
             // A transport loss leaves a null query. The user's next identical click is
             // the explicit retry; a different action must first resolve the old owner.
             if (pending && stableJson({ ...pending, requestId: "" }) === stableJson({ ...command, requestId: "" }) &&
-                result?.command?.status === "pending") result = await box.resubmitOriginal();
+                result?.command?.status === "pending") result = await box.resubmitOriginal(pending.requestId);
             const record = result?.mobileGuidance;
             if (record?.status !== "completed") throw new Error(record?.errorCode || "Guide/长期偏好操作待确认；再次点击同一操作会查询或重试原请求。");
             return record;
@@ -1802,14 +1815,18 @@ window.__ModuleLoader__.load({
             const profilesTarget = { scope: "profiles", version: state.profiles.version };
             const libraryTarget = { scope: "library", version: state.library.version };
             if (method === "addGuide") return { owner: conversationOwner, kind: "guide.add", target: conversationTarget, payload: { text: args.text } };
+            if (method === "updateMobileGuide") return { owner: conversationOwner, kind: "guide.update", target: conversationTarget,
+                payload: { id: args.id, text: args.text, expectedText: args.expectedText } };
             if (method === "deleteGuide") {
+                if (args.id && typeof args.expectedText === "string") return { owner: conversationOwner, kind: "guide.remove", target: conversationTarget,
+                    payload: { id: args.id, expectedText: args.expectedText } };
                 const guides = state.conversation?.guides || [];
                 const guide = args.id ? guides.find(item => item.id === args.id) : guides[Number(args.index)];
                 if (!guide || args.id && guide.id !== args.id || !args.id && JSON.stringify(guide) !== JSON.stringify(args.expected)) throw new Error("Guide 已变化，请刷新后重试");
                 return { owner: conversationOwner, kind: "guide.remove", target: conversationTarget, payload: { id: guide.id } };
             }
             if (method === "saveGuideLibrary") return { owner: "library", kind: "library.save", target: libraryTarget, payload: { name: args.name, guides: (state.conversation?.guides || []).map(item => item.text) } };
-            if (method === "loadGuideLibrary") return { owner: conversationOwner, kind: "guide.load", target: conversationTarget, payload: { id: args.id, libraryVersion: state.library.version } };
+            if (method === "loadGuideLibrary") return { owner: conversationOwner, kind: "guide.load", target: conversationTarget, payload: { id: args.id, libraryVersion: state.library.version, expected: args.expected } };
             if (method === "updateGuideLibrary") return { owner: "library", kind: "library.update", target: libraryTarget, payload: { id: args.id, expected: args.expected, ...(Object.hasOwn(args, "name") ? { name: args.name } : {}), ...(Object.hasOwn(args, "guides") ? { guides: args.guides } : {}) } };
             if (method === "deleteGuideLibrary") return { owner: "library", kind: "library.delete", target: libraryTarget, payload: { id: args.id, expected: args.expected } };
             if (method === "manageUserPreferenceProfile") return { owner: "profiles", kind: args.action === "default" ? "profile.default" : "profile.manage", target: profilesTarget,
@@ -1827,7 +1844,7 @@ window.__ModuleLoader__.load({
             const conversationOwner = sessionId || args.sessionId || "";
             const kind = mobileGuidanceKind(method, args);
             if (!kind && method !== "listGuideLibrary") throw new Error("未知Guide/长期偏好操作");
-            const stateNeedsConversation = ["guide.add", "guide.remove", "guide.load", "library.save", "preference.snapshot"].includes(kind);
+            const stateNeedsConversation = ["guide.add", "guide.update", "guide.remove", "guide.load", "library.save", "preference.snapshot"].includes(kind);
             const stateSessionId = stateNeedsConversation ? conversationOwner : "";
             const state = await rawRpc("getMobileGuidance", stateSessionId ? { sessionId: stateSessionId } : {}, stateSessionId);
             if (method === "listGuideLibrary") return { items: state.library.items };
@@ -1848,10 +1865,11 @@ window.__ModuleLoader__.load({
             const pending = await box.restore();
             if (pending) {
                 let recovered = await box.recover();
-                if (recovered?.command?.status === "pending" && pending.kind === plan.kind) recovered = await box.resubmitOriginal();
+                const sameIntent = mobileGuidanceIntent(pending) === mobileGuidanceIntent(plan);
+                if (recovered?.command?.status === "pending" && sameIntent) recovered = await box.resubmitOriginal(pending.requestId);
                 const record = recovered?.mobileGuidance;
                 if (record?.status !== "completed") throw new Error(record?.errorCode || "上次Guide/长期偏好操作待确认；已查询原请求。");
-                if (mobileGuidanceIntent(pending) !== mobileGuidanceIntent(plan)) throw new Error("已查询上次Guide/长期偏好操作；请核对其结果后，再重试当前操作。");
+                if (!sameIntent) throw new Error("已查询上次Guide/长期偏好操作；请核对其结果后，再重试当前操作。");
                 const fresh = plan.kind === "preference.snapshot" ? await rawRpc("getMobileGuidance", { sessionId: conversationOwner }, conversationOwner) : null;
                 return mobileGuidanceResponse({ ...record, kind: pending.kind }, fresh);
             }
@@ -17359,13 +17377,17 @@ function createMobileConversationLibraryComponent(React, call, client) {
                 window.addEventListener("dsh-tavern-data-changed", onData);
                 return () => window.removeEventListener("dsh-tavern-data-changed", onData);
             }, [sessionId]);
-            async function load(id) {
+            async function load(item) {
                 setBusy(true); setError(""); setNotice("");
                 try {
-                    await rpc("loadGuideLibrary", { id }, sessionId);
+                    await rpc("loadGuideLibrary", { id: item.id, ...(tavernHarmonyBasic() ? { expected: { name: item.name, guides: item.guides } } : {}) }, sessionId);
                     liveTavernView.invalidate(sessionId);
                     setNotice("已加载到本局，保留已有指导并跳过重复内容。");
-                } catch (err) { setError(String(err.message || err)); }
+                } catch (err) {
+                    if (err?.code === "MOBILE_GUIDANCE_STALE") {
+                        await refresh(); setError("Guide 方案或本局已变化，请核对后重新加载。");
+                    } else setError(String(err.message || err));
+                }
                 finally { setBusy(false); }
             }
             async function update(item, patch) {
@@ -17413,7 +17435,7 @@ function createMobileConversationLibraryComponent(React, call, client) {
                                     h("button", { className: "dsh-tavern-btn", disabled: busy || drafts.length >= 20, onClick: () => setDrafts([...drafts, ""]) }, "添加 Guide"),
                                     h("button", { className: "dsh-tavern-btn", disabled: busy || !drafts.length || drafts.some(text => !text.trim()), onClick: () => update(editing, { guides: drafts }) }, "保存修改"),
                                     h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => setEditing(null) }, "取消"))) : h("div", { className: "dsh-tavern-guide-actions" },
-                                h("button", { className: "dsh-tavern-btn primary", disabled: busy || !!editing || !sessionId, onClick: () => load(item.id) }, "加载到本局"),
+                                h("button", { className: "dsh-tavern-btn primary", disabled: busy || !!editing || !sessionId, onClick: () => load(item) }, "加载到本局"),
                                 h("button", { className: "dsh-tavern-btn", disabled: busy || !!editing, onClick: () => { setEditing(item); setDrafts([...item.guides]); setError(""); setNotice(""); } }, "修改"),
                                 h("button", { className: "dsh-tavern-btn danger", disabled: busy || !!editing, onClick: () => remove(item) }, "删除方案"))))));
         }
@@ -21275,6 +21297,8 @@ function createMobileForkComponent(React, call, storage) {
             const askConfirm = useTavernConfirm(props.sessionId || props.scope?.sessionId);
 			const [error, setError] = usePersistentError("酒馆状态");
 			const [guideDraft, setGuideDraft] = React.useState("");
+			const [guideEdit, setGuideEdit] = React.useState(null);
+			const [pendingGuideRetry, setPendingGuideRetry] = React.useState(null);
 			const guideInputRef = React.useRef(null);
 			const [guideBusy, setGuideBusy] = React.useState(false);
             const [guideNotice, setGuideNotice] = React.useState("");
@@ -21349,9 +21373,56 @@ function createMobileForkComponent(React, call, storage) {
 				setGuideBusy(true); setGuideError("");
 				try {
 					await rpc("addGuide", { text: text }, props.sessionId);
+					setPendingGuideRetry(null);
 					liveTavernView.invalidate(props.sessionId);
 					setGuideDraft("");
-				} catch (err) { setGuideError(String(err && err.message || err)); }
+				} catch (err) { if (TAVERN_HARMONY_BASIC) reportGuideMutationError(err); else setGuideError(String(err && err.message || err)); }
+				finally { setGuideBusy(false); }
+			}
+			function reportGuideMutationError(err) {
+				const message = String(err?.message || err);
+				if (message.includes("MOBILE_GUIDANCE_STALE")) {
+					liveTavernView.invalidate(props.sessionId);
+					setGuideError("Guide 已变化，请核对最新内容后重试。未提交的编辑仍可复制。");
+				} else if (message.includes("MOBILE_GUIDANCE_STATIC_ONLY")) {
+					setGuideError("鸿蒙剧本局只支持静态文字 Guide。");
+				} else setGuideError(message);
+			}
+			async function updateGuide() {
+				const text = guideEdit?.text.trim();
+				if (guideBusy || guideEdit?.conflict || !text || text === guideEdit.expectedText) return;
+				setGuideBusy(true); setGuideError(""); setGuideNotice("");
+				try {
+					await rpc("updateMobileGuide", { id: guideEdit.id, expectedText: guideEdit.expectedText, text }, props.sessionId);
+					setPendingGuideRetry(null);
+					setGuideEdit(null);
+					liveTavernView.invalidate(props.sessionId);
+					setGuideNotice("已保存本局 Guide，将用于后续生成。");
+				} catch (err) {
+					if (String(err?.message || err).includes("MOBILE_GUIDANCE_STALE")) setGuideEdit({ ...guideEdit, conflict: true });
+					if (err instanceof TypeError) setGuideError("Guide 保存结果待确认；可核对原请求，不必重新输入。");
+					else reportGuideMutationError(err);
+				}
+				finally { setGuideBusy(false); }
+			}
+			async function recoverGuide(retryRecord) {
+				if (guideBusy) return;
+				setGuideBusy(true); setGuideError(""); setGuideNotice("");
+				try {
+					if (retryRecord && !await askConfirm("继续上次未确认的 Guide 操作？仅使用原请求，不会提交当前草稿。"
+						+ (retryRecord.payload.text ? "\n\n原请求文本：\n" + retryRecord.payload.text : ""))) return;
+					const result = await recoverMobileConversationGuide(props.sessionId, retryRecord?.requestId);
+					setPendingGuideRetry(["pending", "planned"].includes(result?.status) ? result.record : null);
+					if (result?.status === "completed") {
+						liveTavernView.invalidate(props.sessionId);
+						const { payload, kind } = result.record;
+						if (kind === "guide.update" && guideEdit?.id === payload.id && guideEdit.text.trim() === payload.text) setGuideEdit(null);
+						if (kind === "guide.add" && guideDraft.trim() === payload.text) setGuideDraft("");
+						setGuideNotice("上次 Guide 操作已完成。");
+					} else if (result) setGuideNotice(["failed", "interrupted"].includes(result.status) ?
+						"上次 Guide 操作未完成，已保留草稿。" : "上次 Guide 操作仍待确认。");
+					else setGuideNotice("当前没有待确认的本局 Guide 操作。");
+				} catch (err) { reportGuideMutationError(err); }
 				finally { setGuideBusy(false); }
 			}
             async function saveGuideLibrary() {
@@ -21369,9 +21440,10 @@ function createMobileForkComponent(React, call, storage) {
 			async function removeGuide(guide, index) {
 				setGuideBusy(true); setGuideError("");
 				try {
-					await rpc("deleteGuide", guide.id ? { id: guide.id } : { index, expected: guide }, props.sessionId);
+					await rpc("deleteGuide", guide.id ? { id: guide.id, ...(TAVERN_HARMONY_BASIC ? { expectedText: guide.text } : {}) } : { index, expected: guide }, props.sessionId);
+					setPendingGuideRetry(null);
 					liveTavernView.invalidate(props.sessionId);
-				} catch (err) { setGuideError(String(err && err.message || err)); }
+				} catch (err) { if (TAVERN_HARMONY_BASIC) reportGuideMutationError(err); else setGuideError(String(err && err.message || err)); }
 				finally { setGuideBusy(false); }
 			}
 			async function applyUpdatedCard() {
@@ -21429,6 +21501,7 @@ function createMobileForkComponent(React, call, storage) {
 				)
 			);
 			if (view.mode === "card") return null;
+			const currentGuideForEdit = guideEdit && (view.guides || []).find(guide => guide.id === guideEdit.id);
 			const statusText = view.settleStatus === "running" ? "正在执行后台结算" : (view.settleStatus === "error" ? "后台结算失败" : "后台结算已完成");
 			const cardUpdateNotice = !view.cardUpdate ? "" : view.cardUpdate.error ? "检查更新失败：" + view.cardUpdate.error
 				: view.cardUpdate.worldbookSyncRequired || view.cardUpdate.legacy ? "旧存档需同步"
@@ -21484,9 +21557,11 @@ function createMobileForkComponent(React, call, storage) {
                         sessionId: props.sessionId, cursor: view.scriptProgress.cursor, total: view.scriptProgress.totalChunks, chunkSize: view.scriptProgress.chunkSize,
                         busy: running || view.activity?.busy || view.regenInProgress
                     })) : null,
-					TAVERN_HARMONY_BASIC && view.mode === "script" ? null : h("section", { className: "dsh-tavern-status-section dsh-tavern-guide-section" },
+					h("section", { className: "dsh-tavern-status-section dsh-tavern-guide-section" },
 						h("div", { className: "dsh-tavern-status-label" }, "Guide", h("span", { className: "dsh-tavern-guide-caption" }, (view.guides || []).length + " 条")),
-                        h("p", { className: "dsh-tavern-settings-desc" }, "Guide 是本局持续生效的要求，会同时注入前台（正文）和后台（候选、变量结算），可用来引导剧情走向、文风和数值尺度。"),
+                        h("p", { className: "dsh-tavern-settings-desc" }, TAVERN_HARMONY_BASIC && view.mode === "script"
+                            ? "Guide 用于后续正文和候选项，不改已保存的正文或剧本进度。手机剧本局仅支持静态文字。"
+                            : "Guide 是本局持续生效的要求，会同时注入前台（正文）和后台（候选、变量结算），可用来引导剧情走向、文风和数值尺度。"),
                         h("details", { className: "dsh-tavern-guide-destinations" },
                             h("summary", null, "长期偏好与人物设定"),
                             h("div", null, "跨游戏通用的个人喜好，可在长期偏好中设置。", h("button", { type: "button", onClick: () => props.openStyleTab("dsh-tavern:user-profile") }, "打开长期偏好 ↗")),
@@ -21495,17 +21570,36 @@ function createMobileForkComponent(React, call, storage) {
 							(view.guides || []).length ? (view.guides || []).map(function (guide, index) {
 								return h("div", { key: guide.id || index, className: "dsh-tavern-guide-item" },
 									h("div", { className: "dsh-tavern-guide-text" }, guide.text),
-									h("button", { className: "dsh-tavern-worldbook-del", disabled: guideBusy, onClick: function () { removeGuide(guide, index); } }, "删除")
+									TAVERN_HARMONY_BASIC && guide.id ? h("button", { className: "dsh-tavern-btn", disabled: guideBusy || !!guideEdit, onClick: () => {
+										setGuideError(""); setGuideNotice(""); setGuideEdit({ id: guide.id, expectedText: guide.text, text: guide.text });
+									} }, "编辑 Guide") : null,
+									h("button", { className: "dsh-tavern-worldbook-del", disabled: guideBusy || !!guideEdit, onClick: function () { removeGuide(guide, index); } }, "删除")
 								);
 							}) : h("div", { className: "dsh-tavern-status-empty" }, "暂无 Guide。添加后用于后续剧情和候选项生成，不再需要时请删除。")
 						),
+						guideEdit ? h("div", { className: "dsh-tavern-guide-editor" },
+							h("textarea", { className: "dsh-tavern-regen-input", "aria-label": "编辑 Guide 内容", rows: 3, maxLength: 2000,
+								value: guideEdit.text, disabled: guideBusy, onChange: event => setGuideEdit({ ...guideEdit, text: event.target.value }) }),
+							guideEdit.conflict && currentGuideForEdit ? h("div", null,
+								h("div", { className: "dsh-tavern-guide-text" }, "最新原文：", currentGuideForEdit.text),
+								h("button", { className: "dsh-tavern-btn", disabled: guideBusy, onClick: () => {
+									setGuideEdit({ ...guideEdit, conflict: false, expectedText: currentGuideForEdit.text });
+									setGuideError("");
+								} }, "按最新原文继续编辑")) : null,
+							h("button", { className: "dsh-tavern-btn primary", disabled: guideBusy || guideEdit.conflict || !guideEdit.text.trim() || guideEdit.text.trim() === guideEdit.expectedText,
+								onClick: updateGuide }, "保存 Guide"),
+							h("button", { className: "dsh-tavern-btn", disabled: guideBusy, onClick: () => { setGuideEdit(null); setGuideError(""); } }, "取消编辑")) : null,
 						h("div", { className: "dsh-tavern-guide-actions" },
                             h("button", { type: "button", className: "dsh-tavern-btn", onClick: () => props.openStyleTab("dsh-tavern:guide-library") }, "打开 Guide 库 ↗"),
-                            h("button", { type: "button", className: "dsh-tavern-btn", disabled: guideBusy || !(view.guides || []).length, onClick: saveGuideLibrary }, "保存到 Guide 库")),
+                            h("button", { type: "button", className: "dsh-tavern-btn", disabled: guideBusy || !!guideEdit || !(view.guides || []).length, onClick: saveGuideLibrary }, "保存到 Guide 库")),
+						TAVERN_HARMONY_BASIC ? h("div", { className: "dsh-tavern-guide-actions" },
+							h("button", { type: "button", className: "dsh-tavern-btn", disabled: guideBusy, onClick: () => recoverGuide() }, "核对待确认 Guide"),
+							pendingGuideRetry ? h("button", { type: "button", className: "dsh-tavern-btn", disabled: guideBusy,
+								onClick: () => recoverGuide(pendingGuideRetry) }, "重试原 Guide 请求") : null) : null,
                         guideNotice ? h("p", { role: "status", className: "dsh-tavern-settings-desc" }, guideNotice) : null,
                         h("div", { className: "dsh-tavern-guide-add" },
 							h("textarea", { className: "dsh-tavern-regen-input", ref: guideInputRef, rows: 2, maxLength: 2000, value: guideDraft, "aria-label": "新 Guide 内容", placeholder: "例如：这段先放慢节奏，让角色把话说完，暂时不要推进到第二天。", onChange: function (e) { setGuideDraft(e.target.value); } }),
-							h("button", { className: "dsh-card-primary", disabled: guideBusy || guideDraft.trim() === "", onClick: addGuide }, guideBusy ? "保存中…" : "添加 Guide")
+							h("button", { className: "dsh-card-primary", disabled: guideBusy || !!guideEdit || guideDraft.trim() === "", onClick: addGuide }, guideBusy ? "保存中…" : "添加 Guide")
 						),
 						guideError ? h("div", { className: "dsh-card-error" }, guideError) : null
 					),
@@ -21540,7 +21634,7 @@ function createMobileForkComponent(React, call, storage) {
 							}) : h("div", { className: "dsh-tavern-status-empty" }, "点击“设计人物”，按你的要求创建或补充档案。")
 						)
 					),
-					h(TavernPluginTasks, { sessionId: props.sessionId, activity: view.activity, busy: running || view.activity?.busy || view.activity?.phase === "pending" }),
+					!TAVERN_HARMONY_BASIC ? h(TavernPluginTasks, { sessionId: props.sessionId, activity: view.activity, busy: running || view.activity?.busy || view.activity?.phase === "pending" }) : null,
 					h(TavernLedger, { sessionId: props.sessionId, ledger: view.ledger, ledgerTask: view.ledgerTask, busy: running || view.activity?.busy })
 
 				)
@@ -21593,7 +21687,7 @@ function createMobileForkComponent(React, call, storage) {
 					function () { return selector(chat.getSnapshot()); }
 				);
 			}
-			return h(TavernStatusPanel, { sessionId: props.sessionId, useSession: useSession, useChat: useChat, executeSlash: props.executeSlash, openStyleTab: props.openStyleTab });
+			return h(TavernStatusPanel, { key: props.sessionId, sessionId: props.sessionId, useSession: useSession, useChat: useChat, executeSlash: props.executeSlash, openStyleTab: props.openStyleTab });
 		}
 
 		const candidatePanel = { value: null, listeners: new Set() };

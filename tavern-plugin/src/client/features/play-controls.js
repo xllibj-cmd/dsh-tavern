@@ -248,6 +248,8 @@
             const askConfirm = useTavernConfirm(props.sessionId || props.scope?.sessionId);
 			const [error, setError] = usePersistentError("酒馆状态");
 			const [guideDraft, setGuideDraft] = React.useState("");
+			const [guideEdit, setGuideEdit] = React.useState(null);
+			const [pendingGuideRetry, setPendingGuideRetry] = React.useState(null);
 			const guideInputRef = React.useRef(null);
 			const [guideBusy, setGuideBusy] = React.useState(false);
             const [guideNotice, setGuideNotice] = React.useState("");
@@ -322,9 +324,56 @@
 				setGuideBusy(true); setGuideError("");
 				try {
 					await rpc("addGuide", { text: text }, props.sessionId);
+					setPendingGuideRetry(null);
 					liveTavernView.invalidate(props.sessionId);
 					setGuideDraft("");
-				} catch (err) { setGuideError(String(err && err.message || err)); }
+				} catch (err) { if (TAVERN_HARMONY_BASIC) reportGuideMutationError(err); else setGuideError(String(err && err.message || err)); }
+				finally { setGuideBusy(false); }
+			}
+			function reportGuideMutationError(err) {
+				const message = String(err?.message || err);
+				if (message.includes("MOBILE_GUIDANCE_STALE")) {
+					liveTavernView.invalidate(props.sessionId);
+					setGuideError("Guide 已变化，请核对最新内容后重试。未提交的编辑仍可复制。");
+				} else if (message.includes("MOBILE_GUIDANCE_STATIC_ONLY")) {
+					setGuideError("鸿蒙剧本局只支持静态文字 Guide。");
+				} else setGuideError(message);
+			}
+			async function updateGuide() {
+				const text = guideEdit?.text.trim();
+				if (guideBusy || guideEdit?.conflict || !text || text === guideEdit.expectedText) return;
+				setGuideBusy(true); setGuideError(""); setGuideNotice("");
+				try {
+					await rpc("updateMobileGuide", { id: guideEdit.id, expectedText: guideEdit.expectedText, text }, props.sessionId);
+					setPendingGuideRetry(null);
+					setGuideEdit(null);
+					liveTavernView.invalidate(props.sessionId);
+					setGuideNotice("已保存本局 Guide，将用于后续生成。");
+				} catch (err) {
+					if (String(err?.message || err).includes("MOBILE_GUIDANCE_STALE")) setGuideEdit({ ...guideEdit, conflict: true });
+					if (err instanceof TypeError) setGuideError("Guide 保存结果待确认；可核对原请求，不必重新输入。");
+					else reportGuideMutationError(err);
+				}
+				finally { setGuideBusy(false); }
+			}
+			async function recoverGuide(retryRecord) {
+				if (guideBusy) return;
+				setGuideBusy(true); setGuideError(""); setGuideNotice("");
+				try {
+					if (retryRecord && !await askConfirm("继续上次未确认的 Guide 操作？仅使用原请求，不会提交当前草稿。"
+						+ (retryRecord.payload.text ? "\n\n原请求文本：\n" + retryRecord.payload.text : ""))) return;
+					const result = await recoverMobileConversationGuide(props.sessionId, retryRecord?.requestId);
+					setPendingGuideRetry(["pending", "planned"].includes(result?.status) ? result.record : null);
+					if (result?.status === "completed") {
+						liveTavernView.invalidate(props.sessionId);
+						const { payload, kind } = result.record;
+						if (kind === "guide.update" && guideEdit?.id === payload.id && guideEdit.text.trim() === payload.text) setGuideEdit(null);
+						if (kind === "guide.add" && guideDraft.trim() === payload.text) setGuideDraft("");
+						setGuideNotice("上次 Guide 操作已完成。");
+					} else if (result) setGuideNotice(["failed", "interrupted"].includes(result.status) ?
+						"上次 Guide 操作未完成，已保留草稿。" : "上次 Guide 操作仍待确认。");
+					else setGuideNotice("当前没有待确认的本局 Guide 操作。");
+				} catch (err) { reportGuideMutationError(err); }
 				finally { setGuideBusy(false); }
 			}
             async function saveGuideLibrary() {
@@ -342,9 +391,10 @@
 			async function removeGuide(guide, index) {
 				setGuideBusy(true); setGuideError("");
 				try {
-					await rpc("deleteGuide", guide.id ? { id: guide.id } : { index, expected: guide }, props.sessionId);
+					await rpc("deleteGuide", guide.id ? { id: guide.id, ...(TAVERN_HARMONY_BASIC ? { expectedText: guide.text } : {}) } : { index, expected: guide }, props.sessionId);
+					setPendingGuideRetry(null);
 					liveTavernView.invalidate(props.sessionId);
-				} catch (err) { setGuideError(String(err && err.message || err)); }
+				} catch (err) { if (TAVERN_HARMONY_BASIC) reportGuideMutationError(err); else setGuideError(String(err && err.message || err)); }
 				finally { setGuideBusy(false); }
 			}
 			async function applyUpdatedCard() {
@@ -402,6 +452,7 @@
 				)
 			);
 			if (view.mode === "card") return null;
+			const currentGuideForEdit = guideEdit && (view.guides || []).find(guide => guide.id === guideEdit.id);
 			const statusText = view.settleStatus === "running" ? "正在执行后台结算" : (view.settleStatus === "error" ? "后台结算失败" : "后台结算已完成");
 			const cardUpdateNotice = !view.cardUpdate ? "" : view.cardUpdate.error ? "检查更新失败：" + view.cardUpdate.error
 				: view.cardUpdate.worldbookSyncRequired || view.cardUpdate.legacy ? "旧存档需同步"
@@ -457,9 +508,11 @@
                         sessionId: props.sessionId, cursor: view.scriptProgress.cursor, total: view.scriptProgress.totalChunks, chunkSize: view.scriptProgress.chunkSize,
                         busy: running || view.activity?.busy || view.regenInProgress
                     })) : null,
-					TAVERN_HARMONY_BASIC && view.mode === "script" ? null : h("section", { className: "dsh-tavern-status-section dsh-tavern-guide-section" },
+					h("section", { className: "dsh-tavern-status-section dsh-tavern-guide-section" },
 						h("div", { className: "dsh-tavern-status-label" }, "Guide", h("span", { className: "dsh-tavern-guide-caption" }, (view.guides || []).length + " 条")),
-                        h("p", { className: "dsh-tavern-settings-desc" }, "Guide 是本局持续生效的要求，会同时注入前台（正文）和后台（候选、变量结算），可用来引导剧情走向、文风和数值尺度。"),
+                        h("p", { className: "dsh-tavern-settings-desc" }, TAVERN_HARMONY_BASIC && view.mode === "script"
+                            ? "Guide 用于后续正文和候选项，不改已保存的正文或剧本进度。手机剧本局仅支持静态文字。"
+                            : "Guide 是本局持续生效的要求，会同时注入前台（正文）和后台（候选、变量结算），可用来引导剧情走向、文风和数值尺度。"),
                         h("details", { className: "dsh-tavern-guide-destinations" },
                             h("summary", null, "长期偏好与人物设定"),
                             h("div", null, "跨游戏通用的个人喜好，可在长期偏好中设置。", h("button", { type: "button", onClick: () => props.openStyleTab("dsh-tavern:user-profile") }, "打开长期偏好 ↗")),
@@ -468,17 +521,36 @@
 							(view.guides || []).length ? (view.guides || []).map(function (guide, index) {
 								return h("div", { key: guide.id || index, className: "dsh-tavern-guide-item" },
 									h("div", { className: "dsh-tavern-guide-text" }, guide.text),
-									h("button", { className: "dsh-tavern-worldbook-del", disabled: guideBusy, onClick: function () { removeGuide(guide, index); } }, "删除")
+									TAVERN_HARMONY_BASIC && guide.id ? h("button", { className: "dsh-tavern-btn", disabled: guideBusy || !!guideEdit, onClick: () => {
+										setGuideError(""); setGuideNotice(""); setGuideEdit({ id: guide.id, expectedText: guide.text, text: guide.text });
+									} }, "编辑 Guide") : null,
+									h("button", { className: "dsh-tavern-worldbook-del", disabled: guideBusy || !!guideEdit, onClick: function () { removeGuide(guide, index); } }, "删除")
 								);
 							}) : h("div", { className: "dsh-tavern-status-empty" }, "暂无 Guide。添加后用于后续剧情和候选项生成，不再需要时请删除。")
 						),
+						guideEdit ? h("div", { className: "dsh-tavern-guide-editor" },
+							h("textarea", { className: "dsh-tavern-regen-input", "aria-label": "编辑 Guide 内容", rows: 3, maxLength: 2000,
+								value: guideEdit.text, disabled: guideBusy, onChange: event => setGuideEdit({ ...guideEdit, text: event.target.value }) }),
+							guideEdit.conflict && currentGuideForEdit ? h("div", null,
+								h("div", { className: "dsh-tavern-guide-text" }, "最新原文：", currentGuideForEdit.text),
+								h("button", { className: "dsh-tavern-btn", disabled: guideBusy, onClick: () => {
+									setGuideEdit({ ...guideEdit, conflict: false, expectedText: currentGuideForEdit.text });
+									setGuideError("");
+								} }, "按最新原文继续编辑")) : null,
+							h("button", { className: "dsh-tavern-btn primary", disabled: guideBusy || guideEdit.conflict || !guideEdit.text.trim() || guideEdit.text.trim() === guideEdit.expectedText,
+								onClick: updateGuide }, "保存 Guide"),
+							h("button", { className: "dsh-tavern-btn", disabled: guideBusy, onClick: () => { setGuideEdit(null); setGuideError(""); } }, "取消编辑")) : null,
 						h("div", { className: "dsh-tavern-guide-actions" },
                             h("button", { type: "button", className: "dsh-tavern-btn", onClick: () => props.openStyleTab("dsh-tavern:guide-library") }, "打开 Guide 库 ↗"),
-                            h("button", { type: "button", className: "dsh-tavern-btn", disabled: guideBusy || !(view.guides || []).length, onClick: saveGuideLibrary }, "保存到 Guide 库")),
+                            h("button", { type: "button", className: "dsh-tavern-btn", disabled: guideBusy || !!guideEdit || !(view.guides || []).length, onClick: saveGuideLibrary }, "保存到 Guide 库")),
+						TAVERN_HARMONY_BASIC ? h("div", { className: "dsh-tavern-guide-actions" },
+							h("button", { type: "button", className: "dsh-tavern-btn", disabled: guideBusy, onClick: () => recoverGuide() }, "核对待确认 Guide"),
+							pendingGuideRetry ? h("button", { type: "button", className: "dsh-tavern-btn", disabled: guideBusy,
+								onClick: () => recoverGuide(pendingGuideRetry) }, "重试原 Guide 请求") : null) : null,
                         guideNotice ? h("p", { role: "status", className: "dsh-tavern-settings-desc" }, guideNotice) : null,
                         h("div", { className: "dsh-tavern-guide-add" },
 							h("textarea", { className: "dsh-tavern-regen-input", ref: guideInputRef, rows: 2, maxLength: 2000, value: guideDraft, "aria-label": "新 Guide 内容", placeholder: "例如：这段先放慢节奏，让角色把话说完，暂时不要推进到第二天。", onChange: function (e) { setGuideDraft(e.target.value); } }),
-							h("button", { className: "dsh-card-primary", disabled: guideBusy || guideDraft.trim() === "", onClick: addGuide }, guideBusy ? "保存中…" : "添加 Guide")
+							h("button", { className: "dsh-card-primary", disabled: guideBusy || !!guideEdit || guideDraft.trim() === "", onClick: addGuide }, guideBusy ? "保存中…" : "添加 Guide")
 						),
 						guideError ? h("div", { className: "dsh-card-error" }, guideError) : null
 					),
@@ -513,7 +585,7 @@
 							}) : h("div", { className: "dsh-tavern-status-empty" }, "点击“设计人物”，按你的要求创建或补充档案。")
 						)
 					),
-					h(TavernPluginTasks, { sessionId: props.sessionId, activity: view.activity, busy: running || view.activity?.busy || view.activity?.phase === "pending" }),
+					!TAVERN_HARMONY_BASIC ? h(TavernPluginTasks, { sessionId: props.sessionId, activity: view.activity, busy: running || view.activity?.busy || view.activity?.phase === "pending" }) : null,
 					h(TavernLedger, { sessionId: props.sessionId, ledger: view.ledger, ledgerTask: view.ledgerTask, busy: running || view.activity?.busy })
 
 				)
@@ -566,7 +638,7 @@
 					function () { return selector(chat.getSnapshot()); }
 				);
 			}
-			return h(TavernStatusPanel, { sessionId: props.sessionId, useSession: useSession, useChat: useChat, executeSlash: props.executeSlash, openStyleTab: props.openStyleTab });
+			return h(TavernStatusPanel, { key: props.sessionId, sessionId: props.sessionId, useSession: useSession, useChat: useChat, executeSlash: props.executeSlash, openStyleTab: props.openStyleTab });
 		}
 
 		const candidatePanel = { value: null, listeners: new Set() };

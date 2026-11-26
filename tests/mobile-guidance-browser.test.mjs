@@ -44,6 +44,7 @@ function createServer() {
 
 async function mount(t, options = {}) {
   const server = createServer()
+  if (options.script) Object.assign(server.chat, { mode:'script', guides:[{id:'guide-one',text:'旧的剧本指导'}] })
   const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}) })
   t.after(() => browser.close())
   const page = await browser.newPage()
@@ -59,6 +60,10 @@ async function mount(t, options = {}) {
     try {
       let result
       if (method === 'getMobileCapabilities') result = { capabilities: { mode: 'harmonyos-basic' } }
+      else if (options.script && method === 'getSession') result = {view:{
+        chatId:server.chat.id,mode:'script',card:{name:'测试卡'},guides:server.chat.guides,scriptProgress:{cursor:1,totalChunks:4}
+      }}
+      else if (options.script && method === 'getStorageMigration') result = {format:'native'}
       else if (method === 'getMobileGuidance') result = await server.service.read(args)
       else if (method === 'submitMobileGuidance') {
         result = await server.service.commit(args.request)
@@ -77,7 +82,7 @@ async function mount(t, options = {}) {
       return route.fulfill({ json: body })
     } catch (error) {
       calls.push({ method, args, result: { error: String(error.code || error.message) } })
-      return route.fulfill({ status: 500, contentType: 'text/plain', body: String(error.code || error.message) })
+      return route.fulfill({ json:{ok:false,error:String(error.message || error),errorCode:String(error.code || '')} })
     }
   })
   await page.goto('http://tavern.test/')
@@ -88,15 +93,16 @@ async function mount(t, options = {}) {
   if (options.tab) await page.evaluate(tab => { window.__tab = tab }, options.tab)
   await page.evaluate(() => {
     const tabs = {}, noop = () => () => {}
+    const binding = {session:{subscribe:noop,getSnapshot:() => ({running:false,chat:{messages:[]}})}}
     const ctx = {
       inject() { return { dispose() {} } },
       get() {},
       effect(run, label) {
-        if (['dsh-tavern: Better Sidebar user profile tab', 'dsh-tavern: guide library'].includes(label)) return run()
+        if (['dsh-tavern: Better Sidebar user profile tab', 'dsh-tavern: guide library', 'dsh-tavern: Better Sidebar status tab'].includes(label)) return run()
         return () => {}
       },
       slots: { inject(_name, run) { return run() }, register() { return () => {} } },
-      sessions: { subagentAddress: () => null, refresh: async () => {}, list: { getSnapshot: () => ({ current: '', byId: {} }) }, binding: () => null },
+      sessions: { subagentAddress: () => null, refresh: async () => {}, list: { subscribe:noop,getSnapshot: () => ({ current: '', byId: {} }) }, binding: () => binding },
       workspaces: {},
       betterSidebar: { registerTab(spec) { tabs[spec.id] = spec; return () => {} } },
       tavernSessionSignals: { subscribe: noop },
@@ -132,8 +138,48 @@ async function mount(t, options = {}) {
   const dialog = title => page.locator('dialog[aria-label="' + title + '"]')
   const confirmIn = locator => locator.getByRole('button', { name: '确认', exact: true })
   return { page, calls, errors, server, submits, queries, waitForSubmit, waitForQueries, describeCalls, defaultShown, dialog, confirmIn,
-    unexpected: () => calls.filter(call => !['getMobileCapabilities', 'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview', 'confirmSessionPatch'].includes(call.method)) }
+    unexpected: () => calls.filter(call => !['getMobileCapabilities', 'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview', 'confirmSessionPatch',
+      ...(options.script ? ['getSession','getStorageMigration'] : [])].includes(call.method)) }
 }
+
+test('手机剧本状态页编辑本局 Guide、响应丢失时核对同一请求且保留进度', async t => {
+  const ctx = await mount(t,{tab:'dsh-tavern:status',script:true,loseKinds:new Set(['guide.update'])})
+  const {page,server,submits,queries} = ctx
+  const button = name => page.getByRole('button',{name,exact:true})
+  const draft = page.getByRole('textbox',{name:'编辑 Guide 内容'})
+  await button('编辑 Guide').click()
+  await draft.fill('尚未提交')
+  await button('取消编辑').click()
+  assert.equal(submits('guide.update').length,0)
+  await button('编辑 Guide').click()
+  await draft.fill('新剧本指导：保留雨声。')
+  await button('保存 Guide').click()
+  await page.getByText(/保存结果待确认/).waitFor()
+  assert.equal(await draft.inputValue(),'新剧本指导：保留雨声。')
+  assert.equal(queries().length,0)
+  await button('核对待确认 Guide').click()
+  await page.getByText('上次 Guide 操作已完成。',{exact:true}).waitFor()
+  await page.getByText('新剧本指导：保留雨声。',{exact:true}).waitFor()
+  assert.equal(submits('guide.update').length,1)
+  assert.equal(queries()[0].args.requestId,submits('guide.update')[0].args.request.requestId)
+  await page.getByText('下一轮从第 2 / 4 块继续。',{exact:true}).waitFor()
+  await button('编辑 Guide').click()
+  await draft.fill('不要覆盖其他页面')
+  await server.service.commit({requestId:'external-guide-write',kind:'guide.update',
+    target:{scope:'conversation',sessionId:'game',chatId:server.chat.id,version:server.chat._storageRevision},
+    payload:{id:'guide-one',expectedText:'新剧本指导：保留雨声。',text:'别处保存的文本'}})
+  await button('保存 Guide').click()
+  await page.getByText('Guide 已变化，请核对最新内容后重试。',{exact:false}).waitFor()
+  assert.equal(await draft.inputValue(),'不要覆盖其他页面')
+  await page.getByText('别处保存的文本',{exact:true}).waitFor()
+  assert.equal(await button('保存 Guide').isDisabled(),true)
+  await button('按最新原文继续编辑').click()
+  assert.equal(await draft.inputValue(),'不要覆盖其他页面')
+  await button('保存 Guide').click()
+  await page.getByText('不要覆盖其他页面',{exact:true}).waitFor()
+  assert.deepEqual(ctx.unexpected(),[])
+  assert.deepEqual(ctx.errors,[])
+})
 
 async function createConfirmedProfile(context, name, content) {
   await context.page.getByRole('button', { name: '新建', exact: true }).click()

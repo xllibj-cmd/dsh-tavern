@@ -7,7 +7,7 @@ import { createDialogueOutbox } from '../tavern-plugin/src/client/modules/dialog
 const source = readFileSync(new URL('../tavern-plugin/src/client/main.js', import.meta.url), 'utf8')
 const wrapper = source.slice(source.indexOf('        const dialogueTargets ='), source.indexOf('		function rawRpc('))
 
-function fixture({ storage = new Map(), submit, query } = {}) {
+function fixture({ storage = new Map(), submit, query, conversation } = {}) {
   const calls = []
   let sequence = 0
   let identity = ''
@@ -15,7 +15,7 @@ function fixture({ storage = new Map(), submit, query } = {}) {
     calls.push({ method, args, id })
     if (method === 'getMobileCapabilities') return { capabilities: { mode: 'harmonyos-basic' } }
     if (method === 'getMobileGuidance') {
-      return { library: { version: 0, items: [] }, profiles: { version: 0, profileId: 'default', profiles: [] } }
+      return { library: { version: 0, items: [] }, profiles: { version: 0, profileId: 'default', profiles: [] }, conversation }
     }
     if (method === 'submitMobileGuidance') return submit(args.request, id)
     if (method === 'queryMobileGuidance') return query(args, id)
@@ -25,7 +25,7 @@ function fixture({ storage = new Map(), submit, query } = {}) {
     crypto: { randomUUID: () => 'guidance-' + ++sequence },
     localStorage: { get length() { return storage.size }, key: index => [...storage.keys()][index], getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) } }
-  const api = vm.runInNewContext(wrapper + String.fromCharCode(10) + '({rpc});', context)
+  const api = vm.runInNewContext(wrapper + String.fromCharCode(10) + '({rpc,recoverMobileConversationGuide});', context)
   return { ...api, calls, storage, identity: () => identity, setId(value) { identity = value } }
 }
 
@@ -37,6 +37,28 @@ test('global profile operations use global state and omit undefined JSON fields'
   assert.equal(submitted.kind, 'profile.manage')
   assert.deepEqual(Object.keys(submitted.payload).sort(), ['action', 'name'])
   assert.deepEqual(JSON.stringify(client.calls.find(call => call.method === 'getMobileGuidance').args), '{}')
+})
+
+test('after reload a planned Guide is queryable and an explicit retry uses its exact original payload and ID', async () => {
+  const storage = new Map(), conversation = {sessionId:'game',chatId:'chat-1',version:7}
+  const sent = []
+  const submit = request => {
+    sent.push(request)
+    if (sent.length === 1) throw new Error('response lost')
+    return {requestId:request.requestId,status:'completed',result:{guides:[]}}
+  }
+  const query = ({requestId}) => ({requestId,status:'planned'})
+  const args = {id:'guide-one',text:'新文本',expectedText:'旧文本'}
+  await assert.rejects(fixture({storage,conversation,submit,query}).rpc('updateMobileGuide',args,'game'),/response lost/)
+  const restored = fixture({storage,conversation,submit,query})
+  const pending = await restored.recoverMobileConversationGuide('game')
+  assert.equal(pending.status,'planned')
+  assert.equal(sent.length,1)
+  assert.equal(await restored.recoverMobileConversationGuide('game','wrong-id'),null)
+  assert.equal(sent.length,1)
+  assert.equal((await restored.recoverMobileConversationGuide('game',pending.record.requestId)).status,'completed')
+  assert.deepEqual(sent[1],sent[0])
+  assert.equal(storage.size,0)
 })
 
 test('lost Guide/profile response is recovered by querying the original identity, never a second request', async () => {

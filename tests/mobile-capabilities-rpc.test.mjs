@@ -946,7 +946,39 @@ test('phone script opening pins text and cursor, and a later unbind leaves the g
   assert.equal(started.view.mode,'script');
   assert.equal(started.view.scriptProgress.cursor,1);
   const { createChatJournalStore } = await import('./tavern-plugin/lib/domain/chat-journal-store.js');
+  const guideSession={sessionId:'script-game'};
+  const getGuidance=()=>host.rpc('getMobileGuidance',guideSession);
+  const guideCommand=(requestId,kind,state,payload)=>({requestId,kind,payload,
+    target:{scope:'conversation',...guideSession,chatId:state.chatId,version:state.version}});
+  const submitGuide=request=>host.rpc('submitMobileGuidance',{request});
+  const beforeGuide=await createChatJournalStore({dataRoot:data}).read(started.view.chatId);
+  await assert.rejects(submitGuide(guideCommand('script-guide-dynamic','guide.add',(await getGuidance()).conversation,
+    {text:'<% fixture %>'})),/MOBILE_GUIDANCE_STATIC_ONLY/);
+  const added=await submitGuide(guideCommand('script-guide-add','guide.add',(await getGuidance()).conversation,{text:'放慢第一幕节奏'}));
+  const id=added.result.guides[0].id;
+  const updated=guideCommand('script-guide-update','guide.update',(await getGuidance()).conversation,
+    {id,expectedText:'放慢第一幕节奏',text:'放慢节奏，保留雨声'});
+  await submitGuide(updated);
+  assert.deepEqual(await submitGuide(updated),await host.rpc('queryMobileGuidance',{requestId:updated.requestId}));
+  await assert.rejects(submitGuide(guideCommand('script-guide-stale','guide.update',(await getGuidance()).conversation,
+    {id,expectedText:'放慢第一幕节奏',text:'不能覆盖新文本'})),/MOBILE_GUIDANCE_STALE/);
+  await assert.rejects(submitGuide(guideCommand('script-guide-stale-delete','guide.remove',(await getGuidance()).conversation,
+    {id,expectedText:'放慢第一幕节奏'})),/MOBILE_GUIDANCE_STALE/);
+  const guideLibraryState=(await getGuidance()).library;
+  const item=(await submitGuide({requestId:'script-guide-library',kind:'library.save',
+    target:{scope:'library',version:guideLibraryState.version},payload:{name:'剧本节奏',guides:['放慢节奏，保留雨声','保留悬念']}})).result.item;
+  const guidance=await getGuidance();
+  await assert.rejects(submitGuide(guideCommand('script-guide-load-stale','guide.load',guidance.conversation,
+    {id:item.id,libraryVersion:guidance.library.version,expected:{name:item.name,guides:['过期列表']}})),/MOBILE_GUIDANCE_STALE/);
+  const loaded=await submitGuide(guideCommand('script-guide-load','guide.load',guidance.conversation,
+    {id:item.id,libraryVersion:guidance.library.version,expected:{name:item.name,guides:item.guides}}));
+  assert.deepEqual(loaded.result.guides.map(guide=>guide.text),['放慢节奏，保留雨声','保留悬念']);
+  await submitGuide(guideCommand('script-guide-remove','guide.remove',(await getGuidance()).conversation,{id:loaded.result.guides[1].id}));
   const saved=await createChatJournalStore({dataRoot:data}).read(started.view.chatId);
+  assert.deepEqual(saved.scriptState,beforeGuide.scriptState);
+  assert.deepEqual(saved.messages,beforeGuide.messages);
+  assert.deepEqual(saved.timeline,beforeGuide.timeline);
+  assert.deepEqual(saved.guides.map(guide=>guide.text),['放慢节奏，保留雨声']);
   assert.equal(saved.mobileScriptSnapshot.text,text);
   assert.equal(saved.scriptState.initialCursor,1);
   const { buildMobileGameSave, readMobileGameSave } = await import('./tavern-plugin/lib/domain/mobile-game-save.js');
@@ -959,6 +991,7 @@ test('phone script opening pins text and cursor, and a later unbind leaves the g
   assert.equal(portable.manifest.mobileProjection.version,6);
   assert.equal(portable.chat.scriptState.initialCursor,1);
   assert.equal(portable.chat.mobileScriptSnapshot.text,text);
+  assert.deepEqual(portable.chat.guides,saved.guides);
 
   const detached={requestId:'script-unbind-after-opening',kind:'resource.scriptChange',target:{version:imported.targetVersion},
     payload:{action:'unbind',cardPath:card.path,expectedPath:imported.result.scriptPath}};

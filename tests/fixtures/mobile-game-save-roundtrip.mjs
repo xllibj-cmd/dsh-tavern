@@ -102,6 +102,7 @@ try {
   const committed=continuity.transition({script,state:prepared.state,event:{kind:'commit',nativeTurn:1,userText:'hello'}})
   Object.assign(input.chat,{mode:'script',mobileScriptSnapshot:snapshot,scriptState:committed.state,
    macroState:{userName:'巡夜测试名',local:{synthetic:'不应导出'},global:{}}})
+  input.chat.guides=[{id:'原存档指导：'+'a'.repeat(140),text:'保留潮声',createdAt:1},{id:'可移除的旧指导',text:'减少停顿',createdAt:2}]
   const materials=join(root,'profile-data','tavern','data','resources','materials')
   await mkdir(materials,{recursive:true})
   await writeFile(join(materials,'Roundtrip.md'),'Local script intentionally differs.')
@@ -228,6 +229,16 @@ try {
  assert.equal(attached.has(imported.sessionId),true)
  assert.equal(JSON.parse(await readFile(ownershipPath,'utf8')).workspace.state,'attached')
  assert.equal(duplicate.chatId,imported.chatId);assert.equal(creates,1)
+ if(scripted){
+  const state=(await host.rpc('getMobileGuidance',{sessionId:imported.sessionId})).conversation
+  assert.deepEqual(state.guides,input.chat.guides)
+  const edited=await host.rpc('submitMobileGuidance',{request:{requestId:'script-edit-imported-guide',kind:'guide.update',
+   target:{scope:'conversation',sessionId:imported.sessionId,chatId:state.chatId,version:state.version},
+   payload:{id:input.chat.guides[0].id,expectedText:'保留潮声',text:'保留远处的潮声'}}})
+  await host.rpc('submitMobileGuidance',{request:{requestId:'script-remove-imported-guide',kind:'guide.remove',
+   target:{scope:'conversation',sessionId:imported.sessionId,chatId:state.chatId,version:edited.targetVersion},
+   payload:{id:input.chat.guides[1].id,expectedText:'减少停顿'}}})
+ }
  const prepared=(await host.rpc('prepareMobileSaveExport',{sessionId:imported.sessionId})).transfer
  const downloaded=await transfer('GET','/api/dsh-tavern/mobile-save/download/'+prepared.ticket)
  assert.equal(downloaded.status,200)
@@ -264,6 +275,7 @@ try {
   assert.equal(restored.manifest.mobileProjection.version,6)
   assert.deepEqual(restored.chat.mobileScriptSnapshot,input.chat.mobileScriptSnapshot)
   assert.deepEqual(restored.chat.scriptState,input.chat.scriptState)
+  assert.deepEqual(restored.chat.guides,[{...input.chat.guides[0],text:'保留远处的潮声'}])
   assert.deepEqual(restored.revisions[0].state.scriptState,scriptBefore)
   assert.deepEqual(restored.revisions[0].state.macroState,{userName:'巡夜测试名',local:{},global:{}})
   const library=await host.rpc('getMobileScriptLibrary',{cardPath:restored.chat.cardPath})
