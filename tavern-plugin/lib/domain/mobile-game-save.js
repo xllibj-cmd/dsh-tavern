@@ -4,7 +4,7 @@ import { checkMobileNativeAnchors, mobileNativeTurnIndex } from './mobile-native
 import { mobileForkBoundary } from './mobile-fork-boundary.js'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { applyOpeningVariables, readMobileOpeningSetup, resolveMobileOpening,
+import { readMobileOpeningSetup, verifyReviewedMobileOpening,
   MOBILE_OPENING_DATA_DEPTH, MOBILE_OPENING_DATA_NODES, MOBILE_OPENING_VALUES_LIMIT, MOBILE_OPENING_STATE_LIMIT
 } from './mobile-opening-setup.js'
 import { isTavernSurfaceEdit } from './session-surface-mutations.js'
@@ -151,25 +151,11 @@ function assertOpeningState(chat, capabilities) {
   const greeting = chat.messages[0]?.greeting ? chat.messages[0] : null
   const greetingValues = greeting?.variables?.some(nonempty)
   if (bound === undefined && !greetingValues && !review) return
-  const form = openingFormOf(chat.cardDefinitionSnapshot)
-  if (!form || !bound || !review || chat.mvu?.enabled !== false) fail(path, 'requires reviewed declarative opening state with MVU disabled')
-  if (!review.userName.trim() || review.userName.length > 80) fail(path, 'invalid reviewed opening name')
-  const captured = {}
-  let expected, start
-  try {
-    const resolved = resolveMobileOpening(form, { digest:review.digest, values:review.values }, {
-      userName:review.userName, charName:chat.cardDefinitionSnapshot.name || chat.cardName || '',
-      captureInput:(key, value) => { captured[key] = value }
-    })
-    expected = applyOpeningVariables({}, resolved.variables)
-    start = resolved.scriptStart
-  } catch { fail(path, 'opening review no longer resolves against the persisted form') }
-  if (!isDeepStrictEqual(captured, review.values) || !isDeepStrictEqual(expected, chat.variables))
-    fail(path, 'opening state does not match the reviewed initialization')
-  if ((start?.chunk && (chat.mode !== 'script' || chat.scriptState.initialCursor !== start.chunk - 1)) ||
-      (start?.mode === 'story' && chat.mode !== 'story'))
-    fail(path, 'opening review contradicts the script starting point')
-  capabilities.assertContent({ openingValues:bound, openingInput:review.values, userName:review.userName })
+  try { verifyReviewedMobileOpening(chat, capabilities) }
+  catch (error) {
+    if (error?.code === 'TAVERN_MOBILE_CAPABILITY_DENIED') throw error
+    fail(path, 'opening review no longer matches the persisted declarative state')
+  }
   if (greeting) {
     const selected = greeting.swipeId
     if (!greetingValues || !Number.isSafeInteger(selected) || selected < 0 || greeting.swipes?.length !== greeting.variables.length ||

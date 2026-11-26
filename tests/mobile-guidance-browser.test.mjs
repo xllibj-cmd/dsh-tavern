@@ -61,8 +61,12 @@ async function mount(t, options = {}) {
       let result
       if (method === 'getMobileCapabilities') result = { capabilities: { mode: 'harmonyos-basic' } }
       else if (options.script && method === 'getSession') result = {view:{
-        chatId:server.chat.id,mode:'script',card:{name:'测试卡'},guides:server.chat.guides,scriptProgress:{cursor:1,totalChunks:4}
+        chatId:server.chat.id,mode:'script',card:{name:'测试卡'},guides:server.chat.guides,scriptProgress:{cursor:1,totalChunks:4},
+        mobileOpeningState:options.reviewedOpening===true
       }}
+      else if (options.reviewedOpening && method === 'getMobileOpeningState') result = {
+        openingState:{rows:[{path:['队伍','标记'],value:'"<b>纯文本</b>"',truncated:false}],truncated:false}
+      }
       else if (options.script && method === 'getStorageMigration') result = {format:'native'}
       else if (method === 'getMobileGuidance') result = await server.service.read(args)
       else if (method === 'submitMobileGuidance') {
@@ -109,7 +113,11 @@ async function mount(t, options = {}) {
     }
     window.client.apply(ctx)
     const React = modules.react
-    modules['react-dom/client'].createRoot(document.querySelector('#root')).render(React.createElement(tabs[window.__tab || 'dsh-tavern:user-profile'].component, { sessionId: 'game', scope: { sessionId: 'game' } }))
+    const root=modules['react-dom/client'].createRoot(document.querySelector('#root'))
+    window.setFixtureTabVisible = visible => root.render(React.createElement(tabs[window.__tab || 'dsh-tavern:user-profile'].component, {
+      sessionId:'game',scope:{sessionId:'game'},visible,
+    }))
+    window.setFixtureTabVisible(true)
   })
   await page.locator(options.tab ? '#root' : 'section[aria-label="长期偏好库"]').waitFor()
   const submits = kind => calls.filter(call => call.method === 'submitMobileGuidance' && call.args.request.kind === kind)
@@ -139,8 +147,35 @@ async function mount(t, options = {}) {
   const confirmIn = locator => locator.getByRole('button', { name: '确认', exact: true })
   return { page, calls, errors, server, submits, queries, waitForSubmit, waitForQueries, describeCalls, defaultShown, dialog, confirmIn,
     unexpected: () => calls.filter(call => !['getMobileCapabilities', 'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview', 'confirmSessionPatch',
-      ...(options.script ? ['getSession','getStorageMigration'] : [])].includes(call.method)) }
+      ...(options.script ? ['getSession','getStorageMigration'] : []),
+      ...(options.reviewedOpening ? ['getMobileOpeningState'] : [])].includes(call.method)) }
 }
+
+test('手机开局状态只在展开后读取，并以只读文本显示',async t=>{
+  const ctx=await mount(t,{tab:'dsh-tavern:status',script:true,reviewedOpening:true})
+  const button=ctx.page.getByText('开局状态（只读）',{exact:true})
+  await button.waitFor()
+  assert.equal(ctx.calls.some(call=>call.method==='getMobileOpeningState'),false)
+  await button.click()
+  const region=ctx.page.getByRole('region',{name:'已确认的开局变量'})
+  await region.getByText('队伍 › 标记',{exact:true}).waitFor()
+  assert.equal(await region.locator('dd').textContent(),'"<b>纯文本</b>"')
+  assert.equal(await region.locator('dd b').count(),0)
+  assert.equal(await region.locator('input,textarea,[contenteditable]').count(),0)
+  const calls=()=>ctx.calls.filter(call=>call.method==='getMobileOpeningState')
+  assert.equal(calls().length,1)
+  assert.equal(calls()[0].args.sessionId,'game')
+  await ctx.page.evaluate(()=>window.setFixtureTabVisible(false))
+  await region.waitFor({state:'hidden'})
+  assert.equal(calls().length,1)
+  await ctx.page.evaluate(()=>window.setFixtureTabVisible(true))
+  await region.getByText('队伍 › 标记',{exact:true}).waitFor()
+  await button.click()
+  await region.waitFor({state:'hidden'})
+  assert.equal(calls().length,2)
+  assert.deepEqual(ctx.errors,[])
+  assert.deepEqual(ctx.unexpected(),[])
+})
 
 test('手机剧本状态页编辑本局 Guide、响应丢失时核对同一请求且保留进度', async t => {
   const ctx = await mount(t,{tab:'dsh-tavern:status',script:true,loseKinds:new Set(['guide.update'])})

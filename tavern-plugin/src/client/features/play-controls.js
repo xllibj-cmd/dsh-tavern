@@ -243,6 +243,32 @@
 
 
 
+		function MobileOpeningStatePanel({ sessionId }) {
+			const [revision, refresh] = React.useReducer(value => value + 1, 0);
+			const [result, setResult] = React.useState(null);
+			React.useEffect(() => {
+				const controller = new AbortController();
+				setResult(null);
+				rpc("getMobileOpeningState", {}, sessionId, { signal: controller.signal })
+					.then(({ openingState }) => { if (!controller.signal.aborted) setResult({ openingState }); })
+					.catch(() => { if (!controller.signal.aborted) setResult({ error:true }); });
+				return () => controller.abort();
+			}, [sessionId, revision]);
+			const h = React.createElement;
+			const state = result?.openingState;
+			return h("section", { "aria-label":"已确认的开局变量" },
+				h("p", { className:"dsh-tavern-settings-desc" }, "这里只显示已确认的开局初值，不是实时 MVU 状态。"),
+				!result ? h("p", { role:"status" }, "正在读取开局变量…") :
+				result.error ? h("p", { role:"alert" }, "暂时无法核对开局状态，未显示未经验证的变量。") :
+				!state?.rows?.length ? h("p", null, "没有可显示的开局变量。") :
+				h("dl", { className:"dsh-tavern-opening-state-values" }, state.rows.map((row, index) =>
+					h(React.Fragment, { key:index },
+						h("dt", null, row.path.join(" › ")),
+						h("dd", null, row.value, row.truncated ? h("small", null, "（已截短）") : null)))),
+				state?.truncated ? h("p", { className:"dsh-tavern-settings-desc" }, "只展示前 40 项。") : null,
+				h("button", { type:"button", className:"dsh-tavern-btn", disabled:!result, onClick:refresh }, "重新核对开局状态"));
+		}
+
 			function TavernStatusPanel(props) {
 				const [designRemoving, setDesignRemoving] = React.useState("");
             const askConfirm = useTavernConfirm(props.sessionId || props.scope?.sessionId);
@@ -472,6 +498,11 @@
 					h("div", { className: "dsh-tavern-status-body" },
                         h(TavernBackgroundWait, {sessionId:props.sessionId, activity:view.activity}),
                         h(TavernStorageMigration, {key:props.sessionId,sessionId:props.sessionId,busy:running || view.activity?.busy || view.settleStatus === "running"}),
+						TAVERN_HARMONY_BASIC && view.mobileOpeningState ? h(TavernLazyDetails, {
+							className:"dsh-tavern-status-section",
+							summary:h("summary", null, "开局状态（只读）"),
+							render:() => props.visible === false ? null : h(MobileOpeningStatePanel, { sessionId:props.sessionId }),
+						}) : null,
 					["story", "script"].includes(view.mode || "story") && view.requestMode !== "sillytavern" && view.cardUpdate ? h("section", { className: "dsh-tavern-status-section" },
 						h("div", { className: "dsh-tavern-card-reload" },
 							h("button", { className: "dsh-tavern-btn" + (cardUpdateNotice ? "" : " quiet"), disabled: running || cardUpdateBusy || !!view.cardUpdate.error || view.settleStatus === "running", onClick: applyUpdatedCard }, cardUpdateBusy ? "正在重新加载人物卡和世界书…" : "重新加载人物卡和世界书"),
@@ -638,7 +669,7 @@
 					function () { return selector(chat.getSnapshot()); }
 				);
 			}
-			return h(TavernStatusPanel, { key: props.sessionId, sessionId: props.sessionId, useSession: useSession, useChat: useChat, executeSlash: props.executeSlash, openStyleTab: props.openStyleTab });
+			return h(TavernStatusPanel, { key: props.sessionId, sessionId: props.sessionId, visible: props.visible, useSession: useSession, useChat: useChat, executeSlash: props.executeSlash, openStyleTab: props.openStyleTab });
 		}
 
 		const candidatePanel = { value: null, listeners: new Set() };
@@ -1978,7 +2009,7 @@
 				order: 7,
 				single: true,
 				component: function (props) {
-					return React.createElement(TavernStatusTab, { sessions: ctx.sessions, uiConversation: uiConversation, sessionId: props.scope.sessionId, executeSlash: executeSlash, openStyleTab: function (type, meta) { openTavernSidebarTab(ctx, { type: type, meta: meta }, { sessionId: props.scope.sessionId }); } });
+					return React.createElement(TavernStatusTab, { sessions: ctx.sessions, uiConversation: uiConversation, sessionId: props.scope.sessionId, visible: props.visible, executeSlash: executeSlash, openStyleTab: function (type, meta) { openTavernSidebarTab(ctx, { type: type, meta: meta }, { sessionId: props.scope.sessionId }); } });
 				}
 			}), "dsh-tavern: Better Sidebar status tab");
 			ctx.effect(() => slots.inject("conversation.session.header.utilities", () => slots.register(

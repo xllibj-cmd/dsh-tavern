@@ -1,4 +1,4 @@
-import { applyMobileOpening, readMobileOpeningSetup, resolveMobileOpening } from './domain/mobile-opening-setup.js'
+import { applyMobileOpening, projectReviewedMobileOpeningState, readMobileOpeningSetup, resolveMobileOpening } from './domain/mobile-opening-setup.js'
 import { createMobileSystemPrompts, installMobilePromptStepScope } from './domain/mobile-system-prompts.js'
 import { installMobileChatWindowClientModules } from './domain/mobile-chat-window-client.js'
 import { createMobileChatOpeningWindow } from './domain/mobile-chat-opening-window.js'
@@ -2827,6 +2827,7 @@ export async function apply(ctx, config = {}) {
       contextCompaction: chat.contextCompaction || null,
       mode: chat.mode || 'story',
       requestMode: chat.requestMode === 'sillytavern' ? 'sillytavern' : 'dsh',
+      ...(mobileBasic && chat.mobileOpeningReview?.version === 1 ? { mobileOpeningState:true } : {}),
       playerName: str(chat.macroState && chat.macroState.userName).trim() || '你',
       userProfile: {
         enabled: chat.userProfileEnabled === true,
@@ -5380,6 +5381,10 @@ export async function apply(ctx, config = {}) {
       validateMobileConversationManagementRequest(method, args)
       const forkRpc=validateMobileForkRpc(method,args)
       const phoneHeaderRead=['getSession','getSessionActivity','markConversationOpened','syncSession'].includes(method)
+      const openingStateRead=method === 'getMobileOpeningState'
+      if (openingStateRead && (!args || typeof args !== 'object' || Array.isArray(args) ||
+        Object.keys(args).join(',') !== 'sessionId' || typeof args.sessionId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,160}$/.test(args.sessionId))) throw new Error('MOBILE_OPENING_STATE_INVALID')
       const phoneMigration=['getStorageMigration','migrateStorage'].includes(method)
       if (phoneMigration && (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key=>key!=='sessionId') || typeof args.sessionId!=='string' || !/^[A-Za-z0-9_-]{1,160}$/.test(args.sessionId))) throw new Error('MOBILE_MIGRATION_ARGUMENTS')
       await mobileImportReady
@@ -5408,7 +5413,7 @@ export async function apply(ctx, config = {}) {
         'getSettings', 'getModels', 'getDisplayPreferences', 'getTavernSettings', 'getCardOrganization',
         'getResourceWorkspace', 'getUserPreferenceProfile', 'getConversationBackgroundConfig',
         'getMobileGuidance', 'submitMobileGuidance', 'queryMobileGuidance', 'readMobileGuidanceInterview',
-        'getMobileContextOverview', 'listMobileContextSections', 'readMobileContextSection',
+        'getMobileContextOverview', 'listMobileContextSections', 'readMobileContextSection', 'getMobileOpeningState',
         'readMobileHistory', 'searchMobileHistory', 'getMobileReadingPosition', 'saveMobileReadingPosition',
         'getMobileConversationManagement', 'submitMobileConversationManagement', 'queryMobileConversationManagement','cancelMobileConversationManagement',
         'listMobileForkTargets','prepareMobileFork','commitMobileFork','queryMobileFork','recoverMobileFork',
@@ -5468,7 +5473,8 @@ export async function apply(ctx, config = {}) {
       // complete Chat and must not run for long-history reads. No execution path
       // is exempted: ordinary play and all story writes retain assertMobileChat.
       if(args?.sessionId&&phoneHeaderRead){
-        const id=(await readSessionMap())[args.sessionId]
+        const links=await readSessionMap()
+        const id=Object.hasOwn(links,args.sessionId) ? links[args.sessionId] : undefined
         if(id){
           if(!(await chatPersistence.version(id)).startsWith('native:'))throw Object.assign(new Error('旧格式需要显式迁移后再打开'),{code:'MOBILE_HISTORY_MIGRATION_REQUIRED'})
           const selected=await chatPersistence.readSlice(id,[],['id','sessionId','mode','requestMode','cardPath','mobileArchived'])
@@ -5476,7 +5482,7 @@ export async function apply(ctx, config = {}) {
           await assertMobileChat(selected.chat)
         }
       }
-      if (args?.sessionId && !boundedHistoryRead && !forkRpc && !phoneHeaderRead && !phoneMigration && !['getMobileConversationManagement','submitMobileConversationManagement','queryMobileConversationManagement','cancelMobileConversationManagement','importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
+      if (args?.sessionId && !boundedHistoryRead && !forkRpc && !phoneHeaderRead && !phoneMigration && !openingStateRead && !['getMobileConversationManagement','submitMobileConversationManagement','queryMobileConversationManagement','cancelMobileConversationManagement','importCard', 'importWorldBook'].includes(method)) await assertMobileChat(await chatForSession(args.sessionId))
       // The phone owns one chat per native session. A desktop caller may pass a
       // chatId, but it must name exactly that session's chat, never another game.
       if (str(args?.chatId) !== '' && (await readSessionMap())[str(args?.sessionId)] !== str(args.chatId)) {
@@ -6285,6 +6291,30 @@ export async function apply(ctx, config = {}) {
         return await mobileCompaction.preview(str(args?.sessionId))
       }
       case 'getMobileContextOverview': return { overview: await mobileContextOverview.overview({ sessionId: str(args?.sessionId), pendingMessages: [] }) }
+      case 'getMobileOpeningState': {
+        if (!mobileBasic) throw new Error('MOBILE_OPENING_STATE_INVALID')
+        const sessionId = args.sessionId
+        const links = await readSessionMap()
+        if (!Object.hasOwn(links,sessionId)) throw new Error('MOBILE_OPENING_STATE_SESSION')
+        const chatId = links[sessionId]
+        // Unlike normal play, this inert snapshot read must not access, adopt,
+        // or migrate the live card, script file or worldbook.
+        if (!(await chatPersistence.version(chatId))?.startsWith('native:')) throw new Error('MOBILE_HISTORY_MIGRATION_REQUIRED')
+        const selected = await chatPersistence.readSlice(chatId, [], [
+          'sessionId','mode','requestMode','mobileArchived','cardName',
+          ...['','data.','raw.','raw.data.'].flatMap(prefix=>[
+            'cardDefinitionSnapshot.'+prefix+'name',
+            'cardDefinitionSnapshot.'+prefix+'extensions.dsh_tavern.openingSetup',
+          ]),
+          'cardDefinitionSnapshot.raw.spec',
+          'mobileOpeningReview','variables','mvu.enabled','scriptState.initialCursor',
+        ])
+        const chat = selected?.chat
+        if (!chat || chat.sessionId !== sessionId || chat.mobileArchived || !['story','script'].includes(chat.mode) ||
+            chat.requestMode && chat.requestMode !== 'dsh') throw new Error('MOBILE_OPENING_STATE_SESSION')
+        try { return { openingState:projectReviewedMobileOpeningState(chat,mobileCapabilities) } }
+        catch { throw new Error('MOBILE_OPENING_STATE_UNAVAILABLE') }
+      }
       case 'listMobileContextSections': return await mobileContextOverview.sections({ sessionId: str(args?.sessionId) })
       case 'readMobileContextSection': return { read: await mobileContextOverview.readSection({ sessionId: str(args?.sessionId), sectionId: str(args?.sectionId), offset: args?.offset }) }
       case 'getMobileCardVersion': {

@@ -830,7 +830,7 @@ test('real mobile declarative opening previews without writing and rechecks chan
   await host.rpc('bindWorldBook',{cardPath:card.path,source:{kind:'standalone',path:book.path}});
   const open = await host.rpc('getCardOpenings',{path:card.path});
   const input = {digest:open.mobileOpening.digest,values:{who:'阿禾',route:'river'}};
-  const args = {path:card.path,openingId:'primary',mode:'story'};
+  const args = {path:card.path,openingId:'primary',mode:'story',sessionId:'reviewed-opening'};
   const previewArgs = {path:card.path,openingId:'primary',...input};
   const preview = await host.rpc('previewMobileOpening',previewArgs);
   assert.equal(preview.result.message,'阿禾沿河路走来。');
@@ -848,6 +848,18 @@ test('real mobile declarative opening previews without writing and rechecks chan
   assert.equal(persisted.variables.stat_data.points,2);
   assert.equal(persisted.messages[0].variables[0].stat_data.points,2);
   assert.equal(persisted.openingWorldbookSnapshot.document.entries[0].disable,true);
+  assert.equal(result.view.mobileOpeningState,true);
+  const openingState=(await host.rpc('getMobileOpeningState',{sessionId:persisted.sessionId})).openingState;
+  assert.deepEqual(openingState,{rows:[{path:['points'],value:'2',truncated:false}],truncated:false});
+  const workFile=join(data,'resources',card.path);
+  const originalWorking=await readFile(workFile);
+  await writeFile(workFile,'{"name":"更新候选","first_mes":"<% inert_fixture %>"}');
+  assert.deepEqual((await host.rpc('getMobileOpeningState',{sessionId:persisted.sessionId})).openingState,openingState);
+  assert.equal(await readFile(workFile,'utf8'),'{"name":"更新候选","first_mes":"<% inert_fixture %>"}');
+  await writeFile(workFile,originalWorking);
+  await assert.rejects(host.rpc('getMobileOpeningState',{sessionId:persisted.sessionId,path:card.path}),/MOBILE_OPENING_STATE_INVALID/);
+  await assert.rejects(host.rpc('getMobileOpeningState',{sessionId:'constructor'}),/MOBILE_OPENING_STATE_SESSION/);
+  assert.deepEqual(await createChatJournalStore({dataRoot:data}).read(result.view.chatId),persisted);
   const { buildMobileGameSave, readMobileGameSave } = await import('./tavern-plugin/lib/domain/mobile-game-save.js');
   const { createMobileCapabilities } = await import('./tavern-plugin/lib/domain/mobile-capabilities.js');
   const saveOptions = {capabilities:createMobileCapabilities('harmonyos-basic')};
@@ -875,7 +887,9 @@ test('real mobile declarative opening previews without writing and rechecks chan
   const blankSaved = await createChatJournalStore({dataRoot:data}).read(blankStarted.view.chatId);
   assert.equal(blankSaved.variables.stat_data.points,2);
   assert.equal(blankSaved.messages.length,0);
-`));
+`, undefined, {}, `{mobileCapabilities:'harmonyos-basic',fakeSessionPatch:true}`,
+    `{hostServices:{sessions:{get:id=>id==='reviewed-opening'?openingSession:undefined,flush:async()=>{}}}}`,
+    `const openingSession=(()=>{const events=[];return {id:'reviewed-opening',header:{},snapshotEvents:()=>events.slice(),append:(type,data)=>{const event={seq:events.length,type,data};events.push(event);return event}}})();`));
 
 test('phone text script import and binding are durable, versioned and never overwrite source files', () => profile(`
   const card = (await host.rpc('importCard',{payload:payload('café-script-owner',{name:'Act I',first_mes:'开幕。'})})).card;
@@ -923,7 +937,7 @@ test('phone script opening pins text and cursor, and a later unbind leaves the g
   const raw = {spec:'chara_card_v3',spec_version:'3.0',data:{name:'巡夜人',first_mes:'开幕。',
     extensions:{dsh_tavern:{openingSetup:{version:2,fields:[{key:'route',type:'choice',label:'路线',options:[
       {value:'early',label:'第一块',scriptStart:{chunk:1}},
-      {value:'later',label:'第二块',scriptStart:{chunk:2}},
+      {value:'later',label:'第二块',scriptStart:{chunk:2},variables:{patrol:{stage:2}}},
       {value:'free',label:'自由故事',scriptStart:{mode:'story'}},
       {value:'invalid',label:'越界',scriptStart:{chunk:999}}
     ]}],message:'选择了{route.label}。'}}}}};
@@ -1017,6 +1031,9 @@ test('phone script opening pins text and cursor, and a later unbind leaves the g
     assert.equal(restored.view.chatId,started.view.chatId);
     assert.equal(restored.view.mode,'script');
     assert.equal(restored.view.scriptProgress.cursor,1);
+    assert.equal(restored.view.mobileOpeningState,true);
+    assert.deepEqual((await reopened.rpc('getMobileOpeningState',{sessionId:'script-game'})).openingState,
+      {rows:[{path:['patrol','stage'],value:'2',truncated:false}],truncated:false});
     const readTool=reopened.registeredTools.get('tavern_read_script');
     const read=await readTool.execute({offset:2,limit:1},{agent:{session:phoneScriptSession}});
     assert.equal(read.found,true);

@@ -282,6 +282,9 @@ try {
  if(process.env.MOBILE_SAVE_DECLARATIVE==='1'){
   assert.equal(opened.playerName,'阿禾')
   assert.equal(opened.tavernMvuRuntime,null)
+  assert.equal(opened.mobileOpeningState,true)
+  const reviewed=(await host.rpc('getMobileOpeningState',{sessionId:imported.sessionId})).openingState
+  assert.deepEqual(reviewed,{rows:[{path:['points'],value:'3',truncated:false}],truncated:false})
   assert.equal(restored.manifest.mobileProjection.version,5)
   assert.deepEqual(restored.chat.variables,{stat_data:{points:3}})
   assert.deepEqual(restored.chat.messages[0].variables,[{stat_data:{points:3}}])

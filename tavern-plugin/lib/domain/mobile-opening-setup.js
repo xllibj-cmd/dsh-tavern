@@ -1,6 +1,7 @@
 // Declarative field semantics adapted from DSH Tavern v3.4 (81924d7),
 // tavern-plugin/lib/domain/opening-setup.js. Mobile renders host controls only.
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { inspectWorldBookDocument, updateWorldBookDocument } from './worldbook-resource.js'
 
 function parseOpeningScriptStart(value) {
@@ -346,6 +347,57 @@ export function resolveMobileOpening(form, input, context) {
   checkJson(stat_data)
   if (JSON.stringify(stat_data).length > MOBILE_OPENING_STATE_LIMIT) fail('开局设置生成内容过大')
   return result
+}
+
+/** Recompute only confirmed declarative inputs, never live templates or MVU. */
+export function verifyReviewedMobileOpening(chat, capabilities) {
+  const review = chat.mobileOpeningReview, bound = chat.variables?.stat_data
+  const snapshot = chat.cardDefinitionSnapshot
+  const form = readMobileOpeningSetup(snapshot?.raw || snapshot)
+  if (!form || !bound || review?.version !== 1 || chat.mvu?.enabled !== false) fail('缺少已确认的静态开局状态')
+  text(review.userName, 80, '开局称呼', true)
+  const captured = {}
+  const resolved = resolveMobileOpening(form, { digest:review.digest, values:review.values }, {
+    userName:review.userName, charName:snapshot.name || chat.cardName || '',
+    captureInput:(key, value) => { captured[key] = value }
+  })
+  const expected = applyOpeningVariables({}, resolved.variables)
+  if (!isDeepStrictEqual(captured, review.values) || !isDeepStrictEqual(expected, chat.variables))
+    fail('开局状态与确认记录不匹配')
+  const start = resolved.scriptStart
+  if (start?.chunk && (chat.mode !== 'script' || chat.scriptState?.initialCursor !== start.chunk - 1) ||
+      start?.mode === 'story' && chat.mode !== 'story') fail('剧本起点与确认记录不匹配')
+  capabilities.assertContent({ openingValues:bound, openingInput:review.values, userName:review.userName })
+  return expected.stat_data
+}
+
+export function projectReviewedMobileOpeningState(chat, capabilities) {
+  if (!chat.mobileOpeningReview) return null
+  const state = verifyReviewedMobileOpening(chat, capabilities)
+  const rows = []
+  let truncated = false
+  function walk(value, path) {
+    if (rows.length >= 40) { truncated = true; return }
+    if (plain(value) && Object.keys(value).length) {
+      for (const [key,child] of Object.entries(value)) {
+        walk(child,[...path,key])
+        if (truncated) break
+      }
+      return
+    }
+    const valueText = JSON.stringify(value), pathText = JSON.stringify(path)
+    const clipped = pathText.length > 320 || valueText.length > 480
+    rows.push({
+      path: pathText.length > 320 ? [path.join(' › ').slice(0,300).toWellFormed()+'…'] : path,
+      value: valueText.length > 480 ? valueText.slice(0,480).toWellFormed()+'…' : valueText,
+      truncated:clipped,
+    })
+  }
+  for (const [key,value] of Object.entries(state)) {
+    walk(value,[key])
+    if (truncated) break
+  }
+  return { rows, truncated }
 }
 
 export function applyMobileOpening(preparation, resolved) {
