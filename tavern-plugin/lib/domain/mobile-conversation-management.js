@@ -4,6 +4,8 @@ const error = code => Object.assign(new Error(code), { code })
 const fail = code => { throw error(code) }
 const publicRecord = record => ({requestId:record.requestId,kind:record.kind,status:record.status,resultId:record.resultId,...(record.status==='failed'?{error:'MOBILE_CONVERSATION_ABANDONED'}:{})})
 const kinds = new Set(['rename','archive','restore'])
+const isManagedPlay = chat => (!chat.mode || chat.mode === 'story' || chat.mode === 'script') &&
+ (!chat.requestMode || chat.requestMode === 'dsh')
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value) && [Object.prototype,null].includes(Object.getPrototypeOf(value))
 const canonical = value => Array.isArray(value) ? '['+value.map(canonical).join(',')+']' : object(value) ? '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}' : JSON.stringify(value)
 const hash = value => createHash('sha256').update(canonical(value)).digest('hex')
@@ -42,7 +44,7 @@ export function createMobileConversationManagement({forSession,read,update,proje
  async function chatFor(sessionId){
   if(typeof sessionId!=='string'||!sessionId||sessionId.length>160)fail('MOBILE_CONVERSATION_INVALID')
   const chat=await forSession(sessionId)
-  if(!chat||chat.sessionId!==sessionId||chat.mode&&chat.mode!=='story')fail('MOBILE_CONVERSATION_SESSION')
+  if(!chat||chat.sessionId!==sessionId||!isManagedPlay(chat))fail('MOBILE_CONVERSATION_SESSION')
   journal(chat)
   return chat
  }
@@ -82,7 +84,7 @@ export function createMobileConversationManagement({forSession,read,update,proje
   if(Object.values(state.requests).some(record=>record.status==='committed'))fail('MOBILE_CONVERSATION_PROJECTION_PENDING')
   await update(chat.id,async current=>{
    if(await isBusy(sessionId))fail('MOBILE_CONVERSATION_BUSY')
-   if(current.sessionId!==sessionId||request.target.chatId!==current.id||!abandon&&canonical(mobileConversationTarget(current))!==canonical(request.target))fail('MOBILE_CONVERSATION_STALE')
+   if(current.sessionId!==sessionId||!isManagedPlay(current)||request.target.chatId!==current.id||!abandon&&canonical(mobileConversationTarget(current))!==canonical(request.target))fail('MOBILE_CONVERSATION_STALE')
    const latest=journal(current)
    if(!abandon){
     if(request.kind==='rename')current.title=request.title.trim()

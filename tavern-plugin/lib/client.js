@@ -14654,7 +14654,8 @@ function createMobileConversationLibraryComponent(React, call, client) {
    const epoch = ++loading.current;
    const result = await call('listSessions', { includeArchived: true });
    if (!Array.isArray(result?.sessions)) throw new Error('对话列表响应不完整，请刷新');
-   if (mounted.current && epoch === loading.current) setRows(result.sessions.filter(row => !row.mode || row.mode === 'story'));
+   if (mounted.current && epoch === loading.current) setRows(result.sessions.filter(row =>
+    (!row.mode || row.mode === 'story' || row.mode === 'script') && (!row.requestMode || row.requestMode === 'dsh')));
   }
   React.useEffect(() => {
    mounted.current = true;
@@ -14737,7 +14738,8 @@ function createMobileConversationLibraryComponent(React, call, client) {
      const title = row.title || row.cardName || '未命名对话';
      return h('div', { key: row.sessionId, className: 'dsh-tavern-side-row', style: { flexWrap: 'wrap' } },
       h('button', { type: 'button', className: 'dsh-tavern-side-row-main', 'aria-label': (archived ? '已归档：' : '打开：') + title, disabled: busy || archived,
-       onClick: () => act(() => currentProps.current.onOpen?.(row.sessionId)) }, title),
+       onClick: () => act(() => currentProps.current.onOpen?.(row.sessionId)) }, title,
+       row.mode === 'script' ? h('span', { className: 'dsh-tavern-side-row-meta' }, '剧本') : null),
       h('button', { type: 'button', 'aria-label': '重命名：' + title, disabled: busy || pending.length > 0, onClick: () => act(() => edit(row)) }, '重命名'),
       h('button', { type: 'button', 'aria-label': (archived ? '恢复：' : '归档：') + title, disabled: busy || pending.length > 0, onClick: () => act(() => change(row, archived ? 'restore' : 'archive')) }, archived ? '恢复' : '归档'));
     }) : h('p', { className: 'dsh-tavern-side-empty' }, '没有匹配的对话')));
@@ -16065,7 +16067,12 @@ function createMobileConversationLibraryComponent(React, call, client) {
 				) : null,
                 TAVERN_HARMONY_BASIC ? h(MobileConversationLibrary, {
                     confirm: askConfirm,
-                    onOpen: openSessionWhenReady,
+                    onOpen: async sessionId => {
+                        await openSessionWhenReady(sessionId);
+                        // Selecting the already active game does not rerun the
+                        // readiness effect. Still dismiss the phone drawer.
+                        if (narrowLayout()) await props.openConversationSettingsTab?.(sessionId);
+                    },
                     onChanged: result => reconcileMobileConversation(result, {
                         current: () => props.sessions.list.getSnapshot().current,
                         clear: () => props.sessions.clear(),

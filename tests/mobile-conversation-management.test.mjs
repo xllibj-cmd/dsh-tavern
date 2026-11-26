@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMobileConversationManagement, validateMobileConversationManagementRequest } from '../tavern-plugin/lib/domain/mobile-conversation-management.js'
-function fixture(){
- let chat={id:'chat',sessionId:'s',title:'旧标题',timeline:{revision:7},messages:[{text:'正文'}]}, effects=0,failProject=false,busy=false,failCommit=false
+function fixture(fields={}){
+ let chat={id:'chat',sessionId:'s',title:'旧标题',timeline:{revision:7},messages:[{text:'正文'}],...fields}, effects=0,failProject=false,busy=false,failCommit=false
  const deps={forSession:async sid=>sid==='s'?structuredClone(chat):null,read:async()=>structuredClone(chat),update:async(_id,mutate)=>{const next=await mutate(structuredClone(chat));if(failCommit)throw Error('disk');chat=next;effects++},project:async()=>{if(failProject)throw Error('index')},exclusive:async(_sid,work)=>work(),isBusy:()=>busy}
  return {get chat(){return chat},get effects(){return effects},api:createMobileConversationManagement(deps),restart:()=>createMobileConversationManagement(deps),projectionFailure:value=>failProject=value,commitFailure:value=>failCommit=value,busy:value=>busy=value}
 }
@@ -18,12 +18,21 @@ test('元数据与回执同边界，重复请求不重复改动且返回当前�
  const restored=await h.api.run('s',command('restore',repeated.target,'restore'));assert.equal(restored.target.archived,false)
 })
 test('提交失败不留效果；提交后索引失败只补投影，不重执行或伪造完成',async()=>{
- const h=fixture(),request=command('rename',await h.api.view('s'),'rename','新标题')
+ const h=fixture({mode:'script',requestMode:'dsh',scriptState:{cursor:2}}),request=command('rename',await h.api.view('s'),'rename','新标题')
  h.commitFailure(true);await assert.rejects(h.api.run('s',request),/disk/);assert.equal(h.chat.title,'旧标题')
  h.commitFailure(false);h.projectionFailure(true)
  const pending=await h.api.run('s',request);assert.equal(pending.command.status,'committed');assert.equal(h.chat.title,'新标题')
  h.projectionFailure(false)
  const recovered=await h.restart().query('s','rename');assert.equal(recovered.command.status,'completed');assert.equal(recovered.target.version,1)
+ assert.deepEqual(h.chat.scriptState,{cursor:2})
+})
+test('管理剧本局不会开放卡片工作台、兼容模式或未知模式',async()=>{
+ for(const fields of [{mode:'card'},{mode:'script',requestMode:'sillytavern'},{mode:'future'}]){
+  const h=fixture(fields)
+  await assert.rejects(h.api.view('s'),{code:'MOBILE_CONVERSATION_SESSION'})
+  await assert.rejects(h.api.query('s','unknown'),{code:'MOBILE_CONVERSATION_SESSION'})
+  assert.equal(h.effects,0)
+ }
 })
 test('陈旧目标、忙碌、串局、危险身份与永久删除在提交前拒绝',async()=>{
  const h=fixture(),target=await h.api.view('s')

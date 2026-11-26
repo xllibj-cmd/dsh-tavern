@@ -1289,7 +1289,12 @@
 				) : null,
                 TAVERN_HARMONY_BASIC ? h(MobileConversationLibrary, {
                     confirm: askConfirm,
-                    onOpen: openSessionWhenReady,
+                    onOpen: async sessionId => {
+                        await openSessionWhenReady(sessionId);
+                        // Selecting the already active game does not rerun the
+                        // readiness effect. Still dismiss the phone drawer.
+                        if (narrowLayout()) await props.openConversationSettingsTab?.(sessionId);
+                    },
                     onChanged: result => reconcileMobileConversation(result, {
                         current: () => props.sessions.list.getSnapshot().current,
                         clear: () => props.sessions.clear(),

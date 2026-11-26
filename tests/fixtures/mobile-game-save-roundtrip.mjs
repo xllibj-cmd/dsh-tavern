@@ -238,6 +238,29 @@ try {
   await host.rpc('submitMobileGuidance',{request:{requestId:'script-remove-imported-guide',kind:'guide.remove',
    target:{scope:'conversation',sessionId:imported.sessionId,chatId:state.chatId,version:edited.targetVersion},
    payload:{id:input.chat.guides[1].id,expectedText:'减少停顿'}}})
+  const identity={sessionId:imported.sessionId}
+  const original=(await host.rpc('getMobileConversationManagement',identity)).target
+  const renameRequest={requestId:'script-meta-rename',kind:'rename',target:original,title:'复原后的巡夜剧本'}
+  const renamed=await host.rpc('submitMobileConversationManagement',{...identity,request:renameRequest})
+  assert.equal(renamed.command.status,'completed')
+  const archiveRequest={requestId:'script-meta-archive',kind:'archive',target:renamed.target}
+  const archived=await host.rpc('submitMobileConversationManagement',{...identity,request:archiveRequest})
+  assert.equal(archived.command.status,'completed')
+  assert.deepEqual(await host.rpc('queryMobileConversationManagement',{...identity,requestId:archiveRequest.requestId}),archived)
+  assert.equal((await host.rpc('listSessions')).sessions.some(row=>row.sessionId===identity.sessionId),false)
+  const archiveRow=(await host.rpc('listSessions',{includeArchived:true})).sessions.find(row=>row.sessionId===identity.sessionId)
+  assert.equal(archiveRow.mode,'script')
+  assert.equal(archiveRow.title,renameRequest.title)
+  assert.equal(archiveRow.mobileArchived,true)
+  await assert.rejects(host.rpc('getSession',identity),/已归档/)
+  assert.ok((await host.rpc('readMobileHistory',{...identity,latest:true})).rows.some(row=>row.text===prose))
+  const recovered=await host.rpc('submitMobileConversationManagement',{...identity,request:{requestId:'script-meta-restore',kind:'restore',target:archived.target}})
+  assert.equal(recovered.command.status,'completed')
+  assert.equal(recovered.target.archived,false)
+  assert.equal(recovered.target.chatId,original.chatId)
+  assert.equal((await host.rpc('getSession',identity)).view.scriptProgress.cursor,2)
+  assert.equal(creates,1)
+  assert.equal(agentCreates,0)
  }
  const prepared=(await host.rpc('prepareMobileSaveExport',{sessionId:imported.sessionId})).transfer
  const downloaded=await transfer('GET','/api/dsh-tavern/mobile-save/download/'+prepared.ticket)
@@ -275,6 +298,8 @@ try {
   assert.equal(restored.manifest.mobileProjection.version,6)
   assert.deepEqual(restored.chat.mobileScriptSnapshot,input.chat.mobileScriptSnapshot)
   assert.deepEqual(restored.chat.scriptState,input.chat.scriptState)
+  assert.equal(restored.chat.title,'复原后的巡夜剧本')
+  assert.equal(Object.hasOwn(restored.chat,'mobileConversationManagement'),false)
   assert.deepEqual(restored.chat.guides,[{...input.chat.guides[0],text:'保留远处的潮声'}])
   assert.deepEqual(restored.revisions[0].state.scriptState,scriptBefore)
   assert.deepEqual(restored.revisions[0].state.macroState,{userName:'巡夜测试名',local:{},global:{}})

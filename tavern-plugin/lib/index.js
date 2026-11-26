@@ -1355,7 +1355,7 @@ export async function apply(ctx, config = {}) {
     const first = selected.messageCount === 1 ? (await chatSliceForSession(sessionId, [0], ['_storageRevision']))?.chat.messages[0] : undefined
     return { chat: selected.chat, messageCount: selected.messageCount, firstGreeting: first?.greeting === true }
   }
-  const managementFields = ['_storageRevision','id','sessionId','mode','title','mobileArchived','mobileConversationManagement']
+  const managementFields = ['_storageRevision','id','sessionId','mode','requestMode','title','mobileArchived','mobileConversationManagement']
   const readManagement = async id => (await chatPersistence.readSlice(id, [], managementFields))?.chat
   const mobileConversations = mobileBasic ? createMobileConversationManagement({
     forSession: async sessionId => {
