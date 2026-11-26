@@ -69,7 +69,11 @@ function createServer() {
   const deps = {
     store,
     readCard: async path => cards.has(path) ? clone(cards.get(path)) : undefined,
-    updateCard: async (path, patch) => {
+    previewCardChange: async (path,patch) => ({source:clone(cards.get(path)),after:{...clone(cards.get(path)),...patch},
+      workingDigest:hashOf(cards.get(path))}),
+    updateCard: async (path, patch, expectedWorkingDigest) => {
+      if (expectedWorkingDigest !== undefined && hashOf(cards.get(path)) !== expectedWorkingDigest)
+        throw Object.assign(new Error('卡文件已变化'),{code:'MOBILE_RESOURCE_STALE'})
       const next = clone(cards.get(path))
       Object.assign(next, patch)
       cards.set(path, next)
@@ -200,7 +204,7 @@ async function mount(t, options = {}) {
   const allowedMethods = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'cardPlugins', 'getCardOrganization', 'getScriptInfo', 'getWorldBookBinding',
     'listMobileCardImports', 'getMobileScriptLibrary', 'previewMobileCardArchive', 'prepareMobileCardArchiveExport',
     'listMobileCreationReferences', 'previewMobileCreationReferences', 'generateMobileCardDraft',
-    'getMobileCardVersion', 'getMobileWorldbookVersion', 'getMobileCardManagement', 'previewMobileCardDelete', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
+    'getMobileCardVersion', 'previewMobileCardEdit', 'getMobileWorldbookVersion', 'getMobileCardManagement', 'previewMobileCardDelete', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
     'listWorldBooks', 'getWorldBook', 'getWorldBookAssociations', 'confirmSessionPatch'])
   page.on('pageerror', error => errors.push(error.message))
   await page.route('http://tavern.test/**', async route => {
@@ -234,6 +238,7 @@ async function mount(t, options = {}) {
       else if (method === 'getScriptInfo') result = { script: null }
       else if (method === 'getWorldBookBinding') result = { binding: { kind: 'none', source: null, name: '', available: true } }
       else if (method === 'getMobileCardVersion') result = await server.service.cardVersion(args.path)
+      else if (method === 'previewMobileCardEdit') result = await server.service.previewCardEdit(args)
       else if (method === 'getMobileCardManagement') result = await server.service.cardManagementView()
       else if (method === 'previewMobileCardDelete') result = await server.service.previewCardDelete(args.paths)
       else if (method === 'getMobileWorldbookVersion') result = await server.service.worldbookVersion(args.source)
@@ -245,6 +250,7 @@ async function mount(t, options = {}) {
           return route.abort('failed')
         }
         result = await server.service.commit(args.request)
+        if (options.afterSubmit) await options.afterSubmit(args.request)
         if (args.request && loseKinds.has(args.request.kind)) {
           loseKinds.delete(args.request.kind)
           calls.push({ method, args, result })
@@ -346,40 +352,136 @@ test('手机人物卡编辑：另存副本默认创建新身份，修改原件�
     assert.deepEqual(context.server.cards.get('cards/林澈 副本.json').avatar, { file: 'lin.png', kept: true })
   })
 
-  await t.test('修改原件先展示差异摘要并要求确认', async () => {
+  await t.test('修改原件显示长字段结尾，取消不写，确认后提交同一预览', async () => {
     await page.getByRole('button', { name: '编辑', exact: true }).click()
-    await cardField('角色描述').fill('确认后的新描述')
+    const next = '确认后的新描述'.repeat(18)+'【新结尾】'
+    await cardField('角色描述').fill(next)
     await page.getByRole('button', { name: '修改原件', exact: true }).click()
     await confirmDialog.waitFor()
     assert.match(await confirmDialog.textContent(), /角色描述/)
+    assert.match(await confirmDialog.textContent(), /修改前：\s*湖畔守灯人/)
+    assert.match(await confirmDialog.textContent(), /【新结尾】/)
+    await confirmDialog.getByRole('button',{name:'取消',exact:true}).click()
+    assert.equal(submits('resource.cardSave').filter(call=>call.args.request.payload.mode==='original').length,0)
+    assert.equal(await cardField('角色描述').inputValue(),next)
+    await page.getByRole('button', { name: '修改原件', exact: true }).click()
     await confirmButton().click()
     await page.getByText('已修改原件', { exact: false }).waitFor()
     const saved = submits('resource.cardSave').at(-1)
+    const reviewed = context.calls.filter(call=>call.method==='previewMobileCardEdit').at(-1).result
     assert.equal(saved.args.request.payload.mode, 'original')
-    assert.equal(context.server.cards.get('cards/lin.json').description, '确认后的新描述')
+    assert.equal(saved.args.request.payload.expectedDigest,reviewed.digest)
+    assert.deepEqual(saved.args.request.payload.patch,reviewed.patch)
+    assert.equal(saved.args.request.payload.reviewTicket,reviewed.reviewTicket)
+    assert.equal(context.server.cards.get('cards/lin.json').description, next)
   })
 
   assert.deepEqual(errors, [])
   assert.deepEqual(context.unexpected(), [])
 })
 
-test('手机人物卡编辑：原件冲突保留草稿并提示刷新', async t => {
+test('手机人物卡编辑：预览前原件冲突保留草稿并提示刷新', async t => {
   const context = await mount(t, { tab: 'dsh-tavern:cards', tabMeta: { cardPath: 'cards/lin.json' } })
-  const { page, errors, submits, confirmDialog, confirmButton, cardField } = context
+  const { page, errors, submits, confirmDialog, cardField } = context
   await page.locator('.dsh-tavern-card-fields').waitFor()
   await page.getByRole('button', { name: '编辑', exact: true }).click()
   await cardField('角色描述').fill('我的本地草稿')
   // 模拟另一端在用户读取之后修改了原件。
   await context.server.deps.updateCard('cards/lin.json', { description: '别处先改了' })
   await page.getByRole('button', { name: '修改原件', exact: true }).click()
-  await confirmDialog.waitFor()
-  await confirmButton().click()
   await page.locator('.dsh-card-error').waitFor()
+  assert.equal(await confirmDialog.count(),0)
   assert.match(await page.locator('.dsh-card-error').textContent(), /已被修改/)
   assert.equal(await cardField('角色描述').inputValue(), '我的本地草稿')
   assert.equal(submits('resource.cardSave').length, 0, '读取版本发现冲突时，写请求不出浏览器；服务端CAS仍由领域/RPC测试覆盖')
   assert.equal(context.server.cards.get('cards/lin.json').description, '别处先改了')
   assert.deepEqual(errors, [])
+})
+
+test('手机人物卡编辑：确认页打开后原件变化仍拒绝提交', async t => {
+  const ctx = await mount(t,{tab:'dsh-tavern:cards',tabMeta:{cardPath:'cards/lin.json'}})
+  const {page,server,confirmDialog,confirmButton,cardField}=ctx
+  await page.getByRole('button',{name:'编辑',exact:true}).click()
+  await cardField('角色描述').fill('用户保留的编辑')
+  await page.getByRole('button',{name:'修改原件',exact:true}).click()
+  await confirmDialog.waitFor()
+  await server.deps.updateCard('cards/lin.json',{description:'确认期间改变'})
+  await confirmButton().click()
+  await page.getByText(/人物卡已被修改；请重新打开原卡核对/).waitFor()
+  assert.equal(await cardField('角色描述').inputValue(),'用户保留的编辑')
+  assert.equal(server.cards.get('cards/lin.json').description,'确认期间改变')
+})
+
+test('手机人物卡编辑：原件保存丢响应可独立核对，不重新预览或提交', async t => {
+  const ctx = await mount(t,{tab:'dsh-tavern:cards',tabMeta:{cardPath:'cards/lin.json'},loseKinds:new Set(['resource.cardSave'])})
+  const {page,calls,submits,queries,confirmButton,cardField}=ctx
+  await page.getByRole('button',{name:'编辑',exact:true}).click()
+  await cardField('角色描述').fill('响应丢失但成功落盘')
+  await page.getByRole('button',{name:'修改原件',exact:true}).click()
+  await confirmButton().click()
+  await page.getByText(/网络中断.*待确认/).waitFor()
+  await cardField('角色描述').fill('另一个尚未保存的草稿')
+  await page.getByRole('button',{name:'核对上次保存',exact:true}).click()
+  await page.getByText('已核对上次保存：已修改原件',{exact:true}).waitFor()
+  assert.equal(await cardField('角色描述').inputValue(),'另一个尚未保存的草稿')
+  assert.equal(submits('resource.cardSave').length,1)
+  assert.equal(calls.filter(row=>row.method==='previewMobileCardEdit').length,1)
+  assert.equal(queries()[0].args.requestId,submits('resource.cardSave')[0].args.request.requestId)
+})
+
+test('手机人物卡编辑：另一张卡不能领取本卡回执，未编辑的数组保持原样', async t => {
+  const ctx=await mount(t,{loseKinds:new Set(['resource.cardSave'])})
+  const {page,server,calls,cardField,confirmButton,queries,submits}=ctx
+  const button=name=>page.getByRole('button',{name,exact:true})
+  const open=name=>page.locator('button.dsh-tavern-library-card').filter({hasText:name}).click()
+  await server.deps.updateCard('cards/lin.json',{alternate_greetings:['', '另一个开场'],tags:['完整,标签']})
+  await server.deps.createCard({name:'乙测试卡',description:'乙保持不变',first_mes:'乙的开场'})
+  await open('林澈')
+  await button('编辑').click()
+  await cardField('角色描述').fill('新的角色描述')
+  await button('修改原件').click()
+  await confirmButton().click()
+  await page.getByText(/网络中断.*待确认/).waitFor()
+  assert.deepEqual(submits('resource.cardSave')[0].args.request.payload.patch,{description:'新的角色描述'})
+  await button('← 返回').click()
+  await open('乙测试卡')
+  await button('核对上次保存').click()
+  await page.getByText(/待确认请求不属于这张人物卡/).waitFor()
+  assert.equal(queries().length,0)
+  await button('← 返回').click()
+  await open('林澈')
+  await button('核对上次保存').click()
+  await page.getByText(/已核对上次保存/).waitFor()
+  assert.equal(queries().length,1)
+  assert.equal(calls.filter(call=>call.method==='previewMobileCardEdit').length,1)
+  assert.deepEqual(server.cards.get('cards/lin.json').alternate_greetings,['','另一个开场'])
+  assert.deepEqual(server.cards.get('cards/lin.json').tags,['完整,标签'])
+})
+
+test('手机人物卡编辑：保存期间锁定输入，切卡后迟到回执不回填错误详情', async t => {
+  let entered,release
+  const waiting=new Promise(resolve=>{entered=resolve})
+  const gate=new Promise(resolve=>{release=resolve})
+  t.after(()=>release())
+  const ctx=await mount(t,{afterSubmit:async()=>{entered(); await gate}})
+  const {page,server,cardField,confirmButton,waitForSubmit}=ctx
+  const button=name=>page.getByRole('button',{name,exact:true})
+  const open=name=>page.locator('button.dsh-tavern-library-card').filter({hasText:name}).click()
+  await server.deps.createCard({name:'切卡目标',description:'目标保持不变',first_mes:'目标开场'})
+  await open('林澈')
+  await button('编辑').click()
+  await cardField('角色描述').fill('A卡提交内容')
+  await button('修改原件').click()
+  await confirmButton().click()
+  await waiting
+  assert.equal(await cardField('角色描述').isDisabled(),true)
+  await button('← 返回').click()
+  await open('切卡目标')
+  await cardField('角色描述').waitFor()
+  release()
+  await waitForSubmit('resource.cardSave')
+  await page.waitForFunction(()=>!document.querySelector('dialog'))
+  assert.equal(await cardField('角色描述').inputValue(),'目标保持不变')
 })
 
 test('手机世界书编辑：条目修改走持久请求，动态字段只读', async t => {
@@ -437,7 +539,7 @@ test('手机应用资源到当前游戏：预览摘要确认后下一轮生效',
   assert.deepEqual(context.unexpected(), [])
 })
 
-test('响应丢失后同一操作查询原身份恢复；不同内容先被拦截', async t => {
+test('响应丢失后待确认写阻止再保存；独立核对只查询原身份', async t => {
   const loseKinds = new Set(['resource.cardSave'])
   const context = await mount(t, { tab: 'dsh-tavern:cards', tabMeta: { cardPath: 'cards/lin.json' }, loseKinds })
   const { page, errors, submits, queries, waitForQueries, cardField } = context
@@ -452,26 +554,22 @@ test('响应丢失后同一操作查询原身份恢复；不同内容先被拦�
     assert.equal(queries().length, 0)
   })
 
-  await t.test('挂起期间的不同内容先被拦截，不创建第二个身份', async () => {
+  await t.test('挂起期间的不同内容先被拦截，不发送也不清除旧身份', async () => {
     await cardField('角色描述').fill('另一份描述')
     await page.getByRole('button', { name: '另存副本', exact: true }).click()
-    await page.getByText('已查询上次资源操作').waitFor()
-    await waitForQueries(1)
+    await page.getByText(/请先核对上次保存/).waitFor()
     assert.equal(submits('resource.cardSave').length, 1, '同类型不同内容不得重复提交或冒用结果')
-    assert.equal(queries().length, 1)
-    assert.equal(queries().at(-1).args.requestId, submits('resource.cardSave').at(-1).args.request.requestId)
+    assert.equal(queries().length, 0)
   })
 
-  await t.test('同一操作重试只查询原身份并完成恢复', async () => {
-    await cardField('角色描述').fill('副本描述 A')
-    await page.getByRole('button', { name: '另存副本', exact: true }).click()
+  await t.test('独立核对只查询原身份，后续草稿不受影响', async () => {
+    await page.getByRole('button', { name: '核对上次保存', exact: true }).click()
     await page.getByText('已另存副本：林澈 副本').waitFor()
     await waitForQueries(1)
-    // 被拦截的那次已清空原槽位：同一内容重试允许新身份，但必须复用同一份副本资源。
-    assert.equal(submits('resource.cardSave').length, 2)
-    assert.equal(submits('resource.cardSave')[0].args.request.requestId !== submits('resource.cardSave')[1].args.request.requestId, true)
-    assert.equal(submits('resource.cardSave').at(-1).result.result.idempotent, true)
+    assert.equal(submits('resource.cardSave').length, 1)
     assert.equal(queries().length, 1)
+    assert.equal(queries()[0].args.requestId,submits('resource.cardSave')[0].args.request.requestId)
+    assert.equal(await cardField('角色描述').inputValue(),'另一份描述')
   })
 
   assert.deepEqual(errors, [])

@@ -3,12 +3,30 @@ import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/p
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 
 import { createResourceMutationJournal } from '../tavern-plugin/lib/domain/resource-mutation-journal.js'
 
 async function exists(target) {
   try { await readFile(target); return true } catch (error) { if (error?.code === 'ENOENT') return false; throw error }
 }
+
+test('资源事务用原始字节核对修改版本，失败不保存连带回执', async t => {
+  const root=await mkdtemp(path.join(os.tmpdir(),'dsh-tavern-resource-cas-'))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const target=path.join(root,'card.json'),receipt=path.join(root,'receipt.json')
+  const original='{"name":"same","meta":{"identity":"original"}}'
+  const replacement='{"name":"same","meta":{"identity":"replacement"}}'
+  const expectedDigest=createHash('sha256').update(original).digest('hex')
+  await writeFile(target,replacement)
+  const journal=createResourceMutationJournal({dataRoot:root})
+  await assert.rejects(journal.run('reviewed card',async plan=>{
+    await plan.write(receipt,'{}')
+    await plan.write(target,'{"name":"changed"}',{expectedDigest,maxBytes:1024})
+  }),{code:'MOBILE_RESOURCE_STALE'})
+  assert.equal(await exists(receipt),false)
+  assert.equal(await readFile(target,'utf8'),replacement)
+})
 
 for (const failAt of [1, 2, 3]) {
   test('崩溃发生在资源图第 ' + failAt + ' 次落盘后，重启完成整个新图', async function (t) {

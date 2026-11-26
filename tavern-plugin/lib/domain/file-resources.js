@@ -203,13 +203,13 @@ export function createFileResourceStore(options = {}) {
     const normalized = normalizeResourcePath(relative)
     const target = absolute(normalized)
     return serializeWorldBookMutation(async () => {
-      if (options.expectedDigest !== undefined) {
+      if (options.expectedDigest !== undefined && !operationScope.getStore()) {
         const current = await readFile(target)
         if (createHash('sha256').update(current).digest('hex') !== options.expectedDigest) throw Object.assign(new Error('预设已变化，拒绝覆盖，请刷新后核对'), { code: 'MOBILE_RESOURCE_STALE' })
       }
       if (!operationScope.getStore()) return durableFiles.write(target, data)
       return mutations.run('edit-resource:' + normalized, async plan => {
-        await plan.write(target, data)
+        await plan.write(target, data, options)
         await stageOperationReceipt(plan, normalized)
       })
     })()
@@ -338,6 +338,13 @@ export function createFileResourceStore(options = {}) {
     try { return JSON.parse(text) } catch {
       throw new Error('人物卡 JSON 格式无效：' + normalized)
     }
+  }
+
+  async function readCardRevision(relative) {
+    const normalized = normalizeResourcePath(relative, 'card')
+    const bytes = await durableFiles.readBounded(absolute(normalized),2*1024*1024)
+    if (bytes === undefined) return null
+    return { workspace:JSON.parse(bytes.toString('utf8')), digest:createHash('sha256').update(bytes).digest('hex') }
   }
 
   async function scanFiles(folder, prefix) {
@@ -1235,5 +1242,5 @@ export function createFileResourceStore(options = {}) {
     return result
   }
 
-  return Object.freeze({ globalWorldBookSources, operationIdentity, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), changeMobileScript: serializeWorldBookMutation(changeMobileScript), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, mobileScriptForCard, mobileScriptCatalog, mobileTextScriptPaths, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
+  return Object.freeze({ globalWorldBookSources, operationIdentity, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), changeMobileScript: serializeWorldBookMutation(changeMobileScript), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, mobileScriptForCard, mobileScriptCatalog, mobileTextScriptPaths, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardRevision, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
 }

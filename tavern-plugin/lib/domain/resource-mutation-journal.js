@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readdir, stat, utimes } from 'node:fs/promises'
 import path from 'node:path'
 import { createDurableFilePromotion } from '../durable-file-promotion.js'
@@ -82,10 +82,10 @@ export function createResourceMutationJournal(options = {}) {
     await recover()
     const desired = new Map()
 
-    async function remember(target) {
+    async function remember(target, maxBytes) {
       const key = path.resolve(target)
       if (!desired.has(key)) {
-        const current = await files.read(key)
+        const current = maxBytes === undefined ? await files.read(key) : await files.readBounded(key,maxBytes)
         const info = current === undefined ? null : await stat(key)
         const beforeTimes = info ? { atimeMs: info.atimeMs, mtimeMs: info.mtimeMs } : null
         desired.set(key, { before: current, after: current, beforeTimes, afterTimes: null })
@@ -94,7 +94,13 @@ export function createResourceMutationJournal(options = {}) {
     }
 
     const plan = Object.freeze({
-      async write(target, value) { const state = await remember(target); state.after = Buffer.isBuffer(value) ? value : Buffer.from(String(value), 'utf8'); state.afterTimes = null },
+      async write(target, value, { expectedDigest, maxBytes } = {}) {
+        const state = await remember(target,maxBytes)
+        if (expectedDigest !== undefined && (state.before === undefined ||
+            createHash('sha256').update(state.before).digest('hex') !== expectedDigest))
+          throw Object.assign(new Error('资源原件已变化，拒绝覆盖'), {code:'MOBILE_RESOURCE_STALE'})
+        state.after = Buffer.isBuffer(value) ? value : Buffer.from(String(value), 'utf8'); state.afterTimes = null
+      },
       async remove(target) {
         const paths = await filePaths(path.resolve(target))
         if (paths.length === 0) { const current = await remember(target); current.after = null; return }

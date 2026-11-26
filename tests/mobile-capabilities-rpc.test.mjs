@@ -473,6 +473,52 @@ test('real phone resource RPC prepares edited copy before publication and preser
 
 `))
 
+test('phone original card preview is exact, read-only and refuses a changed baseline', () => profile(`
+ const card=(await host.rpc('importCard',{payload:payload('reviewed-original',{name:'原名',description:'前'.repeat(90)+'旧尾部',first_mes:'开场不变'})})).card;
+ const workFile=join(data,'resources',card.path);
+ const before=await readFile(workFile,'utf8');
+ const importedOriginal=join(data,'originals',card.path);
+ const originalBytes=await readFile(importedOriginal,'utf8');
+ const input={path:card.path,base:{name:'原名',description:'前'.repeat(90)+'旧尾部'},patch:{name:'  新名  ',description:'前'.repeat(90)+'新尾部'}};
+ const preview=await host.rpc('previewMobileCardEdit',input);
+ assert.deepEqual(preview.changes,{
+  description:{before:input.base.description,after:input.patch.description},
+  name:{before:'原名',after:'新名'}
+ });
+ assert.deepEqual(preview.patch,{name:'新名',description:input.patch.description});
+ assert.equal(await readFile(workFile,'utf8'),before);
+ assert.equal(preview.version,0);
+ await assert.rejects(host.rpc('previewMobileCardEdit',{...input,base:{...input.base,description:'过期之前'}}),/MOBILE_RESOURCE_STALE/);
+ await assert.rejects(host.rpc('previewMobileCardEdit',{...input,patch:{...input.patch,extensions:{}}}),/MOBILE_RESOURCE_INVALID/);
+ const submit=(requestId,view,payload={})=>host.rpc('submitMobileResourceEdit',{request:{requestId,kind:'resource.cardSave',
+  target:{version:view.version},payload:{mode:'original',sourcePath:card.path,expectedDigest:view.digest,patch:view.patch,reviewTicket:view.reviewTicket,...payload}}});
+ await assert.rejects(submit('missing-proof',preview,{reviewTicket:undefined}),/MOBILE_RESOURCE_CARD_REVIEW_REQUIRED/);
+ await assert.rejects(submit('changed-proof',preview,{patch:{description:'未审核补丁'}}),/MOBILE_RESOURCE_CARD_REVIEW_REQUIRED/);
+ await assert.rejects(submit('wrong-path-proof',preview,{sourcePath:'cards/other.json'}),/MOBILE_RESOURCE_CARD_REVIEW_REQUIRED/);
+ const replacement=JSON.parse(before);
+ replacement.meta.id='same-display-different-card-identity';
+ await writeFile(workFile,JSON.stringify(replacement));
+ await assert.rejects(submit('replaced-work-file',preview),/工作文件已变化/);
+ assert.equal((await host.rpc('queryMobileResourceEdit',{requestId:'replaced-work-file'})).errorCode,'MOBILE_RESOURCE_STALE');
+ assert.equal(await readFile(workFile,'utf8'),JSON.stringify(replacement));
+ await writeFile(workFile,before);
+ const fresh=await host.rpc('previewMobileCardEdit',input);
+ const result=await submit('reviewed-original-save',fresh);
+ assert.deepEqual(await submit('reviewed-original-save',fresh),result);
+ assert.equal(result.result.card.description,input.patch.description);
+ assert.equal(result.result.card.name,'新名');
+ assert.equal(result.result.card.first_mes,'开场不变');
+ assert.equal(await readFile(importedOriginal,'utf8'),originalBytes);
+ await assert.rejects(host.rpc('previewMobileCardEdit',input),/MOBILE_RESOURCE_STALE/);
+ const legacy='{"name":"尚未读取的旧卡","description":"旧内容"}';
+ const legacyFile=join(data,'resources','cards','raw-edit-fixture.json');
+ await writeFile(legacyFile,legacy);
+ await assert.rejects(host.rpc('previewMobileCardEdit',{
+  path:'cards/raw-edit-fixture.json',base:{description:'旧内容'},patch:{description:'不应物化'}
+ }),/重新打开原卡/);
+ assert.equal(await readFile(legacyFile,'utf8'),legacy);
+`));
+
 test('phone card management uses durable reviewed transactions and optional chat removal', () => profile(`
   const source = payload('manage-card',{name:'管理角色',first_mes:'你好',extensions:{}});
   const imported = (await host.rpc('importCard',{payload:source})).card;

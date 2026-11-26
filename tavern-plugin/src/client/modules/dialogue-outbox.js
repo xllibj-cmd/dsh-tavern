@@ -125,7 +125,12 @@ function createDialogueOutbox({ read, write, send, query, id, canResumePlanned }
         });
     }
     function restore() { return enqueue(load); }
-    function recover() { return enqueue(async function () { return lookup(await load()); }); }
+    function recover(expectedRequestId) {
+        return enqueue(async function () {
+            const record = await load();
+            return record && (!expectedRequestId || record.requestId === expectedRequestId) ? lookup(record) : null;
+        });
+    }
     return { submit, restore, recover, retry: recover, resubmitOriginal };
 }
 

@@ -1467,7 +1467,12 @@ window.__ModuleLoader__.load({
                 });
             }
             function restore() { return enqueue(load); }
-            function recover() { return enqueue(async function () { return lookup(await load()); }); }
+            function recover(expectedRequestId) {
+                return enqueue(async function () {
+                    const record = await load();
+                    return record && (!expectedRequestId || record.requestId === expectedRequestId) ? lookup(record) : null;
+                });
+            }
             return { submit, restore, recover, retry: recover, resubmitOriginal };
         }
         // Each request owns a distinct key: another tab cannot overwrite its identity.
@@ -19035,6 +19040,7 @@ function MobileSystemPromptSidebarTab() {
 			const command = tavernMobileResourceClean({ sessionId: plan.owner, kind: plan.kind, target: plan.target, payload: plan.payload });
 			const pending = await box.restore();
 			if (pending) {
+				if (plan.requireNoPending) throw new Error("有资源保存待确认。请先核对上次保存，未提交本次草稿。");
 				const recovered = await box.recover();
 				const record = recovered && recovered.mobileResource;
 				if (!record || record.status !== "completed") throw tavernMobileResourceError(record, "上次资源操作待确认；已查询原请求。");
@@ -19071,9 +19077,12 @@ function MobileSystemPromptSidebarTab() {
 			const box = tavernMobileResourceOutbox(intent.owner);
 			const pending = await box.restore();
 			if (!pending) return null;
+			if (intent.kind === "resource.cardSave" && (pending.kind !== intent.kind ||
+				pending.payload.sourcePath !== intent.payload.sourcePath))
+				throw new Error("待确认请求不属于这张人物卡，请回到发起操作的位置核对。");
 			const clientContext = box.getClientContext();
 			let response;
-			try { response = await box.recover(); }
+			try { response = await box.recover(intent.kind === "resource.cardSave" ? pending.requestId : undefined); }
 			catch (error) { throw Object.assign(tavernMobileResourceError(null, "上次资源操作待确认；查询未完成，请重试。"), { cause: error }); }
 			const record = response?.mobileResource;
 			if (!record || record.status !== "completed") throw tavernMobileResourceError(record, "上次资源操作待确认；已查询原请求。");
@@ -19082,7 +19091,8 @@ function MobileSystemPromptSidebarTab() {
 				? tavernMobileResourceStable(pending.payload.operation) === tavernMobileResourceStable(tavernMobileResourceClean(expected.operation))
 				: intent.kind === "resource.cardRename"
 					? pending.payload.path === expected.path && pending.payload.name === expected.name
-					: expected.paths.includes(pending.payload.path));
+					: intent.kind === "resource.cardSave" ? pending.payload.sourcePath === expected.sourcePath
+						: expected.paths.includes(pending.payload.path));
 			if (!matches) throw Object.assign(new Error("已查询上次资源操作；请核对其结果后，再重试当前操作。草稿未发送。"), { code: "MOBILE_RESOURCE_CONFLICT" });
 			return Object.assign({}, record, { clientContext });
 		};
@@ -19297,6 +19307,11 @@ function MobileSystemPromptSidebarTab() {
 
 			const [cards, setCards] = React.useState([]);
 			const [selectedPath, setSelectedPath] = React.useState("");
+			const cardSelection = React.useRef({ path:"" });
+			function selectCardPath(path) {
+				if (cardSelection.current.path !== path) cardSelection.current = { path };
+				setSelectedPath(path);
+			}
 			const [creating, setCreating] = React.useState(false);
 			const [card, setCard] = React.useState(null);
 			const [loading, setLoading] = React.useState(false);
@@ -19318,11 +19333,12 @@ function MobileSystemPromptSidebarTab() {
 				return rpcWithTimeout("listCards", {}).then(function (result) { setCards(result.cards || []); setError(""); return result.cards || []; }, function (err) { if (visibleRef.current) setError(String(err && err.message || err)); return []; });
 			}
 			function loadCard(path) {
-				if (!path) { setSelectedPath(""); setCard(null); setLoading(false); return Promise.resolve(); }
+				if (!path) { selectCardPath(""); setCard(null); setLoading(false); return Promise.resolve(); }
+				selectCardPath(path);
 				return refreshModule.current.load(path, function () {
 					const request = ++cardRequest.current;
 					if (path !== selectedPath) setCard(null);
-					setSelectedPath(path); setLoading(true); setError("");
+					setLoading(true); setError("");
 					return rpcWithTimeout("getCard", { path: path }).then(function (result) {
 						if (request !== cardRequest.current) return;
 						const next = result.card || null;
@@ -19339,8 +19355,8 @@ function MobileSystemPromptSidebarTab() {
 				function onData(event) {
 					if (!tavernDataChangeAffects(event, ["cards"], "cards")) return;
 					refreshCards().then(function (items) {
-						if (!selectedPath) return;
-						if (!items.some(function (item) { return item.path === selectedPath; })) { setSelectedPath(""); setCard(null); return; }
+						if (!selectedPath || cardSelection.current.path !== selectedPath) return;
+						if (!items.some(function (item) { return item.path === selectedPath; })) { selectCardPath(""); setCard(null); return; }
 						loadCard(selectedPath);
 					});
 				}
@@ -19361,7 +19377,7 @@ function MobileSystemPromptSidebarTab() {
 			}, [requestedPath, selectedPath, props.visible]);
 			function clearCard() {
 				cardRequest.current += 1;
-				setSelectedPath("");
+				selectCardPath("");
 				setCard(null);
 				setLoading(false);
 				props.ctx.betterSidebar.updateTab(props.tab.id, { meta: null });
@@ -19437,7 +19453,7 @@ function MobileSystemPromptSidebarTab() {
 						announceTavernChatsRemoved(chatRemoval.sessionIds);
 						if (chatRemoval.notice.indexOf("失败") >= 0) setError(chatRemoval.notice);
 					}
-					setSelectedPath(""); setCard(null); await refreshCards(); notifyTavernDataChanged(["cards", "sessions"], "cards");
+					selectCardPath(""); setCard(null); await refreshCards(); notifyTavernDataChanged(["cards", "sessions"], "cards");
 				}
 				catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
@@ -19479,8 +19495,14 @@ function MobileSystemPromptSidebarTab() {
 					await refreshCards();
 				} });
 			if (selectedPath) {
+				const selection = cardSelection.current;
+				function acceptSavedCard(saved) {
+					if (selection === cardSelection.current && selection.path === selectedPath)
+						setCard(Object.assign({}, saved, { path:selectedPath }));
+					void refreshCards();
+				}
 				if (!card) return h("div", { className: "dsh-tavern-library dsh-tavern-card-library" }, h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: clearCard }, "← 返回人物卡库")), loading ? h("div", { className: "dsh-tavern-empty" }, "正在读取人物卡…") : error ? h("div", { className: "dsh-tavern-dock-error" }, error, h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")) : h("div", { className: "dsh-tavern-empty" }, "人物卡读取失败", h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")));
-				return h(React.Fragment, null, error ? h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error) : null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { key: selectedPath, view: { card: card }, library: true, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportArchive: TAVERN_HARMONY_BASIC ? exportStaticCardArchive : null, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); }, onCopied: async function (result) { await refreshCards(); } }));
+				return h(React.Fragment, null, error ? h("div", { role: "alert", className: "dsh-tavern-dock-error" }, error) : null, h(TavernCardPluginsBox, { path: selectedPath }), h(CardFieldsPanel, { key: selectedPath, view: { card: card }, library: true, visible:props.visible, sessionId: props.scope.sessionId, organizationSettings: organization.detailSettings(cards.find(item => item.path === selectedPath)), busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onExport: exportCardFile, onExportArchive: TAVERN_HARMONY_BASIC ? exportStaticCardArchive : null, onExportCharx: exportCardCharx, onDelete: deleteCardFile, onSaved:acceptSavedCard, onCopied: async function (result) { await refreshCards(); } }));
 			}
 			const visible = organization.visible;
 			// "@" quotes a card into the card workspace conversation; only there does it mean anything.
@@ -19518,7 +19540,12 @@ function MobileSystemPromptSidebarTab() {
 					result.fieldPath && h("code", null, result.fieldPath)));
 		}
 		function CardFieldsPanel(props) {
-            const askConfirm = useTavernConfirm(props.sessionId || props.scope?.sessionId);
+            const askConfirm = useTavernConfirm((props.sessionId || "")+":"+props.view.card.path+":"+(props.visible !== false));
+			const editActive = React.useRef(true);
+			React.useLayoutEffect(() => {
+				editActive.current = props.visible !== false;
+				return () => { editActive.current = false; };
+			}, [props.visible]);
 			const [draft, setDraft] = React.useState({});
 			const [busy, setBusy] = React.useState(false);
 			const [error, setError] = usePersistentError("人物卡详情");
@@ -19545,11 +19572,10 @@ function MobileSystemPromptSidebarTab() {
 			// v27 手机资源编辑：harmonyos-basic 下字段默认只读，编辑走持久资源命令。
 			const phoneMode = typeof TAVERN_HARMONY_BASIC !== "undefined" && TAVERN_HARMONY_BASIC;
 			const [mobileEditing, setMobileEditing] = React.useState(false);
+			const editBase = React.useRef(null);
 			const [mobileBusy, setMobileBusy] = React.useState(false);
 			const [mobileNotice, setMobileNotice] = React.useState("");
 			const [applyBusy, setApplyBusy] = React.useState(false);
-			// expectedDigest 绑定用户看到的那份卡：页面读取时的版本，而不是点击保存时的。
-			const [mobileVersion, setMobileVersion] = React.useState(null);
 			function call(method, args) { return rpc(method, args); }
 			function worldBookChoiceValue(item) {
 				if (!item) return "";
@@ -19645,14 +19671,21 @@ function MobileSystemPromptSidebarTab() {
 				worldBookCatalogRequestRef.current = request;
 				return request;
 			}
-			React.useEffect(function () {
-				const card = props.view.card;
-				setDraft({
+			function draftFromCard(card) {
+				return {
 					name: card.name || "", tags: (card.tags || []).join(", "), description: card.description || "", personality: card.personality || "", scenario: card.scenario || "",
 					first_mes: card.first_mes || "", alternate_greetings: (card.alternate_greetings || []).join("\n---\n"), mes_example: card.mes_example || "", system_prompt: card.system_prompt || "",
 					post_history_instructions: card.post_history_instructions || "", creator_notes: card.creator_notes || ""
-				});
-			}, [props.view.card]);
+				};
+			}
+			React.useEffect(function () {
+				if (!phoneMode || !mobileEditing) setDraft(draftFromCard(props.view.card));
+			}, [props.view.card, mobileEditing, phoneMode]);
+			function beginMobileEdit() {
+				editBase.current = props.view.card;
+				setDraft(draftFromCard(editBase.current));
+				setMobileEditing(true);
+			}
 			React.useEffect(function () {
 				setAvailableResources([]); setScriptCatalogLoaded(false); setScriptCatalogLoading(false);
 				setAvailableWorldBooks([]); setWorldBookCatalogLoaded(false); setWorldBookCatalogLoading(false);
@@ -19660,12 +19693,6 @@ function MobileSystemPromptSidebarTab() {
 				loadScript();
 				loadWorldBookBinding();
 			}, [cardPath]);
-			React.useEffect(function () {
-				if (!phoneMode || !cardPath) return;
-				let active = true;
-				tavernMobileCardVersion(cardPath).then(function (version) { if (active) setMobileVersion(version); }, function () { if (active) setMobileVersion(null); });
-				return function () { active = false; };
-			}, [cardPath, phoneMode]);
 			React.useEffect(function () {
 				function onWorldBookDataChanged(event) {
 					if (!tavernDataChangeAffects(event, ["worldbooks", "cards"])) return;
@@ -19680,21 +19707,24 @@ function MobileSystemPromptSidebarTab() {
 			function field(name, value) { setDraft(Object.assign({}, draft, { [name]: value })); }
 			const CARD_FIELD_LABELS = { name: "角色名称", description: "角色描述", personality: "性格", scenario: "场景设定", first_mes: "开场白", alternate_greetings: "备选开场白", mes_example: "对话示例", system_prompt: "系统提示", post_history_instructions: "历史后指令", creator_notes: "创作者备注", tags: "标签" };
 			function draftPatch() {
+				const source = (phoneMode && mobileEditing ? editBase.current : props.view.card) || {};
+				const fields = phoneMode && mobileEditing ? draftFromCard(source) : null;
 				const next = Object.assign({}, draft, { tags: draft.tags.split(/[,，]/).map(function (x) { return x.trim(); }).filter(Boolean), alternate_greetings: draft.alternate_greetings.split(/\n---+\n/).map(function (x) { return x.trim(); }).filter(Boolean) });
-				const source = props.view.card || {};
 				const baseline = {
 					name: source.name || "", tags: source.tags || [], description: source.description || "", personality: source.personality || "", scenario: source.scenario || "",
 					first_mes: source.first_mes || "", alternate_greetings: source.alternate_greetings || [], mes_example: source.mes_example || "", system_prompt: source.system_prompt || "",
 					post_history_instructions: source.post_history_instructions || "", creator_notes: source.creator_notes || ""
 				};
 				const patch = {};
-				Object.keys(next).forEach(function (key) { if (JSON.stringify(next[key]) !== JSON.stringify(baseline[key])) patch[key] = next[key]; });
+				Object.keys(next).forEach(function (key) {
+					if ((!fields || draft[key] !== fields[key]) && JSON.stringify(next[key]) !== JSON.stringify(baseline[key])) patch[key] = next[key];
+				});
 				return patch;
 			}
-			function cardDiffLines(patch) {
-				const source = props.view.card || {};
-				const brief = value => { const flat = JSON.stringify(value === undefined ? "" : value) || '""'; return flat.length > 60 ? flat.slice(0, 60) + "…" : flat; };
-				return Object.keys(patch).map(function (key) { return "· " + (CARD_FIELD_LABELS[key] || key) + "：" + brief(source[key]) + " → " + brief(patch[key]); });
+			function cardDiffLines(changes) {
+				const show = value => Array.isArray(value) ? JSON.stringify(value, null, 2) : value || "（空）";
+				return Object.entries(changes).map(([key, change]) =>
+					"【" + CARD_FIELD_LABELS[key] + "】\n修改前：\n" + show(change.before) + "\n修改后：\n" + show(change.after));
 			}
 			async function save() {
 				setBusy(true); setError("");
@@ -19705,30 +19735,63 @@ function MobileSystemPromptSidebarTab() {
 					notifyTavernDataChanged(["cards", "sessions"], "cards");
 				} catch (err) { setError(String(err && err.message || err)); } finally { setBusy(false); }
 			}
-			// 手机端保存：另存副本为默认；修改原件必须先核对差异摘要。冲突时草稿原样保留。
-			async function mobileSave(mode) {
+			async function acceptMobileCardSave(record, recovered) {
+				const mode = record.result.mode;
+				if (!recovered) setMobileEditing(false);
+				setMobileNotice((recovered ? "已核对上次保存：" : "") + (mode === "copy"
+					? "已另存副本：" + (String(record.result.path || "").split("/").pop() || record.result.name || "") : "已修改原件"));
+				if (mode === "copy" && record.result.path && props.onCopied) await props.onCopied(record.result);
+				else if (record.result.card) props.onSaved(record.result.card);
+				notifyTavernDataChanged(["cards", "sessions"], "mobile-resource");
+			}
+			async function queryMobileCardSave() {
+				const record = await tavernSubmitMobileResource.recover({ owner:"resources", kind:"resource.cardSave",
+					payload:{sourcePath:cardPath} });
+				if (record) await acceptMobileCardSave(record, true);
+				return record;
+			}
+			async function checkMobileCardSave() {
 				if (mobileBusy) return;
 				setMobileBusy(true); setError(""); setMobileNotice("");
 				try {
+					if (!await queryMobileCardSave()) setMobileNotice("当前没有待确认的人物卡保存。");
+				} catch (err) { setError(String(err?.message || err)); }
+				finally { setMobileBusy(false); }
+			}
+			// 手机端保存：另存副本为默认；修改原件必须先核对完整前后值。
+			async function mobileSave(mode) {
+				if (mobileBusy) return;
+				setMobileBusy(true); setError(""); setMobileNotice("");
+				let submitting = false;
+				try {
+					if (await tavernMobileResourceOutbox("resources").restore()) {
+						setMobileNotice("有资源保存待确认。请先核对上次保存，未提交本次草稿。"); return;
+					}
 					const patch = draftPatch();
 					if (!Object.keys(patch).length) { setMobileNotice("没有需要保存的修改"); return; }
-					if (mode === "original" && !await askConfirm("确认修改原件？\n\n" + cardDiffLines(patch).join("\n") + "\n\n若原件已被其他端修改，本次保存会冲突；你的草稿会保留。")) return;
-					let version = mobileVersion;
-					if (!version) { setError("正在读取人物卡版本，请稍后重试"); return; }
-                    const latest = await tavernMobileCardVersion(cardPath);
-                    if (latest.digest !== version.digest) throw new Error("人物卡已被修改，请刷新核对；草稿已保留");
-                    version = { ...version, version: latest.version };
-					const record = await tavernSubmitMobileResource({ owner: "resources", kind: "resource.cardSave", target: { version: version.version },
-						payload: { mode: mode, sourcePath: cardPath, expectedDigest: version.digest, patch: patch } });
-					setMobileEditing(false);
-					setMobileNotice(mode === "copy" ? "已另存副本：" + (String(record.result.path || "").split("/").pop() || record.result.name || "") : "已修改原件");
-					if (mode === "copy" && record.result.path && props.onCopied) await props.onCopied(record.result);
-					else if (record.result.card) props.onSaved(record.result.card);
-					notifyTavernDataChanged(["cards", "sessions"], "mobile-resource");
+					const base = Object.fromEntries(Object.keys(patch).map(key => [key, editBase.current?.[key] ??
+						(key === "tags" || key === "alternate_greetings" ? [] : "")]));
+					const preview = await call("previewMobileCardEdit", { path:cardPath, base, patch, mode });
+					if (!editActive.current) return;
+					if (!Object.keys(preview.changes).length) { setMobileNotice("没有需要保存的修改"); return; }
+					if (mode === "original") {
+						if (!await askConfirm("确认修改原件？\n\n" + cardDiffLines(preview.changes).join("\n\n") +
+							"\n\n仅提交这次核对的修改。原卡变更时会拒绝覆盖，草稿保留。")) return;
+					}
+					submitting = true;
+					const record = await tavernSubmitMobileResource({ owner:"resources",kind:"resource.cardSave",requireNoPending:true,
+						target:{version:preview.version}, payload:{mode,sourcePath:cardPath,expectedDigest:preview.digest,patch:preview.patch,
+							...(mode === "original" ? {reviewTicket:preview.reviewTicket} : {})} });
+					await acceptMobileCardSave(record, false);
 				} catch (err) {
 					// 传输中断会被全局错误中心过滤；用可见状态告诉用户操作待确认。
 					const message = String(err && err.message || err);
-					if (/failed to fetch|networkerror|load failed/i.test(message)) setMobileNotice("网络中断，操作已提交但结果待确认；再次点击同一操作会先查询原请求。");
+					if (/failed to fetch|networkerror|load failed/i.test(message)) setMobileNotice(submitting
+						? "网络中断，操作已提交但结果待确认；请核对上次保存。"
+						: "网络中断，尚未提交保存。草稿已保留，可以重新预览。");
+					else if (err?.code === "MOBILE_RESOURCE_STALE" || message.includes("MOBILE_RESOURCE_STALE")) setError("人物卡已被修改；请重新打开原卡核对。草稿已保留，可先复制。");
+					else if (err?.code === "MOBILE_RESOURCE_REVIEW_LIMIT") setError("完整差异过长，未提交。若只修改一个字段也超限，请用桌面版编辑该字段。");
+					else if (err?.code === "MOBILE_RESOURCE_CARD_REVIEW_REQUIRED") setError("差异确认已失效，未保存。请重新核对。");
 					else setError(message);
 				}
 				finally { setMobileBusy(false); }
@@ -19829,7 +19892,7 @@ function MobileSystemPromptSidebarTab() {
 			function F(name, label, large) {
 				const value = draft[name] || "";
 				const empty = !String(value).trim();
-				const locked = phoneMode && !mobileEditing;
+				const locked = phoneMode && (!mobileEditing || mobileBusy);
 				return React.createElement("div", { className: "dsh-tavern-card-field" + (empty ? " is-empty" : "") },
 					React.createElement("label", null, label),
 					name === "name" || name === "tags"
@@ -19980,12 +20043,13 @@ function MobileSystemPromptSidebarTab() {
 					h("div", { className: "dsh-tavern-card-save" },
 						phoneMode ? h(React.Fragment, null,
 							!mobileEditing
-								? h("button", { className: "dsh-card-primary", onClick: function () { setMobileEditing(true); } }, "编辑")
+								? h("button", { className: "dsh-card-primary", onClick: beginMobileEdit }, "编辑")
 								: h(React.Fragment, null,
 									h("button", { className: "dsh-card-primary", disabled: busy || mobileBusy, onClick: function () { mobileSave("copy"); } }, mobileBusy ? "保存中…" : "另存副本"),
 									h("button", { className: "dsh-tavern-btn", disabled: busy || mobileBusy, onClick: function () { mobileSave("original"); } }, "修改原件"),
 									h("button", { className: "dsh-tavern-btn", disabled: busy || mobileBusy, onClick: function () { setMobileEditing(false); } }, "取消")))
 						: h("button", { className: "dsh-card-primary", disabled: busy, onClick: save }, busy ? "保存中…" : "保存字段"),
+						phoneMode ? h("button", { className: "dsh-tavern-btn", disabled: busy || mobileBusy, onClick: checkMobileCardSave }, "核对上次保存") : null,
 						phoneMode && props.sessionId ? h("button", { className: "dsh-tavern-btn", disabled: applyBusy, onClick: applyToGame }, applyBusy ? "正在应用…" : "应用到当前游戏") : null)
 				)
 			);

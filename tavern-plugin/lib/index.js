@@ -1014,9 +1014,7 @@ export async function apply(ctx, config = {}) {
       return cardPreparation.migrate({ working, payload })
     })
   }
-  async function readCard(cardPath) {
-    const normalized = str(cardPath) === '' ? '' : normalizeResourcePath(cardPath, 'card')
-    const workspace = await readCardWorkspace(normalized)
+  function projectResourceCard(workspace, normalized) {
     const card = workspace === undefined ? undefined : cardPreparation.project(workspace)
     if (card !== undefined) {
       card.path = normalized
@@ -1024,6 +1022,10 @@ export async function apply(ctx, config = {}) {
       card.extensions = structuredClone(raw.extensions || {})
     }
     return card
+  }
+  async function readCard(cardPath) {
+    const normalized = str(cardPath) === '' ? '' : normalizeResourcePath(cardPath, 'card')
+    return projectResourceCard(await readCardWorkspace(normalized), normalized)
   }
   async function readCardExtensions(cardPath, chat) {
     const workspace = chat?.cardDefinitionSnapshot || await readCardWorkspace(cardPath)
@@ -3383,7 +3385,15 @@ export async function apply(ctx, config = {}) {
       return { mode: request.payload.mode, source, worldBook, created: request.payload.mode === 'copy', recovered: true }
     }, true),
     readCard: async cardPath => await readCard(cardPath),
-    updateCard: (cardPath, patch) => updateCard(cardPath, patch),
+    previewCardChange: async (cardPath, patch) => {
+      const checked = await fileResources.readCardRevision(cardPath)
+      const workspace = checked?.workspace
+      if (!cardPreparation.isWorkspace(workspace)) throw Object.assign(new Error('请先从人物卡库重新打开原卡'), {code:'MOBILE_RESOURCE_TARGET'})
+      const source = projectResourceCard(workspace,cardPath)
+      const after = cardPreparation.update({ kind:'card',card:workspace,patch }).view
+      return { source, after, workingDigest:checked.digest }
+    },
+    updateCard: (cardPath, patch, expectedWorkingDigest) => updateCard(cardPath, patch, undefined, undefined, expectedWorkingDigest),
     changeScript: async payload => {
       try {
         if (payload.action === 'importAndBind') mobileCapabilities.assertContent(payload.text)
@@ -5419,7 +5429,7 @@ export async function apply(ctx, config = {}) {
         'listMobileForkTargets','prepareMobileFork','commitMobileFork','queryMobileFork','recoverMobileFork',
         'getStorageMigration','migrateStorage',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
-        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'getMobileCardCompatibility', 'previewMobileCardArchive', 'prepareMobileCardArchiveExport', 'getMobileScriptLibrary', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
+        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'previewMobileCardEdit', 'getMobileCardCompatibility', 'previewMobileCardArchive', 'prepareMobileCardArchiveExport', 'getMobileScriptLibrary', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit', 'generateMobileCardDraft', 'listMobileCreationReferences', 'previewMobileCreationReferences',
         'getConversationBackgroundModel', 'getConversationGenerationSettings', 'getMobileGenerationModelDetails', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
@@ -6320,6 +6330,10 @@ export async function apply(ctx, config = {}) {
       case 'getMobileCardVersion': {
         if (!mobileResourceEdits) throw new Error('手机资源版本读取不可用')
         return await mobileResourceEdits.cardVersion(str(args?.path))
+      }
+      case 'previewMobileCardEdit': {
+        if (!mobileResourceEdits) throw new Error('手机人物卡差异预览不可用')
+        return await mobileResourceEdits.previewCardEdit(args)
       }
       case 'getMobilePresetVersion': {
         if (!mobileResourceEdits) throw new Error('手机预设版本读取不可用')

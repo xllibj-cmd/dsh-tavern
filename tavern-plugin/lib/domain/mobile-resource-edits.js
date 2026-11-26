@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createMobileCapabilities } from './mobile-capabilities.js'
 import { updateWorldBookDocument, WORLD_BOOK_PATCH_FIELDS } from './worldbook-resource.js'
 import { inspectMobilePreset } from './mobile-preset-resources.js'
@@ -168,10 +168,12 @@ function requestOf(raw) {
   keys(payload.fields, ['name','description','first_mes'])
   payload.fields = cardPatchOf(payload.fields)
  } else if (kind === 'resource.cardSave') {
-  keys(payload, ['mode','sourcePath','expectedDigest','patch'])
+  keys(payload, ['mode','sourcePath','expectedDigest','patch','reviewTicket'])
   if (!['copy','original'].includes(payload.mode)) invalid()
   payload.sourcePath = resourcePath(payload.sourcePath); payload.expectedDigest = digest(payload.expectedDigest)
   payload.patch = cardPatchOf(payload.patch ?? {})
+  if (payload.reviewTicket !== undefined && (payload.mode !== 'original' ||
+      typeof payload.reviewTicket !== 'string' || !/^[0-9a-f-]{36}$/.test(payload.reviewTicket))) invalid()
  } else if (kind === 'resource.worldbookSave') {
   keys(payload, ['mode','source','expectedDigest','update'])
   if (!['copy','original'].includes(payload.mode)) invalid()
@@ -265,7 +267,7 @@ function bookEntryChanges(before, after) {
  * same atomic update, library journals persist operation intent separately; interrupted effects require reconciliation).
  * Digests bind the reviewed resource and the reviewed game target; a stale target
  * never silently merges. No body text is ever globally searched or replaced. */
-export function createMobileResourceEdits({ store, readCard, updateCard, importCard, createCard, importCardArchive, changeScript, readWorldBook, updateWorldBook, importWorldBook,
+export function createMobileResourceEdits({ store, readCard, previewCardChange, updateCard, importCard, createCard, importCardArchive, changeScript, readWorldBook, updateWorldBook, importWorldBook,
  readPreset, writePreset, importPreset, preparePresetEdit, readPresetUpload,
  chatForSession, updateChat, libraryEffect = (_plan, work) => work(), recoverLibraryEffect = async () => null, synchronize = async () => {}, exclusive = async (_owner, work) => work(), applyCardReplacement, cardManagement = null, now = Date.now }) {
  for (const name of ['readJson','writeJson','updateJson']) {
@@ -278,6 +280,8 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
   if (typeof cardManagement[name] !== 'function') throw Object.assign(new Error('缺少手机资源编辑依赖: cardManagement.' + name), { code: 'MOBILE_RESOURCE_DEPS' })
  }
  const live = new Map()
+ const cardReviews = new Map()
+ const purgeCardReviews = () => { for (const [id,review] of cardReviews) if (review.expiry <= now()) cardReviews.delete(id) }
  let closed = false, closing
  const assertOpen = () => { if (closed) throw error('MOBILE_RESOURCE_CLOSED') }
  async function load(owner) {
@@ -300,7 +304,16 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
   return found
  }
  async function cardSave(plan) {
-  const { mode, sourcePath, expectedDigest, patch } = plan.request.payload
+  const { mode, sourcePath, expectedDigest, patch, reviewTicket } = plan.request.payload
+  if (mode === 'original' && previewCardChange) {
+   purgeCardReviews()
+   const review = cardReviews.get(reviewTicket)
+   if (!review || review.proof !== digestOf({path:sourcePath,digest:expectedDigest,patch,version:plan.request.target.version}))
+    throw error('MOBILE_RESOURCE_CARD_REVIEW_REQUIRED')
+   cardReviews.delete(reviewTicket)
+   const change = await updateCard(sourcePath,patch,review.workingDigest)
+   return { mode, path:sourcePath, created:false, name:change?.card?.name || review.name, card:change?.card ?? null, changed:change?.changed !== false }
+  }
   const source = await readCard(sourcePath)
   if (source === undefined || source === null) throw error('MOBILE_RESOURCE_TARGET')
   capabilities.assertContent({ ...source, ...patch })
@@ -612,6 +625,44 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
   if (card === undefined || card === null) throw Object.assign(new Error('人物卡不存在: ' + path), { code: 'MOBILE_RESOURCE_TARGET' })
   return { kind: 'card', path: card.path || String(path), name: card.name || '', digest: digestOfCard(card), version: versionOf(await load('resources')) }
  }
+ async function previewCardEdit(raw) {
+  assertOpen()
+  if (!previewCardChange) throw error('MOBILE_RESOURCE_DEPS')
+  keys(raw,['path','base','patch','mode'])
+  if (raw.mode !== undefined && !['original','copy'].includes(raw.mode)) invalid()
+  const path = resourcePath(raw.path)
+  if (!/^cards\/[^/]+\.json$/i.test(path)) invalid()
+  const patch = cardPatchOf(raw.patch)
+  const fields = Object.keys(patch)
+  keys(raw.base,fields)
+  if (JSON.stringify({base:raw.base,patch}).length > 240000 ||
+      Object.values(raw.base).some(value => typeof value === 'string' && value.length > 200000))
+   throw error('MOBILE_RESOURCE_REVIEW_LIMIT')
+  const base = json(raw.base)
+  if (!fields.length || Object.keys(base).length !== fields.length) invalid()
+  const {source,after,workingDigest} = await previewCardChange(path,patch)
+  digest(workingDigest)
+  const value = (card,field) => card[field] ?? (field === 'tags' || field === 'alternate_greetings' ? [] : '')
+  if (fields.some(field => stable(base[field]) !== stable(value(source,field)))) throw error('MOBILE_RESOURCE_STALE')
+  capabilities.assertContent({ ...source, ...patch })
+  const changes = {}
+  for (const field of fields) {
+   const before = value(source,field), next = value(after,field)
+   if (stable(before) === stable(next)) delete patch[field]
+   else changes[field] = { before, after:next }
+  }
+  const result = { changes, patch, digest:digestOfCard(source), version:versionOf(await load('resources')) }
+  if (raw.mode !== 'copy' && Object.keys(changes).length) {
+   purgeCardReviews()
+   while (cardReviews.size >= 32) cardReviews.delete(cardReviews.keys().next().value)
+   result.reviewTicket = randomUUID()
+   cardReviews.set(result.reviewTicket,{
+    proof:digestOf({path,digest:result.digest,patch,version:result.version}),
+    workingDigest,name:source.name,expiry:now()+15*60*1000,
+   })
+  }
+  return result
+ }
  async function worldbookVersion(source) {
   assertOpen()
   const record = await readWorldBook(locatorOf(source))
@@ -652,7 +703,7 @@ export function createMobileResourceEdits({ store, readCard, updateCard, importC
  }
  return Object.freeze({
   libraryVersion: async () => versionOf(await load('resources')),
-  cardVersion, worldbookVersion, presetVersion, previewPresetUpload, previewApplyToGame, cardManagementView, previewCardDelete,
+  cardVersion, previewCardEdit, worldbookVersion, presetVersion, previewPresetUpload, previewApplyToGame, cardManagementView, previewCardDelete,
   query: async (owner, requestId) => {
    assertOpen(); identity(owner); identity(requestId)
    const journal = await load(owner)
