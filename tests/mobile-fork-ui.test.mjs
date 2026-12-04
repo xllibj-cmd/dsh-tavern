@@ -12,6 +12,11 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 
 async function fixture(t, options = {}) {
  const script = await readFile(source, 'utf8')
+ // The component uses the bundle's request-id helper, which has a fallback for pages without crypto.randomUUID.
+ const main = await readFile(new URL('../tavern-plugin/src/client/main.js', import.meta.url), 'utf8')
+const helperStart = main.indexOf('function tavernRequestId() {')
+const requestIdHelper = main.slice(helperStart, main.indexOf('}', main.indexOf('\n', main.indexOf('.toString(16); });', helperStart))) + 1)
+ assert.ok(helperStart >= 0 && /^function tavernRequestId\(\) \{/.test(requestIdHelper))
  const calls = [], prepared = [], ledger = new Map(), holds = new Map()
  const behavior = { commit: 'completed', loseReply: false, loseRequest: false, query: undefined, recover: 'completed', previewError: false, badReadOnly: false }
  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}) })
@@ -47,7 +52,7 @@ async function fixture(t, options = {}) {
  await page.route('http://127.0.0.1:16421/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<textarea aria-label="输入草稿">保留草稿，不发送</textarea><div id="root"></div>' }))
  await page.goto('http://127.0.0.1:16421/')
  await page.addScriptTag({ content: await browserReactScript() })
- await page.addScriptTag({ content: script })
+ await page.addScriptTag({ content: requestIdHelper + '\n' + script })
  await page.evaluate(({ namespace, defaultStorage, noCallback }) => {
   localStorage.setItem('model-secret', 'UNRELATED_SECRET_DO_NOT_READ')
   window.storageReads = []; window.storageWrites = []; window.created = []; window.beforeCommit = []; window.rpcSettled = []
@@ -535,4 +540,18 @@ test('弹层在提交途中关闭也不丢身份：Esc、遮罩与关闭按钮�
  await page.getByText('到会话库打开新局',{exact:true}).waitFor()
  assert.equal(calls.filter(row=>row.method==='commitMobileFork').length,1)
  assert.deepEqual(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),namespace+'source'),[request])
+})
+
+test('页面不是安全上下文（没有 crypto.randomUUID）时，消息入口仍能落盘合法的请求身份并完成创建', async t => {
+ const f=await fixture(t),{page,calls}=f
+ await page.evaluate(()=>{Object.defineProperty(window.crypto,'randomUUID',{value:undefined,configurable:true})})
+ assert.equal(await page.evaluate(()=>typeof globalThis.crypto.randomUUID),'undefined')
+ await page.evaluate(()=>mountFork('source',{request:{turn:4,messageId:'msg-4'}}))
+ await page.getByRole('region',{name:'分支预览',exact:true}).waitFor()
+ await page.getByRole('button',{name:'确认创建分支',exact:true}).click()
+ await page.getByText('到会话库打开新局',{exact:true}).waitFor()
+ const request=calls.find(row=>row.method==='commitMobileFork').args.request
+ assert.match(request.requestId,uuid)
+ assert.deepEqual(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),namespace+'source'),[request])
+ assert.deepEqual(await page.evaluate(()=>JSON.parse(beforeCommit[0].saved)),[request],'the identity is durable before the commit is sent')
 })

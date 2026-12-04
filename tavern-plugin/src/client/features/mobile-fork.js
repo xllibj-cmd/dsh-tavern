@@ -136,7 +136,8 @@ function createMobileForkComponent(React, call, storage) {
    const records = readRecords(context.sessionId);
    context.patch({ records });
    if (outstanding(records)) throw Error('MOBILE_FORK_PENDING');
-   const requestId = globalThis.crypto.randomUUID();
+   // The shared helper: a page that is not a secure context has no crypto.randomUUID.
+   const requestId = tavernRequestId();
    if (!uuid.test(requestId) || records.some(record => record.requestId === requestId)) throw Error('MOBILE_FORK_IDENTITY');
    const saved = { requestId, sessionId: context.sessionId, ticket: view.preview.ticket };
    const next = [...records, saved], encoded = JSON.stringify(next);
