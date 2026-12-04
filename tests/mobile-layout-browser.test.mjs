@@ -226,25 +226,34 @@ test('移动端实际样式：顶栏、键盘、候选、面板、编辑器与�
   assert.deepEqual(errors, [])
 })
 
-test('鸿蒙竖屏统计栏进入系统指示条区域，聚焦、横屏和无统计栏保留避让', { skip: !process.env.TAVERN_BROWSER_TESTS }, async t => {
+test('鸿蒙统计栏根据原生键盘状态贴底，即使输入框仍聚焦且上游有内联避让', { skip: !process.env.TAVERN_BROWSER_TESTS }, async t => {
   const { chromium } = await import('playwright')
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 440, height: 744 } })
-  await page.setContent('<div class="pI_x6G_frame"><section data-phase="active"><div data-composer-seat><div data-composer-card><textarea></textarea></div><div data-composer-stats>1 轮</div></div></section></div>')
-  await page.addStyleTag({ content: await readFile(new URL('../tavern-plugin/lib/client-assets/tavern.css', import.meta.url), 'utf8') })
-  const padding = () => page.locator('.pI_x6G_frame').evaluate(el => getComputedStyle(el).paddingBottom)
-  await page.evaluate(() => {
+  const page = await browser.newPage({ viewport: { width: 440, height: 744 }, hasTouch: true })
+  await page.setContent('<div class="pI_x6G_frame" style="padding-bottom:28px!important"><section data-phase="active"><div data-composer-seat><div data-composer-card><textarea></textarea></div><div data-composer-stats>1 轮</div></div></section></div>')
+  const client = await readFile(new URL('../tavern-plugin/lib/client.js', import.meta.url), 'utf8')
+  const source = client.slice(client.indexOf('function composerOffsetPx('), client.indexOf('function nativeFullscreenElement('))
+  await page.addScriptTag({ content: source + '\nwindow.releaseTestPin = installVisualViewportPin(document);' })
+  const padding = value => page.waitForFunction(value =>
+    getComputedStyle(document.querySelector('.pI_x6G_frame')).paddingBottom === value, value)
+  const keyboard = state => page.evaluate(state => {
     document.documentElement.dataset.dshHostEdgeToEdge = 'true'
-    document.documentElement.style.setProperty('--dsh-host-gesture-bottom', '28px')
-  })
-  assert.equal(await padding(), '0px')
+    document.documentElement.dataset.dshHostKeyboard = state
+  }, state)
   await page.locator('textarea').focus()
-  assert.equal(await padding(), '28px')
-  await page.locator('textarea').blur()
+  await keyboard('hidden')
+  await padding('0px')
+  await keyboard('shown')
+  await padding('28px')
+  await keyboard('hidden')
+  await padding('0px')
   await page.setViewportSize({ width: 744, height: 440 })
-  assert.equal(await padding(), '28px')
+  await padding('28px')
   await page.setViewportSize({ width: 440, height: 744 })
+  await padding('0px')
   await page.locator('[data-composer-stats]').evaluate(el => el.remove())
-  assert.equal(await padding(), '28px')
+  await padding('28px')
+  await page.evaluate(() => window.releaseTestPin())
+  assert.equal(await page.locator('.pI_x6G_frame').evaluate(el => el.style.getPropertyPriority('padding-bottom')), 'important')
 })

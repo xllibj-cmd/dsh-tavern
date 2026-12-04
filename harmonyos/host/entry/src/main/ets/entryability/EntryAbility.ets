@@ -20,7 +20,13 @@ export default class EntryAbility extends UIAbility {
   private watchdogFinished: boolean = false;
   private mainWindow: window.Window | undefined;
 
-  private onAvoidAreaChanged = (): void => { this.updateSafeAreas(); };
+  private onAvoidAreaChanged = (event: window.AvoidAreaOptions): void => {
+    if (event.type === window.AvoidAreaType.TYPE_KEYBOARD) {
+      AppStorage.setOrCreate<boolean>('harmonyKeyboardVisible', event.area.bottomRect.height > 0);
+    } else {
+      this.updateSafeAreas();
+    }
+  };
   private onWindowSizeChanged = (): void => { this.updateSafeAreas(); };
 
   private releaseWindowGeometry(): void {
@@ -43,6 +49,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want): void {
+    AppStorage.setOrCreate<boolean>('harmonyKeyboardVisible', false);
     const startedAt = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
     AppStorage.setOrCreate<number>('harmonyAbilityStartedAt', startedAt);
     const verification = BuildProfile.DEBUG &&

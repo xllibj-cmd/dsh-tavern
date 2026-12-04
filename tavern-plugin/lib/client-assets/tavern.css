@@ -2904,12 +2904,3 @@ html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
   [data-composer-seat] > [class$="_composerStack"] {
   margin-block-end: calc(-1 * var(--dsh-harmony-dock-trim, 0px));
 }
-
-/* In a portrait chat, the stats row can share the system indicator band.
-   Keep native gesture handling, and restore normal spacing while editing or
-   when the stats row is absent (so the send controls never occupy that band). */
-@media (orientation: portrait) {
-  :root[data-dsh-host-edge-to-edge="true"] .pI_x6G_frame:has([data-phase="active"] [data-composer-seat] [data-composer-stats]):not(:has([data-composer-input]:focus, [data-composer-card] textarea:focus)) {
-    padding-bottom: 0;
-  }
-}

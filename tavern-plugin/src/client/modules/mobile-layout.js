@@ -14,6 +14,7 @@ function installVisualViewportPin(doc) {
     const properties = ["--dsh-vv-top", "--dsh-vv-height", "--dsh-composer-offset", "--dsh-sheet-max", "--dsh-header-bottom", "--dsh-composer-left", "--dsh-composer-width"];
     const previous = properties.map(name => [name, html.style.getPropertyValue(name), html.style.getPropertyPriority(name)]);
     let frame = 0, disposed = false, seat = null, header = null, compactStack = null;
+    let dockFrame = null, previousDockPadding = null;
     const observer = typeof view.ResizeObserver === "function" ? new view.ResizeObserver(schedule) : null;
     function setPx(name, value) {
         const next = Math.max(0, Math.round(value)) + "px";
@@ -24,6 +25,23 @@ function installVisualViewportPin(doc) {
         for (const [name, value, priority] of previous) {
             if (value) html.style.setProperty(name, value, priority);
             else html.style.removeProperty(name);
+        }
+    }
+    function pinHarmonyFrame(next) {
+        if (dockFrame !== next) {
+            if (dockFrame && previousDockPadding && dockFrame.style.getPropertyValue("padding-bottom") === "0px" &&
+                dockFrame.style.getPropertyPriority("padding-bottom") === "important") {
+                const [value, priority] = previousDockPadding;
+                if (value) dockFrame.style.setProperty("padding-bottom", value, priority);
+                else dockFrame.style.removeProperty("padding-bottom");
+            }
+            dockFrame = next;
+            previousDockPadding = next ? [next.style.getPropertyValue("padding-bottom"),
+                next.style.getPropertyPriority("padding-bottom")] : null;
+        }
+        if (dockFrame && (dockFrame.style.getPropertyValue("padding-bottom") !== "0px" ||
+            dockFrame.style.getPropertyPriority("padding-bottom") !== "important")) {
+            dockFrame.style.setProperty("padding-bottom", "0px", "important");
         }
     }
     function compactHarmonyDock(allowed) {
@@ -73,6 +91,7 @@ function installVisualViewportPin(doc) {
         html.classList.toggle("dsh-tavern-coarse-play", narrow.matches);
         if (!narrow.matches && !touch.matches) {
             html.classList.remove("dsh-tavern-viewport-pinned", "dsh-tavern-short-viewport", "dsh-tavern-seat-scroll");
+            pinHarmonyFrame(null);
             compactHarmonyDock(false);
             restore();
             return;
@@ -91,6 +110,15 @@ function installVisualViewportPin(doc) {
         setPx("--dsh-header-bottom", headerBottom);
         // 横屏键盘下优先保留编辑和发送；展开列表改为可关闭的覆盖层。
         html.classList.toggle("dsh-tavern-short-viewport", height - headerBottom < 280);
+        const stats = seat?.querySelector("[data-composer-stats]");
+        const scope = seat?.closest(".pI_x6G_frame");
+        // Trust the actual native keyboard state, not the editor's retained focus.
+        // visualViewport is a second guard when ArkWeb has resized before the event.
+        const shareGestures = html.getAttribute("data-dsh-host-edge-to-edge") === "true" &&
+            html.getAttribute("data-dsh-host-keyboard") === "hidden" &&
+            height >= view.innerHeight - 8 && view.innerHeight >= view.innerWidth &&
+            Boolean(seat?.closest('[data-phase="active"]')) && Boolean(stats?.getBoundingClientRect().height);
+        pinHarmonyFrame(shareGestures ? scope ?? null : null);
         const trimmed = parseFloat(compactStack?.style.getPropertyValue("--dsh-harmony-dock-trim")) || 0;
         const dockScrolls = Boolean(seat && seat.scrollHeight > seat.clientHeight + trimmed + 1);
         const composerFocused = doc.activeElement?.matches('[data-composer-input], [data-composer-card] textarea');
@@ -125,11 +153,13 @@ function installVisualViewportPin(doc) {
     // 会话切换会替换 seat；只在结构锚点变化时重新测量，不遍历流式正文。
     const mutations = typeof view.MutationObserver === "function" && doc.body ? new view.MutationObserver(records => {
         if (!narrow.matches && !touch.matches) return;
-        if ((seat && !seat.isConnected) || (header && !header.isConnected) || records.some(record =>
+        if ((dockFrame && !seat?.querySelector("[data-composer-stats]")) || (seat && !seat.isConnected) || (header && !header.isConnected) || records.some(record =>
             Array.from(record.addedNodes).some(node => node.nodeType === 1 &&
                 (node.matches('[data-composer-seat], [data-composer-stats], header') || node.querySelector('[data-composer-seat], [data-composer-stats], ' + TAVERN_HEADER_SELECTOR))))) schedule();
     }) : null;
     mutations?.observe(doc.body, { childList: true, subtree: true });
+    const nativeGeometry = typeof view.MutationObserver === "function" ? new view.MutationObserver(schedule) : null;
+    nativeGeometry?.observe(html, { attributes: true, attributeFilter: ["data-dsh-host-edge-to-edge", "data-dsh-host-keyboard"] });
     for (const name of ["resize", "orientationchange", "pageshow"]) view.addEventListener(name, schedule);
     for (const name of ["focusin", "focusout"]) doc.addEventListener(name, schedule);
     // 原生全屏切换可能只改变安全区样式，不触发窗口 resize；及时重算顶栏与浮层锚点。
@@ -143,6 +173,8 @@ function installVisualViewportPin(doc) {
         disposed = true;
         if (frame) view.cancelAnimationFrame(frame);
         observer?.disconnect();
+        nativeGeometry?.disconnect();
+        pinHarmonyFrame(null);
         compactHarmonyDock(false);
         mutations?.disconnect();
         for (const name of ["resize", "orientationchange", "pageshow"]) view.removeEventListener(name, schedule);

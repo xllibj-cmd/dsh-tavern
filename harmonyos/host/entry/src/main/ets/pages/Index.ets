@@ -95,6 +95,7 @@ struct Index {
   @State safeLeft: number = 0;
   @State safeRight: number = 0;
   @StorageLink('harmonySafeTopPx') @Watch('refreshSafeInsets') safeTopPx: number = 0;
+  @StorageLink('harmonyKeyboardVisible') @Watch('refreshSafeInsets') keyboardVisible: boolean = false;
   @StorageLink('harmonyGestureBottomPx') @Watch('refreshSafeInsets') gestureBottomPx: number = -1;
   @StorageLink('harmonySafeBottomPx') @Watch('refreshSafeInsets') safeBottomPx: number = 0;
   @StorageLink('harmonySafeLeftPx') @Watch('refreshSafeInsets') safeLeftPx: number = 0;
@@ -382,6 +383,7 @@ struct Index {
       ['top','bottom','left','right'].forEach((edge,index) =>
         root.style.setProperty('--dsh-host-safe-' + edge, values[index] + 'px'));
       root.style.setProperty('--dsh-host-gesture-bottom', '${Number.isFinite(gesture) && gesture >= 0 ? gesture : values[1]}px');
+      root.setAttribute('data-dsh-host-keyboard', '${this.keyboardVisible ? 'shown' : 'hidden'}');
       root.setAttribute('data-dsh-host-edge-to-edge', 'true');
     })()`;
     try { this.controller.runJavaScript(script).catch(() => {}); }
