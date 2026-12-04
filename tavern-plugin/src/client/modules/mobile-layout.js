@@ -112,18 +112,17 @@ function installVisualViewportPin(doc) {
         html.classList.toggle("dsh-tavern-short-viewport", height - headerBottom < 280);
         const stats = seat?.querySelector("[data-composer-stats]");
         const scope = seat?.closest(".pI_x6G_frame");
-        // Trust the actual native keyboard state, not the editor's retained focus.
-        // visualViewport is a second guard when ArkWeb has resized before the event.
+        // The shell already ends at visualViewport above the keyboard.
+        // A system-gesture inset there (or in landscape) only adds a second gap.
+        const keyboardShown = html.getAttribute("data-dsh-host-keyboard") === "shown";
         const shareGestures = html.getAttribute("data-dsh-host-edge-to-edge") === "true" &&
-            html.getAttribute("data-dsh-host-keyboard") === "hidden" &&
-            height >= view.innerHeight - 8 && view.innerHeight >= view.innerWidth &&
-            Boolean(seat?.closest('[data-phase="active"]')) && Boolean(stats?.getBoundingClientRect().height);
+            Boolean(seat?.closest('[data-phase="active"]')) &&
+            (keyboardShown || Boolean(stats?.getBoundingClientRect().height));
         pinHarmonyFrame(shareGestures ? scope ?? null : null);
         const trimmed = parseFloat(compactStack?.style.getPropertyValue("--dsh-harmony-dock-trim")) || 0;
         const dockScrolls = Boolean(seat && seat.scrollHeight > seat.clientHeight + trimmed + 1);
-        const composerFocused = doc.activeElement?.matches('[data-composer-input], [data-composer-card] textarea');
         compactHarmonyDock(html.getAttribute("data-dsh-host-edge-to-edge") === "true" &&
-            !dockScrolls && !composerFocused && (view.innerHeight - height < 8) &&
+            !dockScrolls &&
             Boolean(seat?.closest('[data-phase="active"]')));
         const pin = seat || doc.querySelector("[data-composer-card]");
         if (pin) {

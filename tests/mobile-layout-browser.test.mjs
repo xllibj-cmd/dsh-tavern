@@ -226,12 +226,17 @@ test('移动端实际样式：顶栏、键盘、候选、面板、编辑器与�
   assert.deepEqual(errors, [])
 })
 
-test('鸿蒙统计栏根据原生键盘状态贴底，即使输入框仍聚焦且上游有内联避让', { skip: !process.env.TAVERN_BROWSER_TESTS }, async t => {
+test('鸿蒙底栏在竖屏、横屏和键盘上沿均不重复扣除手势区', { skip: !process.env.TAVERN_BROWSER_TESTS }, async t => {
   const { chromium } = await import('playwright')
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 440, height: 744 }, hasTouch: true })
   await page.setContent('<div class="pI_x6G_frame" style="padding-bottom:28px!important"><section data-phase="active"><div data-composer-seat><div data-composer-card><textarea></textarea></div><div data-composer-stats>1 轮</div></div></section></div>')
+  await page.evaluate(() => {
+    const viewport = new EventTarget()
+    Object.assign(viewport, { height: innerHeight, offsetTop: 0, scale: 1 })
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+  })
   const client = await readFile(new URL('../tavern-plugin/lib/client.js', import.meta.url), 'utf8')
   const source = client.slice(client.indexOf('function composerOffsetPx('), client.indexOf('function nativeFullscreenElement('))
   await page.addScriptTag({ content: source + '\nwindow.releaseTestPin = installVisualViewportPin(document);' })
@@ -245,11 +250,16 @@ test('鸿蒙统计栏根据原生键盘状态贴底，即使输入框仍聚焦�
   await keyboard('hidden')
   await padding('0px')
   await keyboard('shown')
-  await padding('28px')
+  await page.evaluate(() => {
+    window.visualViewport.height = 430
+    window.visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--dsh-vv-height') === '430px')
+  await padding('0px')
   await keyboard('hidden')
   await padding('0px')
   await page.setViewportSize({ width: 744, height: 440 })
-  await padding('28px')
+  await padding('0px')
   await page.setViewportSize({ width: 440, height: 744 })
   await padding('0px')
   await page.locator('[data-composer-stats]').evaluate(el => el.remove())
