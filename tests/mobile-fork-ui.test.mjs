@@ -69,12 +69,13 @@ async function fixture(t, options = {}) {
    },
    removeItem() { throw Error('durable request identities must remain queryable') },
   }
+  window.require = name => { if (!Object.hasOwn(modules, name)) throw Error('unexpected module: ' + name); return modules[name] };
   window.MobileFork = createMobileForkComponent(modules.react, (method, args) => {
    if (method === 'commitMobileFork') window.beforeCommit.push({ args, saved: localStorage.getItem(namespace + encodeURIComponent(args.sessionId)) })
    return window.forkRpc(method, args).finally(() => window.rpcSettled.push({ method, sessionId: args.sessionId }))
   }, defaultStorage ? undefined : window.outboxStorage)
   window.root = modules['react-dom/client'].createRoot(document.querySelector('#root'))
-  window.mountFork = (sessionId = 'source') => root.render(modules.react.createElement(MobileFork, { sessionId, ...(!noCallback ? { onCreated: result => created.push(result) } : {}) }))
+  window.mountFork = (sessionId = 'source', extra = {}) => root.render(modules.react.createElement(MobileFork, { sessionId, ...(!noCallback ? { onCreated: result => created.push(result) } : {}), ...extra }))
   window.mountFork()
  }, { namespace, defaultStorage: !!options.defaultStorage, noCallback: !!options.noCallback })
  await page.getByRole('region', { name: '手机剧情分支', exact: true }).waitFor()
@@ -384,4 +385,154 @@ test('缺少历史快照时提示改选轮次，不显示确认或创建请求',
  assert.equal(await f.page.getByRole('button',{name:'确认创建分支',exact:true}).count(),0)
  assert.equal(f.calls.some(row=>row.method==='commitMobileFork'),false)
  assert.equal(await f.page.evaluate(()=>window.storageWrites.length),0)
+})
+
+test('消息入口点开即预览所点回复并带上其身份：显示源对话名、轮次和继承数，确认前不建请求也不打开', async t => {
+ const f =await fixture(t),{page,calls}=f
+ await page.evaluate(()=>mountFork('source',{request:{turn:4,messageId:'msg-4'}}))
+ await page.getByRole('region',{name:'分支预览',exact:true}).waitFor()
+ assert.deepEqual(calls,[{method:'prepareMobileFork',args:{sessionId:'source',turn:4,messageId:'msg-4'}}])
+ const panel=page.getByRole('region',{name:'手机剧情分支',exact:true}),text=await panel.innerText()
+ for(const expected of ['从这一轮创建分支','第4轮','8条消息','原局 <img src=x> 故事正文不落盘','仍留在原局'])assert.ok(text.includes(expected),expected)
+ assert.equal(await page.locator('img').count(),0)
+ assert.equal(await page.getByLabel('分支轮次',{exact:true}).count(),0,'the tapped round is previewed directly')
+ assert.equal(await page.getByRole('button',{name:'打开新对话',exact:true}).count(),0)
+ assert.equal(await page.evaluate(()=>storageWrites.length),0)
+ assert.equal(calls.some(row=>row.method==='commitMobileFork'),false)
+ assert.equal(await page.getByLabel('输入草稿').inputValue(),'保留草稿，不发送')
+})
+
+test('所点回复已不是该轮当前回复时明确拒绝且不改到别的轮次；改用轮次选择后只按轮次预览', async t => {
+ const f=await fixture(t),{page,calls,behavior}=f
+ behavior.previewError='MOBILE_FORK_REPLY'
+ await page.evaluate(()=>mountFork('source',{request:{turn:4,messageId:'old-4'}}))
+ await page.getByRole('alert').filter({hasText:'没有改到其他轮次'}).waitFor()
+ assert.equal(await page.getByRole('button',{name:'确认创建分支',exact:true}).count(),0)
+ assert.equal(await page.evaluate(()=>storageWrites.length),0)
+ behavior.previewError=false
+ await page.getByRole('button',{name:'选择其他轮次',exact:true}).click()
+ await page.getByLabel('分支轮次',{exact:true}).waitFor()
+ assert.deepEqual(calls.at(-1).args,{sessionId:'source'})
+ assert.equal(await page.getByLabel('分支轮次',{exact:true}).inputValue(),'4','the tapped round stays selected while it is still available')
+ await page.getByRole('button',{name:'预览分支',exact:true}).click()
+ await page.getByRole('region',{name:'分支预览',exact:true}).waitFor()
+ assert.deepEqual(calls.at(-1).args,{sessionId:'source',turn:4})
+ assert.deepEqual(calls.map(row=>row.method),['prepareMobileFork','listMobileForkTargets','prepareMobileFork'])
+})
+
+test('只有完成回执才提供「打开新对话」：打开由用户点击、不重新创建，连点只开一次，打开失败只重试打开', async t => {
+ const f=await fixture(t),{page,calls,behavior}=f
+ await page.evaluate(()=>{
+  window.opens=[];window.openFails=false;window.releaseOpen=null
+  mountFork('source',{request:{turn:2,messageId:'m-2'},onOpen:async fork=>{
+   opens.push(fork)
+   if(window.holdOpen)await new Promise(resolve=>{window.releaseOpen=resolve})
+   if(window.openFails)throw Error('DSH Session 列表同步超时，请刷新页面后重试：session-mobile-fork-secret')
+  }})
+ })
+ await page.getByRole('region',{name:'分支预览',exact:true}).waitFor()
+ behavior.commit='publishing'
+ await page.getByRole('button',{name:'确认创建分支',exact:true}).click()
+ await page.getByRole('status').filter({hasText:'原请求待确认'}).waitFor()
+ assert.equal(await page.getByRole('button',{name:'打开新对话',exact:true}).count(),0,'an unfinished request never offers opening')
+ assert.deepEqual(await page.evaluate(()=>opens),[])
+ await page.getByRole('button',{name:'显式恢复原请求',exact:true}).click()
+ await page.getByRole('button',{name:'打开新对话',exact:true}).waitFor()
+ await page.getByText('新对话已创建；仍留在原局。',{exact:true}).waitFor()
+ assert.deepEqual(await page.evaluate(()=>opens),[],'a receipt alone opens nothing')
+ assert.equal(await page.getByText('到会话库打开新局',{exact:true}).count(),0)
+ await page.evaluate(()=>{window.holdOpen=true;window.openFails=true})
+ await page.evaluate(()=>{const button=[...document.querySelectorAll('button')].find(node=>node.textContent==='打开新对话');button.click();button.click()})
+ await page.waitForFunction(()=>opens.length===1)
+ await page.waitForFunction(()=>typeof window.releaseOpen==='function')
+ await page.evaluate(()=>{window.holdOpen=false;window.releaseOpen()})
+ await page.getByRole('alert').filter({hasText:'没能打开'}).waitFor()
+ assert.equal(await page.getByText(/列表同步超时/).count(),0,'the open error is not echoed')
+ assert.equal(await page.evaluate(()=>opens.length),1,'a double tap opens once')
+ await page.evaluate(()=>{window.openFails=false})
+ await page.getByRole('button',{name:'重试打开新对话',exact:true}).click()
+ await page.getByRole('status').filter({hasText:'已打开新对话'}).waitFor()
+ assert.deepEqual(await page.evaluate(()=>opens.map(fork=>[fork.sessionId,fork.phase])),[['new-session','completed'],['new-session','completed']])
+ assert.equal(calls.filter(row=>row.method==='commitMobileFork').length,1,'retrying the open never creates another fork')
+ assert.equal(calls.filter(row=>row.method==='recoverMobileFork').length,1)
+ assert.equal(await page.getByLabel('输入草稿').inputValue(),'保留草稿，不发送')
+})
+
+test('宿主弹层独立于回复行：回复行卸载后预览与回执仍在；完成回执后显式打开；关闭后旧入口核对同一持久身份', async t => {
+ const f=await fixture(t),{page,calls}=f
+ await page.evaluate(()=>{
+  window.opens=[]
+  window.host=createMobileForkHost(modules.react,MobileFork,async fork=>{opens.push(fork)})
+  // A reply row in the windowed list only hands the tapped reply to the host.
+  const ReplyRow=()=>modules.react.createElement('button',{type:'button',onClick:()=>{window.firstFlow=host.open({sessionId:'source',turn:2,messageId:'m-2'})}},'从这一轮创建分支')
+  root.render(modules.react.createElement(ReplyRow))
+ })
+ await page.getByRole('button',{name:'从这一轮创建分支',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'从这一轮创建分支',exact:true})
+ await dialog.waitFor()
+ assert.deepEqual(await page.evaluate(()=>[host.isOpen(),document.querySelector('dialog.dsh-tavern-mobile-fork-dialog').open,document.activeElement?.tagName]),[true,true,'BUTTON'])
+ await dialog.getByRole('region',{name:'分支预览',exact:true}).waitFor()
+ assert.deepEqual(calls,[{method:'prepareMobileFork',args:{sessionId:'source',turn:2,messageId:'m-2'}}])
+ // One flow at a time: a further request returns the open flow and changes nothing.
+ assert.deepEqual(await page.evaluate(()=>[host.open({sessionId:'source',turn:4,messageId:'m-4'})===window.firstFlow,document.querySelectorAll('dialog').length,host.isOpen()]),[true,1,true])
+ await dialog.locator('[data-fork-turn="2"]').waitFor()
+ assert.equal(await dialog.locator('[data-fork-turn="4"]').count(),0)
+ // The reply scrolls out of the windowed list: its row is gone, the flow is not.
+ await page.evaluate(()=>root.render(null))
+ await page.waitForFunction(()=>document.querySelector('#root').childElementCount===0)
+ await dialog.getByRole('button',{name:'确认创建分支',exact:true}).click()
+ const open=dialog.getByRole('button',{name:'打开新对话',exact:true})
+ await open.waitFor()
+ assert.deepEqual(await page.evaluate(()=>opens),[])
+ await open.click()
+ await dialog.getByRole('status').filter({hasText:'已打开新对话'}).waitFor()
+ const request=calls.find(row=>row.method==='commitMobileFork').args.request
+ assert.deepEqual(await page.evaluate(()=>opens.map(fork=>fork.sessionId)),['new-session'])
+ await dialog.getByRole('button',{name:'关闭',exact:true}).click()
+ await page.waitForFunction(()=>!host.isOpen()&&document.querySelectorAll('dialog').length===0)
+ // The old sidebar entry reads the same durable identity and never offers a second creation.
+ await page.evaluate(()=>mountFork('source'))
+ await page.locator('[data-fork-request="'+request.requestId+'"]').waitFor()
+ await page.getByRole('button',{name:'核对原请求',exact:true}).click()
+ await page.getByText('到会话库打开新局',{exact:true}).waitFor()
+ assert.equal(calls.at(-1).method,'queryMobileFork');assert.deepEqual(calls.at(-1).args,{sessionId:'source',requestId:request.requestId})
+ assert.equal(calls.filter(row=>row.method==='commitMobileFork').length,1)
+ assert.equal(await page.getByRole('button',{name:'打开新对话',exact:true}).count(),0)
+ assert.equal(await page.getByLabel('输入草稿').inputValue(),'保留草稿，不发送')
+})
+
+test('弹层在提交途中关闭也不丢身份：Esc、遮罩与关闭按钮都能关，点面板内不关，非法请求被拒', async t => {
+ const f=await fixture(t),{page,calls}=f
+ await page.evaluate(()=>{window.host=createMobileForkHost(modules.react,MobileFork,async()=>{})})
+ assert.deepEqual(await page.evaluate(()=>[
+  (()=>{try{host.open({sessionId:'source'});return 'opened'}catch(error){return error.message}})(),
+  (()=>{try{host.open({sessionId:'source',turn:0,messageId:'m'});return 'opened'}catch(error){return error.message}})(),
+  (()=>{try{host.open({sessionId:'source',turn:2,messageId:''});return 'opened'}catch(error){return error.message}})(),
+  host.isOpen()]),['请从正文下方的分支按钮选择要分支的回复。','请从正文下方的分支按钮选择要分支的回复。','请从正文下方的分支按钮选择要分支的回复。',false])
+ assert.deepEqual(calls,[],'a rejected request starts nothing')
+ const open=()=>page.evaluate(()=>{host.open({sessionId:'source',turn:2,messageId:'m-2'});return true})
+ const dialog=page.getByRole('dialog',{name:'从这一轮创建分支',exact:true})
+ await open();await dialog.getByRole('region',{name:'分支预览',exact:true}).waitFor()
+ await dialog.locator('.dsh-tavern-prompt-title').click()
+ assert.equal(await page.evaluate(()=>host.isOpen()),true,'a press on the sheet stays open')
+ const box=await dialog.boundingBox()
+ await page.mouse.click(2,2)
+ await page.waitForFunction(()=>!host.isOpen()&&document.querySelectorAll('dialog').length===0,'backdrop closes')
+ await open();await dialog.waitFor();await page.keyboard.press('Escape')
+ await page.waitForFunction(()=>!host.isOpen()&&document.querySelectorAll('dialog').length===0,'Escape closes')
+ // Closing while the commit is in flight keeps the durable identity for the sidebar entry.
+ const held=f.hold('commitMobileFork')
+ await open();await dialog.getByRole('region',{name:'分支预览',exact:true}).waitFor()
+ await dialog.getByRole('button',{name:'确认创建分支',exact:true}).click();await held.entered
+ await dialog.getByRole('button',{name:'关闭',exact:true}).click()
+ await page.waitForFunction(()=>!host.isOpen()&&document.querySelectorAll('dialog').length===0)
+ held.release()
+ await page.waitForFunction(()=>rpcSettled.some(row=>row.method==='commitMobileFork'))
+ const request=calls.find(row=>row.method==='commitMobileFork').args.request
+ await page.evaluate(()=>mountFork('source'))
+ await page.locator('[data-fork-request="'+request.requestId+'"]').waitFor()
+ await page.getByRole('button',{name:'核对原请求',exact:true}).click()
+ await page.getByText('到会话库打开新局',{exact:true}).waitFor()
+ assert.equal(calls.filter(row=>row.method==='commitMobileFork').length,1)
+ assert.deepEqual(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),namespace+'source'),[request])
 })

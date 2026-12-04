@@ -1955,6 +1955,24 @@
 			const slots = input.slots;
 			const uiConversation = ctx.get("uiConversation") || ctx.get("conversation");
 			const executeSlash = createTavernFrameSlashExecutor(ctx);
+			// Opening a created fork is the session list's own recovery/open path.
+			// It never creates, publishes or sends; a failure leaves the receipt for another try.
+			const forkRecovery = createSessionListRecoveryModule({
+				summary: sessionId => ctx.sessions.list.getSnapshot().byId[sessionId],
+				binding: sessionId => ctx.sessions.binding(sessionId),
+				refresh: () => typeof ctx.sessions.refresh === "function" ? ctx.sessions.refresh() : Promise.resolve(),
+				open: sessionId => ctx.sessions.open(sessionId)
+			});
+			async function openForkedSession(fork) {
+				const sessionId = fork?.sessionId;
+				if (typeof sessionId !== "string" || !/^session-mobile-fork-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(sessionId)) throw new Error("MOBILE_FORK_OPEN");
+				await forkRecovery.open(sessionId);
+				// The conversation is on screen by now; the opened mark is bookkeeping only.
+				await rpc("markConversationOpened", { sessionId: sessionId }).catch(() => {});
+				notifyTavernDataChanged(["sessions"], "mobile-fork.open");
+			}
+			// Only the phone has the reply-row entry; the desktop keeps its own fork route untouched.
+			if (TAVERN_HARMONY_BASIC) ctx.effect(() => tavernMobileForkEntry.bind(createMobileForkHost(React, MobileFork, openForkedSession)), "dsh-tavern: mobile fork entry");
             // The stage: another view of the same game, in the right panel (docs/design/cast-presentation.md).
             const submitTavernStageInput = function (sessionId, text) {
                 const scope = ctx.sessions.scope(sessionId);

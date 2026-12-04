@@ -715,15 +715,21 @@
 				const view = liveState.view;
 				const forkTurn = Number(view && view.forkTurnsByMessageId && view.forkTurnsByMessageId[String(props.messageId || "")]) || 0;
 				// Phone forks require the durable preview/commit protocol, never the desktop SessionStore.fork route.
-				const canFork = !TAVERN_HARMONY_BASIC && view && isPlayMode(view.mode) && forkTurn > 0;
-				if (!canFork) return null;
+				const phone = TAVERN_HARMONY_BASIC;
+				if (!(view && isPlayMode(view.mode) && forkTurn > 0)) return null;
 				async function fork() {
 					if (forking) return;
 					setForking(true);
-					try { await tavernConversationForkRequests.request({ sessionId: props.sessionId, turn: forkTurn }); }
+					try {
+						// The phone names the tapped reply and previews it in a dialog hosted outside this windowed row.
+						await (phone ? tavernMobileForkEntry.request({ sessionId: props.sessionId, turn: forkTurn, messageId: String(props.messageId || "") })
+							: tavernConversationForkRequests.request({ sessionId: props.sessionId, turn: forkTurn }));
+					}
 					catch (error) { tavernErrorHub.report("分叉对话", error); }
 					finally { setForking(false); }
 				}
+				// Touch has no hover: the phone entry is a labelled button, not a tooltip-only icon.
+				if (phone) return React.createElement("button", { type: "button", className: "dsh-tavern-message-fork dsh-tavern-message-fork-entry", "aria-label": "从这一轮创建分支", "data-fork-turn": forkTurn, disabled: forking, onClick: fork }, "从这一轮创建分支");
 				return React.createElement(DshUi.Tooltip, { label: forking ? "正在分叉…" : "从这一轮分叉", side: "bottom" },
 					React.createElement("button", { type: "button", className: "dsh-tavern-message-fork", "aria-label": "从这一轮分叉", disabled: forking, onClick: fork },
 						React.createElement(DshUi.IconBranchOutline16, null)));

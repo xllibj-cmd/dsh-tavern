@@ -149,6 +149,10 @@ export function patchMobileChatWindowClient(source) {
             }, [readIntent, chatScroll]);
             (0, react.useEffect)(() => {
                 if (!loadingOlder)`)
+ // The host never offers the SDK's own branch: it forks straight into the live
+ // store, before any durable publication. Tavern's action in the
+ // assistant-actions slot carries the durable preview/commit flow instead.
+ once('onBranch: () => {\n\t\t\t\t\t\tforkAt(closing.finalNode.seq);\n\t\t\t\t\t},', 'onBranch: void 0,')
  return source
 }
 

@@ -52,6 +52,10 @@ test('SDK源码接管在ChatNodeList挂载前裁剪，并拒绝未知宿主版�
  enabled=true;context.__DSH_TAVERN_MOBILE_CHAT_WINDOW__=undefined
  const firstPaint=run();assert.equal(firstPaint.order.length,40,"host-only patch must bound before both boot globals exist");assert.equal(firstPaint.hasMore,false)
  assert.match(patched,/if \(mobileWindow\) return;/)
+ // The host never offers the SDK's direct branch button; Tavern's own action
+ // in the assistant-actions slot carries the durable preview/commit flow.
+ assert.match(source,/forkAt\(closing\.finalNode\.seq\)/)
+ assert.match(patched,/onBranch: void 0,/);assert.doesNotMatch(patched,/forkAt\(closing\.finalNode\.seq\)/)
 })
 
 test('宿主内存bundle接管生成新revision与真实可取URL，卸载恢复，不写SDK文件',async()=>{

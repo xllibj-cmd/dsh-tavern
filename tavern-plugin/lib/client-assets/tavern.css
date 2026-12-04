@@ -164,6 +164,14 @@ body.dsh-tavern-shell-active,
 .dsh-tavern-message-fork svg { width: calc(15px + var(--dsh-content-font-delta, 0px)); height: calc(15px + var(--dsh-content-font-delta, 0px)); }
 .dsh-tavern-message-fork:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
 .dsh-tavern-message-fork:disabled { cursor: wait; opacity: .5; }
+/* 手机：触屏没有悬停，分支入口是带文字的按钮，不用只靠提示气泡的图标。 */
+.dsh-tavern-message-fork-entry { width: auto; padding: 0 10px; font: inherit; font-size: calc(12px + var(--dsh-content-font-delta, 0px)); color: var(--dsw-alias-label-secondary); }
+.dsh-tavern-message-fork-entry:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+/* 手机分支弹层：内容可滚动，请求较多时关闭按钮仍在面板内。 */
+.dsh-tavern-mobile-fork-dialog { overflow: auto; }
+.dsh-tavern-mobile-fork-dialog [role="region"][aria-label="手机剧情分支"] { padding: 0; }
+.dsh-tavern-mobile-fork-dialog [data-fork-request] { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dsh-tavern-mobile-fork-dialog [data-fork-request] > p { flex-basis: 100%; margin: 0; }
 .dsh-tavern-swipe-controls { align-self: center; display: flex; align-items: center; gap: 8px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 24px; }
 .dsh-tavern-swipe-controls button { min-width: 28px; height: 26px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); cursor: pointer; }
 .dsh-tavern-swipe-controls button:disabled { opacity: .35; cursor: default; }
