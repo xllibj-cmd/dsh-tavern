@@ -2897,3 +2897,10 @@ html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
 :root[data-dsh-host-edge-to-edge="true"] .pI_x6G_frame:has([data-phase="active"] [data-composer-seat]) {
   padding-bottom: var(--dsh-host-gesture-bottom, var(--dsh-host-safe-bottom, 0px));
 }
+
+/* Keep the OS inset unchanged. Compact only measured trailing space inside
+   the phone's active composer stack, without moving any individual controls. */
+html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
+  [data-composer-seat] > [class$="_composerStack"] {
+  margin-block-end: calc(-1 * var(--dsh-harmony-dock-trim, 0px));
+}

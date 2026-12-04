@@ -13,7 +13,7 @@ function installVisualViewportPin(doc) {
     const touch = view.matchMedia("(pointer: coarse)");
     const properties = ["--dsh-vv-top", "--dsh-vv-height", "--dsh-composer-offset", "--dsh-sheet-max", "--dsh-header-bottom", "--dsh-composer-left", "--dsh-composer-width"];
     const previous = properties.map(name => [name, html.style.getPropertyValue(name), html.style.getPropertyPriority(name)]);
-    let frame = 0, disposed = false, seat = null, header = null;
+    let frame = 0, disposed = false, seat = null, header = null, compactStack = null;
     const observer = typeof view.ResizeObserver === "function" ? new view.ResizeObserver(schedule) : null;
     function setPx(name, value) {
         const next = Math.max(0, Math.round(value)) + "px";
@@ -25,6 +25,37 @@ function installVisualViewportPin(doc) {
             if (value) html.style.setProperty(name, value, priority);
             else html.style.removeProperty(name);
         }
+    }
+    function compactHarmonyDock(allowed) {
+        const stats = seat?.querySelector("[data-composer-stats]");
+        const stack = stats?.closest('[class$="_composerStack"]');
+        if (compactStack && compactStack !== stack) {
+            compactStack.style.removeProperty("--dsh-harmony-dock-trim");
+            compactStack = null;
+        }
+        if (!allowed || !stats || !stack || stack.parentElement !== seat) {
+            compactStack?.style.removeProperty("--dsh-harmony-dock-trim");
+            compactStack = null;
+            return;
+        }
+        const seatBottom = seat.getBoundingClientRect().bottom;
+        const statsBox = stats.getBoundingClientRect();
+        if (!(statsBox.height > 0)) {
+            compactStack?.style.removeProperty("--dsh-harmony-dock-trim");
+            compactStack = null;
+            return;
+        }
+        let last = statsBox.bottom;
+        // Ignore floating controls outside the seat, but protect any in-flow tools below stats.
+        for (const element of stack.querySelectorAll('button, input, select, textarea, [tabindex], [role="status"]')) {
+            const rect = element.getBoundingClientRect();
+            if (rect.height > 0 && rect.width > 0 && rect.top >= statsBox.top && rect.bottom <= seatBottom + 1 &&
+                view.getComputedStyle(element).visibility !== "hidden") last = Math.max(last, rect.bottom);
+        }
+        const previous = parseFloat(stack.style.getPropertyValue("--dsh-harmony-dock-trim")) || 0;
+        const trim = Math.min(36, Math.max(0, Math.floor(seatBottom - last + previous - 4)));
+        if (trim !== previous) stack.style.setProperty("--dsh-harmony-dock-trim", trim + "px");
+        compactStack = stack;
     }
     function rebind() {
         const nextSeat = doc.querySelector("[data-composer-seat]");
@@ -42,6 +73,7 @@ function installVisualViewportPin(doc) {
         html.classList.toggle("dsh-tavern-coarse-play", narrow.matches);
         if (!narrow.matches && !touch.matches) {
             html.classList.remove("dsh-tavern-viewport-pinned", "dsh-tavern-short-viewport", "dsh-tavern-seat-scroll");
+            compactHarmonyDock(false);
             restore();
             return;
         }
@@ -59,6 +91,12 @@ function installVisualViewportPin(doc) {
         setPx("--dsh-header-bottom", headerBottom);
         // 横屏键盘下优先保留编辑和发送；展开列表改为可关闭的覆盖层。
         html.classList.toggle("dsh-tavern-short-viewport", height - headerBottom < 280);
+        const trimmed = parseFloat(compactStack?.style.getPropertyValue("--dsh-harmony-dock-trim")) || 0;
+        const dockScrolls = Boolean(seat && seat.scrollHeight > seat.clientHeight + trimmed + 1);
+        const composerFocused = doc.activeElement?.matches('[data-composer-input], [data-composer-card] textarea');
+        compactHarmonyDock(html.getAttribute("data-dsh-host-edge-to-edge") === "true" &&
+            !dockScrolls && !composerFocused && (view.innerHeight - height < 8) &&
+            Boolean(seat?.closest('[data-phase="active"]')));
         const pin = seat || doc.querySelector("[data-composer-card]");
         if (pin) {
             const rectTop = pin.getBoundingClientRect().top;
@@ -77,7 +115,8 @@ function installVisualViewportPin(doc) {
         }
         // Only scroll the seat when its content really exceeds the cap: a scrolling seat clips
         // every menu that opens upward from the composer (更多, access mode, model picker).
-        html.classList.toggle("dsh-tavern-seat-scroll", Boolean(seat && seat.scrollHeight > seat.clientHeight + 1));
+        html.classList.toggle("dsh-tavern-seat-scroll", Boolean(seat && seat.scrollHeight > seat.clientHeight +
+            (parseFloat(compactStack?.style.getPropertyValue("--dsh-harmony-dock-trim")) || 0) + 1));
     }
 
     function schedule() {
@@ -88,7 +127,7 @@ function installVisualViewportPin(doc) {
         if (!narrow.matches && !touch.matches) return;
         if ((seat && !seat.isConnected) || (header && !header.isConnected) || records.some(record =>
             Array.from(record.addedNodes).some(node => node.nodeType === 1 &&
-                (node.matches('[data-composer-seat], header') || node.querySelector('[data-composer-seat], ' + TAVERN_HEADER_SELECTOR))))) schedule();
+                (node.matches('[data-composer-seat], [data-composer-stats], header') || node.querySelector('[data-composer-seat], [data-composer-stats], ' + TAVERN_HEADER_SELECTOR))))) schedule();
     }) : null;
     mutations?.observe(doc.body, { childList: true, subtree: true });
     for (const name of ["resize", "orientationchange", "pageshow"]) view.addEventListener(name, schedule);
@@ -104,6 +143,7 @@ function installVisualViewportPin(doc) {
         disposed = true;
         if (frame) view.cancelAnimationFrame(frame);
         observer?.disconnect();
+        compactHarmonyDock(false);
         mutations?.disconnect();
         for (const name of ["resize", "orientationchange", "pageshow"]) view.removeEventListener(name, schedule);
         for (const name of ["focusin", "focusout"]) doc.removeEventListener(name, schedule);
