@@ -225,3 +225,26 @@ test('移动端实际样式：顶栏、键盘、候选、面板、编辑器与�
   })
   assert.deepEqual(errors, [])
 })
+
+test('鸿蒙对话仅借用竖屏手势区上缘，聚焦和横屏保留完整手势避让', { skip: !process.env.TAVERN_BROWSER_TESTS }, async t => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 440, height: 744 } })
+  await page.setContent('<div class="pI_x6G_frame"><section data-phase="active"><div data-composer-seat><div data-composer-card><textarea></textarea></div></div></section></div>')
+  await page.addStyleTag({ content: await readFile(new URL('../tavern-plugin/lib/client-assets/tavern.css', import.meta.url), 'utf8') })
+  const padding = () => page.locator('.pI_x6G_frame').evaluate(el => getComputedStyle(el).paddingBottom)
+  await page.evaluate(() => {
+    document.documentElement.dataset.dshHostEdgeToEdge = 'true'
+    document.documentElement.style.setProperty('--dsh-host-gesture-bottom', '28px')
+  })
+  assert.equal(await padding(), '12px')
+  await page.locator('textarea').focus()
+  assert.equal(await padding(), '28px')
+  await page.locator('textarea').blur()
+  await page.setViewportSize({ width: 744, height: 440 })
+  assert.equal(await padding(), '28px')
+  await page.setViewportSize({ width: 440, height: 744 })
+  await page.evaluate(() => document.documentElement.style.setProperty('--dsh-host-gesture-bottom', '0px'))
+  assert.equal(await padding(), '0px')
+})
