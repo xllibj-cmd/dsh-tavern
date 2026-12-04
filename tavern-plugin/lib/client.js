@@ -21049,7 +21049,7 @@ function createMobileForkComponent(React, call, storage) {
   const tapped = request !== null && view.turns === null;
   return h('section', { role: 'region', 'aria-label': '手机剧情分支', style: { padding: '8px 12px', overflowWrap: 'anywhere' } },
    h('h3', null, tapped ? '从这一轮创建分支' : '剧情分支'),
-   h('p', null, '分支前历史只读；不改原局；不自动请求模型。' + (tapped ? '创建后仍留在原局，由你决定是否打开新对话。' : '完成后由你到会话库打开新局。')),
+   h('p', null, tapped ? '创建后仍留在原局，由你决定是否打开新对话。' : '分支前历史只读；不改原局；不自动请求模型。完成后由你到会话库打开新局。'),
    tapped ? h('p', { 'data-fork-turn': request.turn }, '第' + request.turn + '轮') : null,
    tapped ? button('选择其他轮次', () => list(true), !props.sessionId || pending) : button('选择分支轮次', () => list(), !props.sessionId || pending),
    button('读取持久请求', () => act(async context => { const records = readRecords(context.sessionId); context.patch({ records, storageReady: true }); })),
@@ -21128,7 +21128,6 @@ function createMobileForkHost(React, Component, openSession) {
      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) handle.close();
     } },
     h('div', { className: 'dsh-tavern-prompt-panel' },
-     h('div', { className: 'dsh-tavern-prompt-title' }, '从这一轮创建分支'),
      h(Boundary, { fallback: h('p', { role: 'alert' }, '分支界面出错了；已提交的请求可在「本局设置 → 剧情分支」核对。') },
       h(Component, { sessionId: input.sessionId, request: { turn: input.turn, messageId: input.messageId },
        ...(typeof openSession === 'function' ? { onOpen: fork => openSession(fork) } : {}) })),
