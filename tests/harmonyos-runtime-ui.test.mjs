@@ -20,7 +20,7 @@ function load(source, name, globals) {
   return vm.runInNewContext(js + `\n${name}`, globals);
 }
 const digest = value => createHash('sha256').update(value).digest('hex');
-function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = {}) {
+function fixture({ corruptCopy = false, corruptAlways = false, debug = true, select, constructPicker } = {}) {
   const root = disk.mkdtempSync(join(tmpdir(), 'harmony-ui-'));
   const archive = Buffer.alloc(150000, 73);
   const sha = digest(archive);
@@ -89,8 +89,10 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true } = 
     webview: { WebviewController: class {} }, UIAbility: class {},
     picker: {
       DocumentViewPicker: class {
+        constructor() { constructPicker?.(); }
         select(options) {
           pickerRequests.push(options);
+          if (select) return select(options);
           const archiveOnly = options.fileSuffixFilters?.[0]?.endsWith('|.dshcard');
           return Promise.resolve([archiveOnly ? 'file://selected/card.dshcard' : 'file://selected/card.json', 'file://selected/ignored.png']);
         }
@@ -173,7 +175,7 @@ test('native status and clipboard expose only safe install metrics and native ve
     assert.doesNotMatch(f.clipboard(), /SECRET|authentication|nodeStatus|uiLog|entryUrl|nativeReport/);
     assert.doesNotMatch(f.page.hostReport, /SECRET/);
     assert.match(pageSource, /Text\('原生版本与安装状态'\)/);
-    assert.doesNotMatch(pageSource.slice(pageSource.indexOf('private async copyReport'), pageSource.indexOf('private chooseImport')), /this\.(uiLog|entryUrl|nodeState)/);
+    assert.doesNotMatch(pageSource.slice(pageSource.indexOf('private async copyReport'), pageSource.indexOf('private async chooseImport')), /this\.(uiLog|entryUrl|nodeState)/);
   } finally { f.cleanup(); }
 });
 
@@ -703,3 +705,38 @@ test('previous save cleanup cannot clear a new static card export status',async(
   await active
  }finally{f.cleanup()}
 })
+
+test('picker finishes once on synchronous failure, asynchronous failure and page exit', async () => {
+  let mode = 'constructor', resolveOld;
+  const f = fixture({
+    constructPicker() { if (mode === 'constructor') throw Error('constructor failure'); },
+    select() {
+      if (mode === 'invoke') throw Error('invoke failure');
+      if (mode === 'reject') return Promise.reject(Error('async failure'));
+      if (mode === 'pending') return new Promise(resolve => { resolveOld = resolve; });
+      return Promise.resolve(['file://new']);
+    }
+  });
+  const requests = [];
+  const start = () => {
+    const results = [];
+    requests.push(results);
+    return f.page.chooseImport({
+      fileSelector: { getAcceptType: () => ['.json'] },
+      result: { handleFileList: uris => results.push(Array.from(uris)) }
+    });
+  };
+  try {
+    await start();
+    mode = 'invoke'; await start();
+    mode = 'reject'; await start();
+    mode = 'pending'; const old = start();
+    const count = f.pickerRequests.length;
+    await start();
+    assert.equal(f.pickerRequests.length, count);
+    f.page.aboutToDisappear();
+    mode = 'success'; await start();
+    resolveOld(['file://stale']); await old;
+    assert.deepEqual(requests, [[[]], [[]], [[]], [[]], [[]], [['file://new']]]);
+  } finally { f.cleanup(); }
+});

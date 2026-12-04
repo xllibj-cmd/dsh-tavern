@@ -73,6 +73,7 @@ struct Index {
   @State backupStatus: string = '';
   @State backupActive: boolean = false;
   private backupOperation: number = 0;
+  private finishImport: ((uris: string[]) => void) | undefined;
   @State rootPath: string = '';
   @State hostReport: string = '未运行';
   @State nodeState: string = '未启动';
@@ -119,6 +120,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.finishImport?.([]);
     this.backupWriter.cancel();
     this.themeActive = false;
     this.themeGeneration++;
@@ -180,55 +182,72 @@ struct Index {
     }
   }
 
-  private chooseImport(event: OnShowFileSelectorEvent): void {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    const chooser = new picker.DocumentViewPicker(context);
-    const accepted = event.fileSelector.getAcceptType();
-    const wantsJson = accepted.some(value => value === '.json' || value === 'application/json');
-    const wantsPng = accepted.some(value => value === '.png' || value === 'image/png');
-    // PNG-only remains the character-card contract. A request for any other
-    // raster format (or image/*) is a generic image picker such as wallpaper.
-    const wantsCommonImage = accepted.some(value => value === 'image/*' || value === '.jpg' || value === '.jpeg'
-      || value === '.webp' || value === '.gif' || value === '.bmp' || value === 'image/jpeg'
-      || value === 'image/webp' || value === 'image/gif' || value === 'image/bmp');
-    const wantsSave = accepted.some(value => value === '.dshsave');
-    const wantsCardArchive = accepted.some(value => value === '.dshcard');
-    const wantsText = accepted.length > 0 && accepted.every(value => value === '.txt' || value === '.md');
-    const suffixFilters: Array<string> = [];
-    if (wantsText) {
-      suffixFilters.push('制卡文本素材|.txt,.md');
-    } else if (wantsSave && !wantsJson && !wantsPng) {
-      suffixFilters.push('DSH可恢复存档|.dshsave');
-    } else if (wantsCardArchive && wantsJson && wantsPng) {
-      suffixFilters.push('人物卡|.json,.png,.dshcard');
-    } else if (wantsCardArchive && !wantsJson && !wantsPng) {
-      suffixFilters.push('静态DSH人物卡|.dshcard');
-    } else if (wantsJson && wantsPng) {
-      suffixFilters.push('角色卡或世界书|.json,.png');
-    } else if (wantsJson) {
-      suffixFilters.push('JSON 角色卡或世界书|.json');
-    } else if (wantsCommonImage) {
-      suffixFilters.push('图片|.png,.jpg,.jpeg,.webp,.gif,.bmp');
-    } else if (wantsPng) {
-      suffixFilters.push('PNG 角色卡|.png');
-    }
-    if (suffixFilters.length === 0) {
-      event.result.handleFileList([]);
-      this.append('文件选择取消或未完成：当前页面请求了不支持的导入类型');
+  private async chooseImport(event: OnShowFileSelectorEvent): Promise<void> {
+    const deliver = (uris: string[]): void => {
+      try { event.result.handleFileList(uris); }
+      catch (error) { /* ArkWeb may already have destroyed the requesting page. */ }
+    };
+    if (this.finishImport !== undefined) {
+      deliver([]);
       return;
     }
-    const options: picker.DocumentSelectOptions = {
-      fileSuffixFilters: suffixFilters,
-      maxSelectNumber: 1
+    const finish = (uris: string[]): void => {
+      if (this.finishImport !== finish) { return; }
+      this.finishImport = undefined;
+      deliver(uris);
     };
-    // Only URIs explicitly returned by the system picker reach ArkWeb. Never
-    // enumerate Download or request directory-wide/file-manager permissions.
-    chooser.select(options).then((uris: Array<string>) => {
-      event.result.handleFileList(uris.slice(0, 1));
-    }).catch(() => {
-      event.result.handleFileList([]);
-      this.append('文件选择取消或未完成');
-    });
+    this.finishImport = finish;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+      if (!context) { finish([]); return; }
+      const accepted = event.fileSelector.getAcceptType();
+      const wantsJson = accepted.some(value => value === '.json' || value === 'application/json');
+      const wantsPng = accepted.some(value => value === '.png' || value === 'image/png');
+      // PNG-only remains the character-card contract. A request for any other
+      // raster format (or image/*) is a generic image picker such as wallpaper.
+      const wantsCommonImage = accepted.some(value => value === 'image/*' || value === '.jpg' || value === '.jpeg'
+        || value === '.webp' || value === '.gif' || value === '.bmp' || value === 'image/jpeg'
+        || value === 'image/webp' || value === 'image/gif' || value === 'image/bmp');
+      const wantsSave = accepted.some(value => value === '.dshsave');
+      const wantsCardArchive = accepted.some(value => value === '.dshcard');
+      const wantsText = accepted.length > 0 && accepted.every(value => value === '.txt' || value === '.md');
+      const suffixFilters: Array<string> = [];
+      if (wantsText) {
+        suffixFilters.push('制卡文本素材|.txt,.md');
+      } else if (wantsSave && !wantsJson && !wantsPng) {
+        suffixFilters.push('DSH可恢复存档|.dshsave');
+      } else if (wantsCardArchive && wantsJson && wantsPng) {
+        suffixFilters.push('人物卡|.json,.png,.dshcard');
+      } else if (wantsCardArchive && !wantsJson && !wantsPng) {
+        suffixFilters.push('静态DSH人物卡|.dshcard');
+      } else if (wantsJson && wantsPng) {
+        suffixFilters.push('角色卡或世界书|.json,.png');
+      } else if (wantsJson) {
+        suffixFilters.push('JSON 角色卡或世界书|.json');
+      } else if (wantsCommonImage) {
+        suffixFilters.push('图片|.png,.jpg,.jpeg,.webp,.gif,.bmp');
+      } else if (wantsPng) {
+        suffixFilters.push('PNG 角色卡|.png');
+      }
+      if (suffixFilters.length === 0) {
+        finish([]);
+        this.append('文件选择取消或未完成：当前页面请求了不支持的导入类型');
+        return;
+      }
+      const options: picker.DocumentSelectOptions = {
+        fileSuffixFilters: suffixFilters,
+        maxSelectNumber: 1
+      };
+      // Only the URI explicitly returned by the system picker reaches ArkWeb.
+      const chooser = new picker.DocumentViewPicker(context);
+      const uris = await chooser.select(options);
+      finish(uris.slice(0, 1));
+    } catch (error) {
+      if (this.finishImport === finish) {
+        finish([]);
+        this.append('文件选择取消或未完成');
+      }
+    }
   }
 
   private safeCode(value: string | undefined): string {
