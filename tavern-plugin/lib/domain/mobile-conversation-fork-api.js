@@ -1,9 +1,14 @@
 import {forkError,forkKeys,forkId,forkRequest} from './mobile-conversation-fork-record.js'
 const fields=Object.freeze({listMobileForkTargets:['sessionId'],prepareMobileFork:['sessionId','turn'],commitMobileFork:['sessionId','request'],queryMobileFork:['sessionId','requestId'],recoverMobileFork:['sessionId','requestId']})
+// The reply identity is optional and bounded; it is compared, never parsed.
+const replyIdentity=value=>typeof value==='string'&&value.length>0&&value.length<=256&&!/[\u0000-\u001f\u007f]/.test(value)
 export function validateMobileForkRpc(method,args){
  if(!Object.hasOwn(fields,method))return false
- forkKeys(args,fields[method]);if(!forkId(args.sessionId))throw forkError('INVALID')
+ // The message entry names the reply it tapped; the turn picker still sends only a turn.
+ const withReply=method==='prepareMobileFork'&&args&&typeof args==='object'&&Object.hasOwn(args,'messageId')
+ forkKeys(args,withReply?[...fields[method],'messageId']:fields[method]);if(!forkId(args.sessionId))throw forkError('INVALID')
  if(method==='prepareMobileFork'&&(!Number.isSafeInteger(args.turn)||args.turn<1))throw forkError('INVALID')
+ if(withReply&&!replyIdentity(args.messageId))throw forkError('INVALID')
  if(method==='commitMobileFork'&&forkRequest(args.request).sessionId!==args.sessionId)throw forkError('SESSION')
  if(['queryMobileFork','recoverMobileFork'].includes(method)&&!forkId(args.requestId))throw forkError('INVALID')
  return true
@@ -16,7 +21,7 @@ export function createMobileForkApi({preparation,transactions,withSource}){
  return Object.freeze({async call(method,args){
   if(!validateMobileForkRpc(method,args))throw forkError('INVALID')
   if(method==='listMobileForkTargets')return withSource(args.sessionId,()=>preparation.list(args.sessionId))
-  if(method==='prepareMobileFork')return withSource(args.sessionId,()=>preparation.prepare(args.sessionId,args.turn))
+  if(method==='prepareMobileFork')return withSource(args.sessionId,()=>preparation.prepare(args.sessionId,args.turn,args.messageId))
   if(method==='queryMobileFork')return {fork:result(await bound(args.sessionId,args.requestId))}
   if(method==='recoverMobileFork'){if(!await bound(args.sessionId,args.requestId))return {fork:null};return {fork:result(await transactions.recover(args.requestId))}}
   try{return {fork:result(await transactions.commit(args.request))}}catch(error){

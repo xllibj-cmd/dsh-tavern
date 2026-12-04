@@ -268,6 +268,53 @@ test('自由故事分支同样保留经原表单复算的开局状态，不携�
  assert.equal(preview.summary.scriptCursor,undefined)
 })
 
+// Round 6 is regenerated into the synthetic native round 7: its own reply
+// replaces the old one on screen, and a model-only copy lands under round 6.
+function regenerate(f,{story=6,synthetic=7,id='regen-'+synthetic}={}) {
+ const end=f.events.findLast(event=>event.type==='turn/end'&&Number(event.data.turn)===story).seq
+ f.events.push({seq:f.events.length,type:'turn/start',data:{turn:synthetic}})
+ f.events.push({seq:f.events.length,type:'assistant/message',data:{turn:synthetic,message:{id,source:{kind:'model'},content:[{type:'text',text:'重生成正文'}]}}})
+ f.events.push({seq:f.events.length,type:'turn/end',data:{turn:synthetic,reason:{kind:'completed'}}})
+ f.events.push({seq:f.events.length,type:'assistant/message',data:{turn:story,message:{id:'tavern-regen:op',source:{kind:'model'},content:[{type:'text',text:'重生成正文'}]}},surfaceOp:{op:'replace',startSeq:end-1,endSeq:end-1}})
+ f.current.messages.at(-1).text='重生成正文'
+ f.current.regeneratedDshTurns={[story]:synthetic};f.current.suppressedDshTurns=[synthetic]
+}
+test('消息入口绑定玩家点的那条回复：重生成后的合成轮回复可用，被替换的旧回复和模型侧副本被拒',async()=>{
+ const f=fixture(3);regenerate(f)
+ const preview=await f.api.prepare('session-source',6,'regen-7')
+ assert.equal(preview.summary.turn,6);assert.equal(preview.summary.messageCount,6)
+ // The model-only copy that lands after the synthetic round belongs to the cut.
+ assert.equal(preview.target.atSeq,f.events.length-1)
+ assert.equal((await f.api.prepare('session-source',6)).target.atSeq,f.events.length-1,'the turn-only entry is unchanged')
+ for(const messageId of ['native-6','tavern-regen:op','native-4','missing'])
+  await assert.rejects(f.api.prepare('session-source',6,messageId),{code:'MOBILE_FORK_REPLY'})
+ await assert.rejects(f.api.prepare('session-source',4,'regen-7'),{code:'MOBILE_FORK_REPLY'})
+ assert.equal(f.events.filter(event=>event.surfaceOp?.op==='replace').length,1,'preview writes nothing')
+})
+test('物化时重验回复身份：预览后该轮又被重生成，即使存档版本未变也不按旧票据创建',async()=>{
+ const f=fixture(3);regenerate(f)
+ const preview=await f.api.prepare('session-source',6,'regen-7')
+ regenerate(f,{synthetic:8})
+ const result=await f.api.materialize('session-source',preview.ticket,targets).then(()=>({ok:true}),error=>error.code)
+ assert.equal(result,'MOBILE_FORK_REPLY')
+ const fresh=await f.api.prepare('session-source',6,'regen-8')
+ assert.equal((await f.api.materialize('session-source',fresh.ticket,targets)).inheritedHistory.turn,6)
+})
+test('同一轮号重新开始后，前一次尝试的回复不再代表这一轮',async()=>{
+ const f=fixture(3)
+ f.events.push({seq:f.events.length,type:'turn/start',data:{turn:6}})
+ f.events.push({seq:f.events.length,type:'assistant/message',data:{turn:6,message:{id:'again-6',source:{kind:'model'},content:[{type:'text',text:'重新开始'}]}}})
+ f.events.push({seq:f.events.length,type:'turn/end',data:{turn:6,reason:{kind:'completed'}}})
+ await assert.rejects(f.api.prepare('session-source',6,'native-6'),{code:'MOBILE_FORK_REPLY'})
+ assert.equal((await f.api.prepare('session-source',6,'again-6')).summary.turn,6)
+})
+test('回退掉的轮次不再是分支目标，旧回复身份不会落到别的轮次',async()=>{
+ const f=fixture(3)
+ f.current.messages.splice(-2)
+ assert.equal(f.current.messages.at(-1).turn,4)
+ await assert.rejects(f.api.prepare('session-source',6,'native-6'),{code:'MOBILE_FORK_HISTORY_LIMIT'})
+ assert.equal((await f.api.prepare('session-source',4,'native-4')).summary.turn,4)
+})
 test('目标列表不读取完整历史；缺失快照在预览返回明确错误',async()=>{
  const f=await scriptedForkFixture()
  f.states.delete(1)

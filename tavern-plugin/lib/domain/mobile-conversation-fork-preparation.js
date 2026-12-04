@@ -70,8 +70,24 @@ function prefix(events, atSeq) {
  return value
 }
 function head(chat) {
- return { chatId: chat.id, sessionId: chat.sessionId, storageRevision: chat._storageRevision,
-  branchId: chat.timeline?.branchId || '', revision: chat.timeline?.revision || 0 }
+  return { chatId: chat.id, sessionId: chat.sessionId, storageRevision: chat._storageRevision,
+    branchId: chat.timeline?.branchId || '', revision: chat.timeline?.revision || 0 }
+}
+// The reply the player tapped must still be the one standing for the turn: an
+// append-origin model message of the turn's current native round, written by
+// its latest attempt. Replaced copies stay model-only, the transcript never
+// shows them; a restarted turn number abandons its earlier attempt.
+function assertReply(events, messageId, nativeTurn, completed) {
+  let lastStart = -1, standing = false
+  for (const event of events) {
+    const turn = Number(event.data?.turn)
+    if (event.type === 'turn/start' && turn === nativeTurn) { lastStart = event.seq; standing = false }
+    if (event.type !== 'assistant/message' || event.data?.message?.id !== messageId || event.data.message.source?.kind !== 'model') continue
+    const op = event.surfaceOp
+    if (turn !== nativeTurn || (op !== undefined && op !== 'append' && op?.op !== 'append')) continue
+    if (event.seq > lastStart) standing = true
+  }
+  if (!standing || !completed.has(nativeTurn)) fail('REPLY')
 }
 /** Read-only preparation seam, NOT the persistent fork transaction or a public
  * RPC. Native access must observe without resuming an Agent; assertStatic MUST
@@ -92,7 +108,7 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
   idle(source,await isBusy(sessionId));await assertStatic(source)
   return source
  }
- async function select(source, turn) {
+ async function select(source, turn, messageId) {
   if (!Number.isSafeInteger(turn) || turn < 1) fail('TURN')
   const session = await native(source.sessionId), events = sessionEvents(session)
   digest(events) // Reject accessor/hook payloads before any native field inspection.
@@ -115,6 +131,7 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
   await assertStatic(state)
   const endedAt = conversationForkBoundary(session,selected.state,turn)
   const nativeTurn = Number(selected.state.regeneratedDshTurns?.[turn]) || turn
+  if (messageId !== undefined) assertReply(events, messageId, nativeTurn, completed)
   const results = [assistantResultForTurn(session,turn),assistantResultForTurn(session,nativeTurn)].filter(Boolean)
   const atSeq = Math.max(endedAt,...results.map(result=>result.event.seq))
   const following = events.find(event=>event.type==='turn/start' && event.seq>endedAt)
@@ -134,8 +151,9 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
    if(digest(head(await sourceFor(sessionId)))!==digest(expected))fail('STALE')
    return {turns,requiresInheritedHistoryReadOnly:true}
   },
-  async prepare(sessionId,turn) {
-   const source = await sourceFor(sessionId), expected = head(source), selected = await select(source,turn)
+  async prepare(sessionId,turn,messageId) {
+   if(messageId!==undefined&&(typeof messageId!=='string'||!messageId.length||messageId.length>160))fail('INVALID')
+   const source = await sourceFor(sessionId), expected = head(source), selected = await select(source,turn,messageId)
    // A preview may span async snapshot/static-resource reads. Never bless a
    // target that already changed while the user was waiting for the preview.
    const fresh = await sourceFor(sessionId)
@@ -145,7 +163,8 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
    while (tickets.size >= 64) tickets.delete(tickets.keys().next().value)
    const ticket = randomUUID(), target = { ...expected, turn, atSeq: selected.atSeq,
     stateChatId: selected.stateChatId, stateRevision: selected.stateRevision, stateDigest: selected.stateDigest, nativeDigest: selected.nativeDigest }
-   tickets.set(ticket,{target,createdAt:time,expiresAt:time+10*60*1000})
+   // The tapped reply is part of what the ticket commits to, re-proved at materialize.
+   tickets.set(ticket,{target,messageId,createdAt:time,expiresAt:time+10*60*1000})
    return { ticket, target: structuredClone(target), summary: { turn, messageCount:selected.state.messages.length, title:selected.state.title || selected.state.cardName || '', requiresInheritedHistoryReadOnly:true,
     ...(selected.state.mode === 'script' ? { scriptCursor:selected.state.scriptState.cursor, scriptTotal:selected.state.scriptState.totalChunks } : {}) } }
   },
@@ -158,7 +177,7 @@ export function createMobileForkPreparation({ read, readRevision, native, assert
    if (plan.targets && digest(plan.targets) !== digest(ownedTargets)) fail('TARGET_CONFLICT')
    const source = await sourceFor(sessionId)
    if (digest(head(source)) !== digest({ chatId:plan.target.chatId,sessionId:plan.target.sessionId,storageRevision:plan.target.storageRevision,branchId:plan.target.branchId,revision:plan.target.revision })) fail('STALE')
-   const expected = head(source), selected = await select(source,plan.target.turn)
+   const expected = head(source), selected = await select(source,plan.target.turn,plan.messageId)
    if (selected.stateDigest !== plan.target.stateDigest || selected.nativeDigest !== plan.target.nativeDigest || selected.atSeq !== plan.target.atSeq) fail('STALE')
    const fresh = await sourceFor(sessionId)
    if (digest(head(fresh)) !== digest(expected)) fail('STALE')

@@ -97,6 +97,13 @@ for (const scripted of [false,true]) test('真实HTTP与JSONL原生存储：'+(s
  const targets=await host.rpc('listMobileForkTargets',{sessionId:'fork-source'});assert.equal(targets.turns.at(-1).turn,scripted?4:2);
  const preview=await host.rpc('prepareMobileFork',{sessionId:'fork-source',turn:2});
  if(scripted)assert.equal(preview.summary.scriptCursor,2);
+ // The message entry names the reply it tapped; the server binds it or refuses.
+ const fromReply=await host.rpc('prepareMobileFork',{sessionId:'fork-source',turn:2,messageId:'a'});
+ assert.equal(fromReply.summary.turn,2);assert.equal(fromReply.summary.messageCount,2);assert.equal(typeof fromReply.summary.title,'string')
+ await assert.rejects(host.rpc('prepareMobileFork',{sessionId:'fork-source',turn:2,messageId:'no-such-reply'}),/MOBILE_FORK_REPLY/);
+ await assert.rejects(host.rpc('prepareMobileFork',{sessionId:'fork-source',turn:2,messageId:{id:'a'}}),/MOBILE_FORK_INVALID/);
+ if(scripted)await assert.rejects(host.rpc('prepareMobileFork',{sessionId:'fork-source',turn:4,messageId:'a'}),/MOBILE_FORK_REPLY/);
+ assert.equal((await host.rpc('listMobileForkTargets',{sessionId:'fork-source'})).turns.some(row=>row.messageId),false)
 
  const request={requestId:'http-fork',sessionId:'fork-source',ticket:preview.ticket};
  const first=await host.rpc('commitMobileFork',{sessionId:'fork-source',request});assert.equal(first.fork.phase,'completed');
@@ -118,6 +125,10 @@ for (const scripted of [false,true]) test('真实HTTP与JSONL原生存储：'+(s
  }
 
  await assert.rejects(host.rpc('prepareMobileFork',{sessionId:'fork-source',turn:2,path:'/outside'}),/MOBILE_FORK_INVALID/);
+ const replyFork=await host.rpc('commitMobileFork',{sessionId:'fork-source',request:{requestId:'http-fork-reply',sessionId:'fork-source',ticket:fromReply.ticket}});
+ assert.equal(replyFork.fork.phase,'completed');assert.notEqual(replyFork.fork.sessionId,first.fork.sessionId);
+ assert.equal((await persistence.read(replyFork.fork.chatId)).messages.at(-1).text,'original prose');
+ assert.deepEqual((await persistence.read('fork-chat')).messages,live.messages,'the source game is untouched');
  await assert.rejects(host.rpc('queryMobileFork',{sessionId:'another',requestId:'http-fork'}),/MOBILE_FORK_SESSION/);
  assert.ok(!JSON.stringify(first).includes('nonce'));
  await host.dispose();

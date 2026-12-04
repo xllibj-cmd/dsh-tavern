@@ -13,6 +13,21 @@ test('分支RPC严格白名单、跨局查询拒绝、仅显式恢复才触发�
  await api.call('recoverMobileFork',{sessionId:'source',requestId:'r'});assert.equal(recovered,1)
  assert.throws(()=>validateMobileForkRpc('prepareMobileFork',{sessionId:'source',turn:2,path:'/private'}),{code:'MOBILE_FORK_INVALID'})
 })
+test('消息入口的 prepare 可带回复身份并原样交给准备层；身份只接受有界的普通字符串',async()=>{
+ const prepared=[]
+ const api=createMobileForkApi({preparation:{prepare:async(...args)=>{prepared.push(args);return {ticket:id}}},withSource:async(_,f)=>f(),transactions:{}})
+ assert.equal(validateMobileForkRpc('prepareMobileFork',{sessionId:'source',turn:2}),true)
+ await api.call('prepareMobileFork',{sessionId:'source',turn:2})
+ await api.call('prepareMobileFork',{sessionId:'source',turn:2,messageId:'msg-7f3a'})
+ assert.deepEqual(prepared,[['source',2,undefined],['source',2,'msg-7f3a']])
+ for(const messageId of ['', 'x'.repeat(257), 7, null, ['a'], 'a\nb', 'a\u0000'])
+  assert.throws(()=>validateMobileForkRpc('prepareMobileFork',{sessionId:'source',turn:2,messageId}),{code:'MOBILE_FORK_INVALID'})
+ for(const args of [{sessionId:'source',turn:2,messageId:'a',turn2:3},{sessionId:'source',messageId:'a'},{sessionId:'source',turn:0,messageId:'a'}])
+  assert.throws(()=>validateMobileForkRpc('prepareMobileFork',args),{code:'MOBILE_FORK_INVALID'})
+ // The turn-only entry keeps its exact shape; other methods never accept a reply identity.
+ assert.throws(()=>validateMobileForkRpc('listMobileForkTargets',{sessionId:'source',messageId:'a'}),{code:'MOBILE_FORK_INVALID'})
+ assert.throws(()=>validateMobileForkRpc('commitMobileFork',{sessionId:'source',request:{requestId:'r',sessionId:'source',ticket:id},messageId:'a'}),{code:'MOBILE_FORK_INVALID'})
+})
 test('分支可见性仅允许completed且伴随所有权证明，普通导入仍按原守卫',async()=>{
  let phase='publishing',owned=true
  const base={sessionVisible:async id=>id==='normal'||id==='session-mobile-import',resourceVisible:async()=>true,filterPaths:async rows=>rows}
