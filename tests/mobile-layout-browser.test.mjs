@@ -267,3 +267,29 @@ test('鸿蒙底栏在竖屏、横屏和键盘上沿均不重复扣除手势区',
   await page.evaluate(() => window.releaseTestPin())
   assert.equal(await page.locator('.pI_x6G_frame').evaluate(el => el.style.getPropertyPriority('padding-bottom')), 'important')
 })
+
+test('鸿蒙仅在横屏活跃对话去除左右留边，不改上下避让', { skip: !process.env.TAVERN_BROWSER_TESTS }, async t => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 744, height: 440 } })
+  await page.setContent('<div class="pI_x6G_frame"><section data-phase="active"><div data-conversation-scroll><div data-composer-seat></div></div></section></div>')
+  await page.addStyleTag({ content: await readFile(new URL('../tavern-plugin/lib/client-assets/tavern.css', import.meta.url), 'utf8') })
+  await page.evaluate(() => {
+    const root = document.documentElement
+    root.dataset.dshHostEdgeToEdge = 'true'
+    for (const [edge, value] of Object.entries({ left: 52, right: 20, top: 12, bottom: 28 })) {
+      root.style.setProperty('--dsh-host-safe-' + edge, value + 'px')
+    }
+  })
+  const insets = () => page.locator('.pI_x6G_frame').evaluate(el => {
+    const style = getComputedStyle(el)
+    return [style.paddingLeft, style.paddingRight, style.paddingTop, style.paddingBottom]
+  })
+  assert.deepEqual(await insets(), ['0px', '0px', '12px', '28px'])
+  await page.setViewportSize({ width: 440, height: 744 })
+  assert.deepEqual(await insets(), ['52px', '20px', '12px', '28px'])
+  await page.setViewportSize({ width: 744, height: 440 })
+  await page.locator('[data-phase]').evaluate(el => { el.dataset.phase = 'hero' })
+  assert.deepEqual(await insets(), ['52px', '20px', '12px', '28px'])
+})

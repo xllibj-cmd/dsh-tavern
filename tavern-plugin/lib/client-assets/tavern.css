@@ -2904,3 +2904,12 @@ html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
   [data-composer-seat] > [class$="_composerStack"] {
   margin-block-end: calc(-1 * var(--dsh-harmony-dock-trim, 0px));
 }
+
+/* Let active Harmony conversations use the full landscape width on either
+   rotation. Other pages and native diagnostics retain their safe insets. */
+@media (orientation: landscape) {
+  :root[data-dsh-host-edge-to-edge="true"] .pI_x6G_frame:has([data-phase="active"] [data-conversation-scroll] [data-composer-seat]) {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+}
