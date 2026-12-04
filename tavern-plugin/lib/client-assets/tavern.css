@@ -2877,3 +2877,17 @@ details.dsh-tavern-recall-guide > summary .dsh-tavern-recall-guide-heading > spa
   padding: var(--dsh-host-safe-top, 0px) var(--dsh-host-safe-right, 0px)
            var(--dsh-host-safe-bottom, 0px) var(--dsh-host-safe-left, 0px);
 }
+
+/* On Harmony the frame already reserves the system gesture inset. Anchor the
+   whole composer group even when the chat is short; do not reserve it twice. */
+html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
+  [data-conversation-scroll] > [data-composer-seat] {
+  margin-block-start: auto;
+  bottom: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
+  [data-composer-seat] :is(div[class$="_root"], div[class*="_root "]):has(> [data-composer-stats]) {
+  padding-bottom: 0;
+}
