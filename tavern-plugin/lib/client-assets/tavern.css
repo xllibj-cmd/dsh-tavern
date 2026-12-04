@@ -2905,11 +2905,11 @@ html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
   margin-block-end: calc(-1 * var(--dsh-harmony-dock-trim, 0px));
 }
 
-/* Use the upper part of the gesture inset in a portrait conversation.
-   Keep at least 12px of any existing reserve, and leave keyboard layout alone. */
+/* In a portrait chat, the stats row can share the system indicator band.
+   Keep native gesture handling, and restore normal spacing while editing or
+   when the stats row is absent (so the send controls never occupy that band). */
 @media (orientation: portrait) {
-  :root[data-dsh-host-edge-to-edge="true"] .pI_x6G_frame:has([data-phase="active"] [data-composer-seat]):not(:has([data-composer-input]:focus, [data-composer-card] textarea:focus)) {
-    --dsh-gesture-reserve: var(--dsh-host-gesture-bottom, var(--dsh-host-safe-bottom, 0px));
-    padding-bottom: clamp(0px, max(12px, calc(var(--dsh-gesture-reserve) - 16px)), var(--dsh-gesture-reserve));
+  :root[data-dsh-host-edge-to-edge="true"] .pI_x6G_frame:has([data-phase="active"] [data-composer-seat] [data-composer-stats]):not(:has([data-composer-input]:focus, [data-composer-card] textarea:focus)) {
+    padding-bottom: 0;
   }
 }
