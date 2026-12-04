@@ -76,6 +76,7 @@ struct Index {
   private finishImport: ((uris: string[]) => void) | undefined;
   @State rootPath: string = '';
   @State hostReport: string = '未运行';
+  @State bottomLayoutReport: string = '';
   @State nodeState: string = '未启动';
   @State uiLog: string = '';
   @State entryUrl: string = '';
@@ -385,6 +386,37 @@ struct Index {
     })()`;
     try { this.controller.runJavaScript(script).catch(() => {}); }
     catch (error) { /* A not-yet-mounted page retries at page end / inset update. */ }
+  }
+
+  private async measureBottomLayout(): Promise<void> {
+    if (!this.themeActive || this.entryOrigin === '' || this.entryUrl === '') { return; }
+    // Fixed layout measurement: no text, DOM markup, URL, or user data crosses the bridge.
+    const script = `(() => {
+      const box = selector => {
+        const el = document.querySelector(selector);
+        if (!el) return -1;
+        const rect = el.getBoundingClientRect();
+        return rect.height > 0 ? Math.round(rect.bottom) : -1;
+      };
+      const viewport = window.visualViewport;
+      const root = getComputedStyle(document.documentElement);
+      return [
+        Math.round(window.innerHeight), Math.round(viewport ? viewport.height + viewport.offsetTop : window.innerHeight),
+        Math.round(parseFloat(root.getPropertyValue('--dsh-host-gesture-bottom')) || 0),
+        box('.pI_x6G_frame'), box('[data-phase="active"]'), box('[data-conversation-scroll]'),
+        box('[data-composer-seat]'), box('[data-composer-card]'), box('[data-composer-stats]')
+      ];
+    })()`;
+    try {
+      const raw = await this.controller.runJavaScript(script);
+      const values = JSON.parse(raw) as number[];
+      if (!Array.isArray(values) || values.length !== 9 ||
+        !values.every(value => Number.isInteger(value) && value >= -1 && value <= 20000)) {
+        this.bottomLayoutReport = '布局尚未就绪';
+        return;
+      }
+      this.bottomLayoutReport = '窗口／可视区／手势区／外框／对话／滚动区／底栏／输入框／统计栏：' + values.join(' / ');
+    } catch (error) { this.bottomLayoutReport = '布局测量未完成'; }
   }
 
   private hideAcceptedKeyboard(): void {
@@ -771,6 +803,8 @@ struct Index {
             Text('Node：' + this.nodeState).fontSize(12).fontColor(this.systemIconColor)
             Text(this.hostReport).fontSize(12).fontColor(this.systemIconColor)
             Button('复制安全摘要').onClick(() => { this.copyReport(); })
+            Button('测量对话底栏').onClick(() => { this.measureBottomLayout(); })
+            if (this.bottomLayoutReport !== '') { Text(this.bottomLayoutReport).fontSize(12).fontColor(this.systemIconColor) }
             Row({ space: 8 }) {
               Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })
               Button('下次启动回退').onClick(() => { this.requestOperation('rollback'); })
