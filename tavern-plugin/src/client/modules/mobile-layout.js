@@ -14,7 +14,8 @@ function installVisualViewportPin(doc) {
     const properties = ["--dsh-vv-top", "--dsh-vv-height", "--dsh-composer-offset", "--dsh-sheet-max", "--dsh-header-bottom", "--dsh-composer-left", "--dsh-composer-width"];
     const previous = properties.map(name => [name, html.style.getPropertyValue(name), html.style.getPropertyPriority(name)]);
     let frame = 0, disposed = false, seat = null, header = null, compactStack = null;
-    let dockFrame = null, previousDockPadding = null;
+    let dockFrame = null;
+    const pinnedPadding = new Map();
     const observer = typeof view.ResizeObserver === "function" ? new view.ResizeObserver(schedule) : null;
     function setPx(name, value) {
         const next = Math.max(0, Math.round(value)) + "px";
@@ -27,21 +28,25 @@ function installVisualViewportPin(doc) {
             else html.style.removeProperty(name);
         }
     }
-    function pinHarmonyFrame(next) {
-        if (dockFrame !== next) {
-            if (dockFrame && previousDockPadding && dockFrame.style.getPropertyValue("padding-bottom") === "0px" &&
-                dockFrame.style.getPropertyPriority("padding-bottom") === "important") {
-                const [value, priority] = previousDockPadding;
-                if (value) dockFrame.style.setProperty("padding-bottom", value, priority);
-                else dockFrame.style.removeProperty("padding-bottom");
+    function pinHarmonyFrame(next, edges = []) {
+        for (const [edge, previous] of pinnedPadding) {
+            if (dockFrame === next && edges.includes(edge)) continue;
+            if (dockFrame.style.getPropertyValue(edge) === "0px" &&
+                dockFrame.style.getPropertyPriority(edge) === "important") {
+                const [value, priority] = previous;
+                if (value) dockFrame.style.setProperty(edge, value, priority);
+                else dockFrame.style.removeProperty(edge);
             }
-            dockFrame = next;
-            previousDockPadding = next ? [next.style.getPropertyValue("padding-bottom"),
-                next.style.getPropertyPriority("padding-bottom")] : null;
+            pinnedPadding.delete(edge);
         }
-        if (dockFrame && (dockFrame.style.getPropertyValue("padding-bottom") !== "0px" ||
-            dockFrame.style.getPropertyPriority("padding-bottom") !== "important")) {
-            dockFrame.style.setProperty("padding-bottom", "0px", "important");
+        dockFrame = next;
+        if (!next) return;
+        for (const edge of edges) {
+            if (!pinnedPadding.has(edge)) pinnedPadding.set(edge,
+                [next.style.getPropertyValue(edge), next.style.getPropertyPriority(edge)]);
+            if (next.style.getPropertyValue(edge) !== "0px" || next.style.getPropertyPriority(edge) !== "important") {
+                next.style.setProperty(edge, "0px", "important");
+            }
         }
     }
     function compactHarmonyDock(allowed) {
@@ -115,10 +120,17 @@ function installVisualViewportPin(doc) {
         // The shell already ends at visualViewport above the keyboard.
         // A system-gesture inset there (or in landscape) only adds a second gap.
         const keyboardShown = html.getAttribute("data-dsh-host-keyboard") === "shown";
-        const shareGestures = html.getAttribute("data-dsh-host-edge-to-edge") === "true" &&
-            Boolean(seat?.closest('[data-phase="active"]')) &&
-            (keyboardShown || Boolean(stats?.getBoundingClientRect().height));
-        pinHarmonyFrame(shareGestures ? scope ?? null : null);
+        const activeHarmonyChat = html.getAttribute("data-dsh-host-edge-to-edge") === "true" &&
+            Boolean(seat?.closest('[data-phase="active"]'));
+        const edges = [];
+        if (activeHarmonyChat && (keyboardShown || Boolean(stats?.getBoundingClientRect().height))) {
+            edges.push("padding-bottom");
+        }
+        // The inline inset owner is the same one used for the confirmed bottom fix.
+        if (activeHarmonyChat && view.matchMedia("(orientation: landscape)").matches) {
+            edges.push("padding-left", "padding-right");
+        }
+        pinHarmonyFrame(edges.length ? scope ?? null : null, scope ? edges : []);
         const trimmed = parseFloat(compactStack?.style.getPropertyValue("--dsh-harmony-dock-trim")) || 0;
         const dockScrolls = Boolean(seat && seat.scrollHeight > seat.clientHeight + trimmed + 1);
         compactHarmonyDock(html.getAttribute("data-dsh-host-edge-to-edge") === "true" &&
@@ -152,11 +164,12 @@ function installVisualViewportPin(doc) {
     // 会话切换会替换 seat；只在结构锚点变化时重新测量，不遍历流式正文。
     const mutations = typeof view.MutationObserver === "function" && doc.body ? new view.MutationObserver(records => {
         if (!narrow.matches && !touch.matches) return;
-        if ((dockFrame && !seat?.querySelector("[data-composer-stats]")) || (seat && !seat.isConnected) || (header && !header.isConnected) || records.some(record =>
+        if (records.some(record => record.type === "attributes" && record.target.contains(seat)) ||
+            (dockFrame && !seat?.querySelector("[data-composer-stats]")) || (seat && !seat.isConnected) || (header && !header.isConnected) || records.some(record =>
             Array.from(record.addedNodes).some(node => node.nodeType === 1 &&
                 (node.matches('[data-composer-seat], [data-composer-stats], header') || node.querySelector('[data-composer-seat], [data-composer-stats], ' + TAVERN_HEADER_SELECTOR))))) schedule();
     }) : null;
-    mutations?.observe(doc.body, { childList: true, subtree: true });
+    mutations?.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-phase"] });
     const nativeGeometry = typeof view.MutationObserver === "function" ? new view.MutationObserver(schedule) : null;
     nativeGeometry?.observe(html, { attributes: true, attributeFilter: ["data-dsh-host-edge-to-edge", "data-dsh-host-keyboard"] });
     for (const name of ["resize", "orientationchange", "pageshow"]) view.addEventListener(name, schedule);

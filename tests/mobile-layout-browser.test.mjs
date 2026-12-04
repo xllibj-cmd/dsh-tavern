@@ -272,8 +272,8 @@ test('鸿蒙仅在横屏活跃对话去除左右留边，不改上下避让', { 
   const { chromium } = await import('playwright')
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 744, height: 440 } })
-  await page.setContent('<div class="pI_x6G_frame"><section data-phase="active"><div data-conversation-scroll><div data-composer-seat></div></div></section></div>')
+  const page = await browser.newPage({ viewport: { width: 744, height: 440 }, hasTouch: true })
+  await page.setContent('<div class="pI_x6G_frame" style="padding-left:52px!important;padding-right:20px!important"><section data-phase="active"><div data-conversation-scroll><div data-composer-seat></div></div></section></div>')
   await page.addStyleTag({ content: await readFile(new URL('../tavern-plugin/lib/client-assets/tavern.css', import.meta.url), 'utf8') })
   await page.evaluate(() => {
     const root = document.documentElement
@@ -282,14 +282,22 @@ test('鸿蒙仅在横屏活跃对话去除左右留边，不改上下避让', { 
       root.style.setProperty('--dsh-host-safe-' + edge, value + 'px')
     }
   })
+  const client = await readFile(new URL('../tavern-plugin/lib/client.js', import.meta.url), 'utf8')
+  const source = client.slice(client.indexOf('function composerOffsetPx('), client.indexOf('function nativeFullscreenElement('))
+  await page.addScriptTag({ content: source + '\nwindow.releaseTestPin = installVisualViewportPin(document);' })
+  const left = px => page.waitForFunction(px =>
+    getComputedStyle(document.querySelector('.pI_x6G_frame')).paddingLeft === px, px)
   const insets = () => page.locator('.pI_x6G_frame').evaluate(el => {
     const style = getComputedStyle(el)
     return [style.paddingLeft, style.paddingRight, style.paddingTop, style.paddingBottom]
   })
   assert.deepEqual(await insets(), ['0px', '0px', '12px', '28px'])
   await page.setViewportSize({ width: 440, height: 744 })
+  await left('52px')
   assert.deepEqual(await insets(), ['52px', '20px', '12px', '28px'])
   await page.setViewportSize({ width: 744, height: 440 })
+  await left('0px')
   await page.locator('[data-phase]').evaluate(el => { el.dataset.phase = 'hero' })
+  await left('52px')
   assert.deepEqual(await insets(), ['52px', '20px', '12px', '28px'])
 })
