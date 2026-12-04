@@ -69,6 +69,8 @@ export async function install(page) {
   await page.setContent(html)
   await page.addScriptTag({ content: libraries + `
 ${viewportCode}
+// This suite models the responsive web profile; Harmony candidate behavior has its own test.
+const TAVERN_HARMONY_BASIC=false;
 window.releaseViewport=installVisualViewportPin(document);
 let panel={sessionId:'fixture',messageId:'m',phase:'ready',expanded:true,choices:Array.from({length:12},(_,i)=>({type:i%2?'scene':'action',text:'候选 '+(i+1)+'：推开书店的门，向柜台后的陌生人询问信封的来历。'}))};
 const listeners=new Set(); const useCandidatePanel=()=>React.useSyncExternalStore(fn=>{listeners.add(fn);return()=>listeners.delete(fn)},()=>panel);

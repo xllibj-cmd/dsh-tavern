@@ -1278,3 +1278,31 @@ test('phone crafting checks user-selected card, book and script excerpts before 
   yield {type:'finish',reason:{kind:'stop'}};
  }})}
 }`, null,'const sent=[];'));
+
+test('real mobile RPC binds reviewed worldbooks to the working bytes and original receipt', () => profile(`
+  const book = payload('review-book',{name:'审阅测试',entries:{0:{uid:0,key:['旧'],content:'原文',constant:true,disable:false}}});
+  const imported = (await host.rpc('importWorldBook',{payload:book})).worldBook;
+  const source = {kind:'standalone',path:imported.path};
+  const before = await host.rpc('getMobileWorldbookVersion',{source,editor:true});
+  const update = {operations:[{op:'update',ref:'entry:0',patch:{primaryKeys:['新']}}]};
+  const preview = await host.rpc('previewMobileWorldbookEdit',{source,expectedDigest:before.digest,update});
+  assert.equal(preview.changes.entries[0].fields.find(field=>field.field==='key').before.value[0],'旧');
+  assert.equal(preview.changes.entries[0].fields.find(field=>field.field==='key').after.value[0],'新');
+  const request = {requestId:'book-review-stale',sessionId:'resources',kind:'resource.worldbookSave',
+    target:{version:preview.version},payload:{mode:'original',source,expectedDigest:preview.digest,update,reviewTicket:preview.reviewTicket}};
+  const working = join(data,'resources',imported.path);
+  const bytes = await readFile(working,'utf8');
+  // Rewrite equal semantic JSON bytes, so only the final working-byte CAS detects the change.
+  await writeFile(working,bytes+'\\n');
+  await assert.rejects(host.rpc('submitMobileResourceEdit',{request}),/资源原件已变化|MOBILE_RESOURCE_STALE/);
+  assert.equal(await readFile(working,'utf8'),bytes+'\\n');
+  const fresh = await host.rpc('previewMobileWorldbookEdit',{source,expectedDigest:before.digest,update});
+  const next = {...request,requestId:'book-review-ok',target:{version:fresh.version},
+    payload:{...request.payload,reviewTicket:fresh.reviewTicket}};
+  const receipt = await host.rpc('submitMobileResourceEdit',{request:next});
+  assert.equal(receipt.status,'completed');
+  assert.equal((await host.rpc('queryMobileResourceEdit',{sessionId:'resources',requestId:next.requestId})).status,'completed');
+  assert.equal((await host.rpc('submitMobileResourceEdit',{request:next})).status,'completed');
+  assert.deepEqual((await host.rpc('getWorldBook',{source})).view.entries[0].primaryKeys,['新']);
+  assert.equal(await readFile(join(data,'originals',imported.path),'utf8'),book.text);
+`))
