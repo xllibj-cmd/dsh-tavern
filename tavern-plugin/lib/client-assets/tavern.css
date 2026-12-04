@@ -2891,3 +2891,9 @@ html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
   [data-composer-seat] :is(div[class$="_root"], div[class*="_root "]):has(> [data-composer-stats]) {
   padding-bottom: 0;
 }
+
+/* In an active conversation reserve the actual gesture obstruction, not the
+   larger generic system avoid area; other pages keep the original inset. */
+:root[data-dsh-host-edge-to-edge="true"] .pI_x6G_frame:has([data-phase="active"] [data-composer-seat]) {
+  padding-bottom: var(--dsh-host-gesture-bottom, var(--dsh-host-safe-bottom, 0px));
+}

@@ -35,6 +35,7 @@ export default class EntryAbility extends UIAbility {
       const cutout = this.mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
       const navigation = this.mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
       AppStorage.setOrCreate<number>('harmonySafeTopPx', Math.max(system.topRect.height, cutout.topRect.height, navigation.topRect.height));
+      AppStorage.setOrCreate<number>('harmonyGestureBottomPx', Math.max(cutout.bottomRect.height, navigation.bottomRect.height));
       AppStorage.setOrCreate<number>('harmonySafeBottomPx', Math.max(system.bottomRect.height, cutout.bottomRect.height, navigation.bottomRect.height));
       AppStorage.setOrCreate<number>('harmonySafeLeftPx', Math.max(system.leftRect.width, cutout.leftRect.width, navigation.leftRect.width));
       AppStorage.setOrCreate<number>('harmonySafeRightPx', Math.max(system.rightRect.width, cutout.rightRect.width, navigation.rightRect.width));

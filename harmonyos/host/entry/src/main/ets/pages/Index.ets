@@ -94,6 +94,7 @@ struct Index {
   @State safeLeft: number = 0;
   @State safeRight: number = 0;
   @StorageLink('harmonySafeTopPx') @Watch('refreshSafeInsets') safeTopPx: number = 0;
+  @StorageLink('harmonyGestureBottomPx') @Watch('refreshSafeInsets') gestureBottomPx: number = -1;
   @StorageLink('harmonySafeBottomPx') @Watch('refreshSafeInsets') safeBottomPx: number = 0;
   @StorageLink('harmonySafeLeftPx') @Watch('refreshSafeInsets') safeLeftPx: number = 0;
   @StorageLink('harmonySafeRightPx') @Watch('refreshSafeInsets') safeRightPx: number = 0;
@@ -373,11 +374,13 @@ struct Index {
     // Fixed presentation only: numeric OS dimensions, no page-supplied source.
     const values = [this.safeTop, this.safeBottom, this.safeLeft, this.safeRight]
       .map(value => Number.isFinite(value) && value >= 0 ? Math.min(value, 1000) : 0);
+    const gesture = this.gestureBottomPx >= 0 ? Math.min(values[1], this.getUIContext().px2vp(this.gestureBottomPx)) : values[1];
     const script = `(() => {
       const values = [${values.join(',')}];
       const root = document.documentElement;
       ['top','bottom','left','right'].forEach((edge,index) =>
         root.style.setProperty('--dsh-host-safe-' + edge, values[index] + 'px'));
+      root.style.setProperty('--dsh-host-gesture-bottom', '${Number.isFinite(gesture) && gesture >= 0 ? gesture : values[1]}px');
       root.setAttribute('data-dsh-host-edge-to-edge', 'true');
     })()`;
     try { this.controller.runJavaScript(script).catch(() => {}); }

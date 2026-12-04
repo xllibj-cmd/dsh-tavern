@@ -33,7 +33,7 @@ test('fixed presentation script publishes numeric safe insets without image acce
  f.safeTop=28;f.safeBottom=18;f.safeLeft=NaN;f.safeRight=-1
  let script='';f.controller={runJavaScript:async value=>{script=value}};f.publishSafeInsets()
  const values={},attrs={};vm.runInNewContext(script,{document:{documentElement:{style:{setProperty:(key,value)=>values[key]=value},setAttribute:(key,value)=>attrs[key]=value}}})
- assert.deepEqual(values,{'--dsh-host-safe-top':'28px','--dsh-host-safe-bottom':'18px','--dsh-host-safe-left':'0px','--dsh-host-safe-right':'0px'})
+ assert.deepEqual(values,{'--dsh-host-safe-top':'28px','--dsh-host-safe-bottom':'18px','--dsh-host-safe-left':'0px','--dsh-host-safe-right':'0px','--dsh-host-gesture-bottom':'18px'})
  assert.equal(attrs['data-dsh-host-edge-to-edge'],'true');assert.doesNotMatch(script,/fetch|XMLHttpRequest|file:\/\//)
  f.themeActive=false;script='';f.publishSafeInsets();assert.equal(script,'')
 })
