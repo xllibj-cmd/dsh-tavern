@@ -79,6 +79,18 @@ async function fixture(t, options = {}) {
       const key = bookKey(source)
       return worldbooks.has(key) ? clone(worldbooks.get(key)) : undefined
     },
+    readWorldBookForReview: async source => {
+      const record = await deps.readWorldBook(source)
+      const document = record.view.raw
+      return { ...record, document, workingDigest: hashOf(document) }
+    },
+    saveReviewedWorldBook: async (source, document, workingDigest) => {
+      const record = await deps.readWorldBook(source)
+      if (hashOf(record.view.raw) !== workingDigest) throw Object.assign(new Error('工作文件已变化'), { code: 'MOBILE_RESOURCE_STALE' })
+      const saved = { ...record, view: inspectWorldBookDocument(document) }
+      worldbooks.set(source.kind === 'card' ? 'card:' + source.cardPath : source.path, saved)
+      return saved
+    },
     updateWorldBook: async (source, update) => {
       const key = bookKey(source)
       const record = worldbooks.get(key)
@@ -194,8 +206,13 @@ test('worldbookSave 静态增删改与改名可用；副本不碰原件', async 
   assert.equal(Object.keys(copyRaw.entries).length, 2)
   assert.equal(copyRaw.entries[1].constant, true)
   const again = await h.service.worldbookVersion(source)
+  const removal = { operations: [{ op: 'delete', ref: 'entry:0' }] }
+  await assert.rejects(h.service.commit(bookRequest('missing-review', { mode: 'original', source, expectedDigest: again.digest, update: removal }, again.version)),
+    { code: 'MOBILE_RESOURCE_WORLDBOOK_REVIEW_REQUIRED' })
+  const review = await h.service.previewWorldbookEdit({ source, expectedDigest: again.digest, update: removal })
+  assert.equal(review.changes.entries[0].fields.find(field => field.field === 'content').before.value, '龙居于湖底。')
   const deleted = await h.service.commit(bookRequest('book-del', { mode: 'original', source, expectedDigest: again.digest,
-    update: { operations: [{ op: 'delete', ref: 'entry:0' }] } }, again.version))
+    update: removal, reviewTicket: review.reviewTicket }, again.version))
   assert.equal(deleted.status, 'completed')
   assert.equal(Object.keys(h.worldbooks.get('worldbooks/lore.json').view.raw.entries).length, 0)
 })
@@ -396,4 +413,33 @@ test('手机空白制卡仅提交已审阅的静态字段，重复请求不再�
   await assert.rejects(service.commit({ ...request, requestId: 'dynamic', target: { version: 1 },
     payload: { fields: { name: '另一张卡', first_mes: '<% template %>' } } }), { code: 'MOBILE_RESOURCE_INVALID' })
   assert.equal(writes, 1)
+})
+
+test('世界书预演区分同名内嵌条目，且票据只能提交核对过的变更', async t => {
+  const h = await fixture(t)
+  const source = { kind: 'card', cardPath: 'cards/lin.json' }
+  const document = { name: '内嵌书', entries: [
+    { id: 0, comment: '同名', content: '删除这一条', keys: ['前'] },
+    { id: 1, comment: '同名', content: '保留这一条', keys: ['后'] }
+  ] }
+  h.worldbooks.set('card:' + source.cardPath, { source, view: inspectWorldBookDocument(document) })
+  const { digest, view } = await h.service.worldbookVersion(source, true)
+  assert.equal(view.entries.length, 2)
+  const update = { operations: [
+    { op: 'delete', ref: 'entry:0' },
+    { op: 'update', ref: 'entry:1', patch: { primaryKeys: ['触发词二'] } }
+  ] }
+  const preview = await h.service.previewWorldbookEdit({ source, expectedDigest: digest, update })
+  const changed = preview.changes.entries.find(entry => entry.op === 'update')
+  const deleted = preview.changes.entries.find(entry => entry.op === 'delete')
+  assert.equal(changed.ref, 'entry:1')
+  assert.deepEqual(changed.fields.find(field => field.field === 'keys').after.value, ['触发词二'])
+  assert.equal(deleted.fields.find(field => field.field === 'content').before.value, '删除这一条')
+  await assert.rejects(h.service.commit(bookRequest('wrong-patch', { mode: 'original', source, expectedDigest: digest, update: { name: '不同更新' }, reviewTicket: preview.reviewTicket })),
+    { code: 'MOBILE_RESOURCE_WORLDBOOK_REVIEW_REQUIRED' })
+  const request = bookRequest('right-patch', { mode: 'original', source, expectedDigest: digest, update, reviewTicket: preview.reviewTicket })
+  const receipt = await h.service.commit(request)
+  assert.deepEqual(await h.service.commit(request), receipt)
+  assert.deepEqual(h.worldbooks.get('card:' + source.cardPath).view.entries.map(entry => [entry.content, entry.primaryKeys]),
+    [['保留这一条', ['触发词二']]])
 })

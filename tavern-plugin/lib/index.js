@@ -1193,9 +1193,10 @@ export async function apply(ctx, config = {}) {
       setGlobal: async function (path, enabled) { return await fileResources.setGlobalWorldBook(path, enabled) },
       list: async function (kind) { return await mobileResourcePaths(kind) },
       readText: async function (path) { return await fileResources.readText(path) },
+      readWorkingRevision: path => fileResources.readWorkingRevision(path),
       metadata: async function (path) { return await fileResources.metadata(path) },
       import: async function (prepared, working) { return await fileResources.importWorldBook(prepared, working) },
-      write: async function (path, text) { return await fileResources.writeWorking(path, text) },
+      write: async function (path, text, options) { return await fileResources.writeWorking(path, text, options) },
       bindingForCard: async function (cardPath) { return await fileResources.worldBookBindingForCard(cardPath) },
       bind: async function (cardPath, path) { return await fileResources.bindWorldBook(cardPath, path) },
       bindMany: async function (cardPath, sources) { return await fileResources.bindWorldBooks(cardPath, sources) },
@@ -1204,8 +1205,9 @@ export async function apply(ctx, config = {}) {
     cards: {
       listPaths: async function () { return await mobileResourcePaths('card') },
       read: readCard,
+      projectWorkspace: projectResourceCard,
       metadata: async function (cardPath) { return await fileResources.metadata(cardPath) },
-      update: async function (cardPath, patch) { return await updateCard(cardPath, patch) }
+      update: async function (cardPath, patch, expectedDigest) { return await updateCard(cardPath, patch, undefined, undefined, expectedDigest) }
     },
     removeStandalone: async function (path) { return await deleteLibraryResource(path, 'worldbook') }
   })
@@ -3425,6 +3427,8 @@ export async function apply(ctx, config = {}) {
       return { path: copied.path, name: card.name, card }
     },
     readWorldBook: source => worldBooks.get(source),
+    readWorldBookForReview: source => worldBooks.reviewRecord(source),
+    saveReviewedWorldBook: (source, document, workingDigest) => worldBooks.saveReviewed(source, document, workingDigest),
     readPreset: path => presetLibrary.read(path),
     writePreset: (path, text, options) => fileResources.writeWorking(path, text, options),
     importPreset: payload => importPreset(payload),
@@ -5429,7 +5433,7 @@ export async function apply(ctx, config = {}) {
         'listMobileForkTargets','prepareMobileFork','commitMobileFork','queryMobileFork','recoverMobileFork',
         'getStorageMigration','migrateStorage',
         'compactContext', 'restoreContext', 'mobileCompactionPreview',
-        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'previewMobileCardEdit', 'getMobileCardCompatibility', 'previewMobileCardArchive', 'prepareMobileCardArchiveExport', 'getMobileScriptLibrary', 'getMobileWorldbookVersion', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
+        'listPresets', 'getPreset', 'previewConversationPreset', 'getMobileCardVersion', 'previewMobileCardEdit', 'getMobileCardCompatibility', 'previewMobileCardArchive', 'prepareMobileCardArchiveExport', 'getMobileScriptLibrary', 'getMobileWorldbookVersion', 'previewMobileWorldbookEdit', 'getMobilePresetVersion', 'previewMobilePresetUpload', 'previewMobileResourceApply',
         'submitMobileResourceEdit', 'queryMobileResourceEdit', 'generateMobileCardDraft', 'listMobileCreationReferences', 'previewMobileCreationReferences',
         'getConversationBackgroundModel', 'getConversationGenerationSettings', 'getMobileGenerationModelDetails', 'getBackgroundModelReasoning', 'getCandidatePreferences',
         'listSessions', 'getSession', 'getSessionActivity', 'syncSession', 'markConversationOpened',
@@ -6343,9 +6347,13 @@ export async function apply(ctx, config = {}) {
         if (!mobileResourceEdits) throw new Error('手机预设预览不可用')
         return await mobileResourceEdits.previewPresetUpload({ uploadId: str(args?.uploadId), name: args?.name === undefined ? undefined : str(args?.name), orderGroupIndex: args?.orderGroupIndex })
       }
+      case 'previewMobileWorldbookEdit': {
+        if (!mobileResourceEdits) throw new Error('手机世界书差异预览不可用')
+        return await mobileResourceEdits.previewWorldbookEdit(args)
+      }
       case 'getMobileWorldbookVersion': {
         if (!mobileResourceEdits) throw new Error('手机资源版本读取不可用')
-        return await mobileResourceEdits.worldbookVersion(args?.source)
+        return await mobileResourceEdits.worldbookVersion(args?.source, args?.editor === true)
       }
       case 'previewMobileResourceApply': {
         if (!mobileResourceEdits) throw new Error('手机资源预览不可用')

@@ -329,7 +329,7 @@ function assignKnownPatch(entry, patch, format) {
   return entry
 }
 
-export function updateWorldBookDocument(document, request = {}) {
+export function updateWorldBookDocument(document, request = {}, onEntryChange) {
   const source = clone(document)
   const identified = identifyDocument(source)
   const book = identified.book
@@ -366,24 +366,36 @@ export function updateWorldBookDocument(document, request = {}) {
         if (!Number.isSafeInteger(uid) || uid < 0 || Object.hasOwn(book.entries, String(uid)) || values.some(entry => Number(entry.uid) === uid)) throw new Error('世界书条目编号无效或重复')
         const entry = assignKnownPatch({ uid, key: [], keysecondary: [], comment: '', content: '', disable: false, constant: false, selective: true, order: 100, position: 0, extensions: {} }, object(operation.entry) || {}, identified.format)
         book.entries[String(uid)] = entry
+        onEntryChange?.('add', 'entry:' + uid, null, entry)
         continue
       }
       const key = str(operation.ref).replace(/^entry:/, '')
       if (!Object.prototype.hasOwnProperty.call(book.entries, key)) throw new Error('世界书条目不存在: ' + operation.ref)
-      if (op === 'delete') { delete book.entries[key]; continue }
-      if (op === 'update') { book.entries[key] = assignKnownPatch(object(book.entries[key]) || {}, object(operation.patch) || {}, identified.format); continue }
+      if (op === 'delete') { onEntryChange?.(op, operation.ref, book.entries[key], null); delete book.entries[key]; continue }
+      if (op === 'update') {
+        const before = onEntryChange ? clone(book.entries[key]) : undefined
+        book.entries[key] = assignKnownPatch(object(book.entries[key]) || {}, object(operation.patch) || {}, identified.format)
+        onEntryChange?.(op, operation.ref, before, book.entries[key])
+        continue
+      }
     } else {
       if (op === 'add') {
         const id = operation.uid === undefined ? nextId(book.entries, 'id') : operation.uid
         if (!Number.isSafeInteger(id) || id < 0 || book.entries.some(entry => Number(entry.id) === id)) throw new Error('世界书条目编号无效或重复')
         const entry = assignKnownPatch({ id, keys: [], secondary_keys: [], comment: '', content: '', enabled: true, constant: false, selective: false, insertion_order: 100, position: 'after_char', extensions: {} }, object(operation.entry) || {}, identified.format)
+        onEntryChange?.('add', 'new:' + id, null, entry)
         book.entries.push(entry)
         continue
       }
       const index = Number(str(operation.ref).replace(/^entry:/, ''))
       if (!Number.isInteger(index) || index < 0 || index >= book.entries.length) throw new Error('世界书条目不存在: ' + operation.ref)
-      if (op === 'delete') { book.entries.splice(index, 1); continue }
-      if (op === 'update') { book.entries[index] = assignKnownPatch(object(book.entries[index]) || {}, object(operation.patch) || {}, identified.format); continue }
+      if (op === 'delete') { onEntryChange?.(op, operation.ref, book.entries[index], null); book.entries.splice(index, 1); continue }
+      if (op === 'update') {
+        const before = onEntryChange ? clone(book.entries[index]) : undefined
+        book.entries[index] = assignKnownPatch(object(book.entries[index]) || {}, object(operation.patch) || {}, identified.format)
+        onEntryChange?.(op, operation.ref, before, book.entries[index])
+        continue
+      }
     }
     throw new Error('未知世界书操作: ' + op)
   }

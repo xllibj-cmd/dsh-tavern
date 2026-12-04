@@ -340,11 +340,14 @@ export function createFileResourceStore(options = {}) {
     }
   }
 
+  async function readWorkingRevision(relative) {
+    const bytes = await durableFiles.readBounded(absolute(relative), 2 * 1024 * 1024)
+    return bytes === undefined ? null : { text: bytes.toString('utf8'), digest: createHash('sha256').update(bytes).digest('hex') }
+  }
+
   async function readCardRevision(relative) {
-    const normalized = normalizeResourcePath(relative, 'card')
-    const bytes = await durableFiles.readBounded(absolute(normalized),2*1024*1024)
-    if (bytes === undefined) return null
-    return { workspace:JSON.parse(bytes.toString('utf8')), digest:createHash('sha256').update(bytes).digest('hex') }
+    const revision = await readWorkingRevision(normalizeResourcePath(relative, 'card'))
+    return revision === null ? null : { workspace: JSON.parse(revision.text), digest: revision.digest }
   }
 
   async function scanFiles(folder, prefix) {
@@ -1242,5 +1245,5 @@ export function createFileResourceStore(options = {}) {
     return result
   }
 
-  return Object.freeze({ globalWorldBookSources, operationIdentity, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), changeMobileScript: serializeWorldBookMutation(changeMobileScript), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, mobileScriptForCard, mobileScriptCatalog, mobileTextScriptPaths, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardRevision, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
+  return Object.freeze({ globalWorldBookSources, operationIdentity, withOperationReceipt, readOperationReceipt, setGlobalWorldBook: serializeWorldBookMutation(setGlobalWorldBook), absolute, copyCard: serializeWorldBookMutation(copyCard), bindMaterial: serializeWorldBookMutation(bindMaterial), changeMobileScript: serializeWorldBookMutation(changeMobileScript), bindWorldBook: serializeWorldBookMutation(bindWorldBook), bindWorldBooks: serializeWorldBookMutation(bindWorldBooks), cardsForMaterial, mobileScriptForCard, mobileScriptCatalog, mobileTextScriptPaths, cardImagePreview, ensure, ensureCardWorkspace, originalCardPayload: relative => originalCardPayload(normalizeResourcePath(relative, 'card')), hasCardImage, importCard, importText: serializeWorldBookMutation(importText), importBoundScript: serializeWorldBookMutation(importBoundScript), importWorldBook, list, metadata, migrateLegacy, readCard, readCardRevision, readWorkingRevision, readCardImage, readText, remove: serializeWorldBookMutation(remove), rename: serializeWorldBookMutation(renameResource), replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial: serializeWorldBookMutation(unbindMaterial), unbindWorldBook: serializeWorldBookMutation(unbindWorldBook), worldBookBindingForCard, writeWorking })
 }

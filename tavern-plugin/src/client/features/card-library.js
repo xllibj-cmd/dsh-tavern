@@ -115,9 +115,12 @@
 			if (intent.kind === "resource.cardSave" && (pending.kind !== intent.kind ||
 				pending.payload.sourcePath !== intent.payload.sourcePath))
 				throw new Error("待确认请求不属于这张人物卡，请回到发起操作的位置核对。");
-			const clientContext = box.getClientContext();
+			if (intent.kind === "resource.worldbookSave" && (pending.kind !== intent.kind ||
+                tavernMobileResourceStable(pending.payload.source) !== tavernMobileResourceStable(intent.payload.source)))
+                throw new Error("待确认请求不属于这本世界书，请回到发起操作的位置核对。");
+            const clientContext = box.getClientContext();
 			let response;
-			try { response = await box.recover(intent.kind === "resource.cardSave" ? pending.requestId : undefined); }
+			try { response = await box.recover(["resource.cardSave", "resource.worldbookSave"].includes(intent.kind) ? pending.requestId : undefined); }
 			catch (error) { throw Object.assign(tavernMobileResourceError(null, "上次资源操作待确认；查询未完成，请重试。"), { cause: error }); }
 			const record = response?.mobileResource;
 			if (!record || record.status !== "completed") throw tavernMobileResourceError(record, "上次资源操作待确认；已查询原请求。");
@@ -126,14 +129,15 @@
 				? tavernMobileResourceStable(pending.payload.operation) === tavernMobileResourceStable(tavernMobileResourceClean(expected.operation))
 				: intent.kind === "resource.cardRename"
 					? pending.payload.path === expected.path && pending.payload.name === expected.name
-					: intent.kind === "resource.cardSave" ? pending.payload.sourcePath === expected.sourcePath
+					: intent.kind === "resource.worldbookSave" ? true
+                    : intent.kind === "resource.cardSave" ? pending.payload.sourcePath === expected.sourcePath
 						: expected.paths.includes(pending.payload.path));
 			if (!matches) throw Object.assign(new Error("已查询上次资源操作；请核对其结果后，再重试当前操作。草稿未发送。"), { code: "MOBILE_RESOURCE_CONFLICT" });
 			return Object.assign({}, record, { clientContext });
 		};
 
 		async function tavernMobileCardVersion(path) { return await rpc("getMobileCardVersion", { path: path }); }
-		async function tavernMobileWorldbookVersion(source) { return await rpc("getMobileWorldbookVersion", { source: source }); }
+		async function tavernMobileWorldbookVersion(source, editor) { return await rpc("getMobileWorldbookVersion", { source: source, ...(editor ? { editor: true } : {}) }); }
 
 		// dsh-tavern-mobile-resource-apply-hook: 主线程会话菜单通过
 		// window.dispatchEvent(new CustomEvent("dsh-tavern-open-apply-resource-to-game",

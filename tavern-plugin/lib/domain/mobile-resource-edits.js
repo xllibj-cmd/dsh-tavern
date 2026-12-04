@@ -175,7 +175,8 @@ function requestOf(raw) {
   if (payload.reviewTicket !== undefined && (payload.mode !== 'original' ||
       typeof payload.reviewTicket !== 'string' || !/^[0-9a-f-]{36}$/.test(payload.reviewTicket))) invalid()
  } else if (kind === 'resource.worldbookSave') {
-  keys(payload, ['mode','source','expectedDigest','update'])
+  keys(payload, ['mode','source','expectedDigest','update','reviewTicket'])
+  if (payload.reviewTicket !== undefined && (payload.mode !== 'original' || typeof payload.reviewTicket !== 'string' || !/^[a-f0-9-]{36}$/.test(payload.reviewTicket))) invalid()
   if (!['copy','original'].includes(payload.mode)) invalid()
   payload.source = locatorOf(payload.source); payload.expectedDigest = digest(payload.expectedDigest)
   payload.update = worldBookUpdateOf(payload.update ?? {})
@@ -216,7 +217,7 @@ const ownerOf = request => request.kind === 'resource.applyToGame' ? request.pay
 const journalPath = owner => 'mobile-resource-commands/' + identity(owner) + '.json'
 const copyName = name => String(name || '').trim().replace(/\.json$/,'') + ' 副本'
 const digestOfCard = card => digestOf({ path: card?.path || '', name: card?.name || '', description: card?.description || '', personality: card?.personality || '', scenario: card?.scenario || '', first_mes: card?.first_mes || '', mes_example: card?.mes_example || '', system_prompt: card?.system_prompt || '', post_history_instructions: card?.post_history_instructions || '', creator_notes: card?.creator_notes || '', alternate_greetings: card?.alternate_greetings || [], tags: card?.tags || [], character_book: card?.character_book ?? null, extensions: card?.extensions ?? null })
-const digestOfBook = record => digestOf({ source: record?.source ?? null, document: record?.document ?? record?.view?.raw ?? null })
+const digestOfBook = record => digestOf({ source: record?.source ?? null, document: record?.view?.raw ?? record?.document ?? null })
 const digestOfSources = records => digestOf(records.map(digestOfBook))
 function versionOf(doc) { return Number(doc?.version) || 0 }
 function bodyOf(chat) {
@@ -267,7 +268,7 @@ function bookEntryChanges(before, after) {
  * same atomic update, library journals persist operation intent separately; interrupted effects require reconciliation).
  * Digests bind the reviewed resource and the reviewed game target; a stale target
  * never silently merges. No body text is ever globally searched or replaced. */
-export function createMobileResourceEdits({ store, readCard, previewCardChange, updateCard, importCard, createCard, importCardArchive, changeScript, readWorldBook, updateWorldBook, importWorldBook,
+export function createMobileResourceEdits({ store, readCard, previewCardChange, updateCard, importCard, createCard, importCardArchive, changeScript, readWorldBook, readWorldBookForReview, saveReviewedWorldBook, updateWorldBook, importWorldBook,
  readPreset, writePreset, importPreset, preparePresetEdit, readPresetUpload,
  chatForSession, updateChat, libraryEffect = (_plan, work) => work(), recoverLibraryEffect = async () => null, synchronize = async () => {}, exclusive = async (_owner, work) => work(), applyCardReplacement, cardManagement = null, now = Date.now }) {
  for (const name of ['readJson','writeJson','updateJson']) {
@@ -281,6 +282,7 @@ export function createMobileResourceEdits({ store, readCard, previewCardChange, 
  }
  const live = new Map()
  const cardReviews = new Map()
+ const bookReviews = new Map()
  const purgeCardReviews = () => { for (const [id,review] of cardReviews) if (review.expiry <= now()) cardReviews.delete(id) }
  let closed = false, closing
  const assertOpen = () => { if (closed) throw error('MOBILE_RESOURCE_CLOSED') }
@@ -352,7 +354,12 @@ export function createMobileResourceEdits({ store, readCard, previewCardChange, 
    throw Object.assign(new Error('该世界书包含动态或未知扩展，手机端仅支持静态内容；原件未修改：' + String(cause?.message || cause)), { code: 'MOBILE_RESOURCE_CAPABILITY', cause })
   }
   if (mode === 'original') {
-   const saved = await updateWorldBook(source, update)
+   const ticket = plan.request.payload.reviewTicket
+   const review = bookReviews.get(ticket)
+   const proof = digestOf({ source, expectedDigest, update, version: plan.request.target.version })
+   if (!review || review.expiry <= now() || review.proof !== proof) throw error('MOBILE_RESOURCE_WORLDBOOK_REVIEW_REQUIRED')
+   bookReviews.delete(ticket)
+   const saved = await saveReviewedWorldBook(source, review.document, review.workingDigest)
    return { mode, source: saved?.source || record.source, created: false, worldBook: saved ?? null }
   }
   const name = Object.hasOwn(update, 'name') ? update.name : copyName(record.view.displayName)
@@ -663,11 +670,62 @@ export function createMobileResourceEdits({ store, readCard, previewCardChange, 
   }
   return result
  }
- async function worldbookVersion(source) {
+ async function previewWorldbookEdit(raw) {
   assertOpen()
-  const record = await readWorldBook(locatorOf(source))
+  if (!readWorldBookForReview || !saveReviewedWorldBook) throw error('MOBILE_RESOURCE_DEPS')
+  keys(raw, ['source','expectedDigest','update'])
+  const source = locatorOf(raw.source), expectedDigest = digest(raw.expectedDigest)
+  const update = worldBookUpdateOf(raw.update)
+  const refs = (update.operations || []).filter(operation => operation.op !== 'add').map(operation => operation.ref)
+  if (new Set(refs).size !== refs.length) invalid()
+  const record = await readWorldBookForReview(source)
+  if (digestOfBook(record) !== expectedDigest) throw error('MOBILE_RESOURCE_STALE')
+  const knownRefs = new Set(record.view.entries.map(entry => entry.ref))
+  if (refs.some(ref => !knownRefs.has(ref))) invalid()
+  const entries = []
+  const compareFields = (left, right) => {
+   const changes = []
+   for (const field of new Set([...Object.keys(left || {}), ...Object.keys(right || {})])) {
+    const before = Object.hasOwn(left || {}, field) ? { value: left[field] } : {}
+    const after = Object.hasOwn(right || {}, field) ? { value: right[field] } : {}
+    if (stable(before) !== stable(after)) changes.push({ field, before, after })
+   }
+   return changes
+  }
+  let reviewed
+  try {
+   capabilities.assertContent(record.document)
+  } catch { throw error('MOBILE_RESOURCE_CAPABILITY') }
+  try {
+   reviewed = updateWorldBookDocument(record.document, update, (op, ref, left, right) => {
+    const fields = compareFields(left, right)
+    if (fields.length || op !== 'update') entries.push({ op, ref, label: String(right?.comment || left?.comment || ref), fields })
+   })
+  } catch { throw error('MOBILE_RESOURCE_INVALID') }
+  try { capabilities.assertContent(reviewed.document) }
+  catch { throw error('MOBILE_RESOURCE_CAPABILITY') }
+  const { entries: _before, ...beforeBook } = record.view.raw
+  const { entries: _after, ...afterBook } = reviewed.view.raw
+  const changes = { book: compareFields(beforeBook, afterBook), entries }
+  if (JSON.stringify(changes).length > 240000 || Buffer.byteLength(JSON.stringify(reviewed.document, null, 2)) > 2 * 1024 * 1024)
+   throw error('MOBILE_RESOURCE_REVIEW_LIMIT')
+  const version = versionOf(await load('resources'))
+  if (!changes.book.length && !entries.length) return { changes, update, digest: expectedDigest, version }
+  for (const [id, review] of bookReviews) if (review.expiry <= now()) bookReviews.delete(id)
+  // Bound after-images independently from the existing card ticket cache.
+  while (bookReviews.size >= 16) bookReviews.delete(bookReviews.keys().next().value)
+  const reviewTicket = randomUUID()
+  bookReviews.set(reviewTicket, { proof: digestOf({ source, expectedDigest, update, version }),
+   workingDigest: digest(record.workingDigest), document: reviewed.document, expiry: now() + 15 * 60 * 1000 })
+  return { changes, update, digest: expectedDigest, version, reviewTicket }
+ }
+ async function worldbookVersion(source, editor = false) {
+  assertOpen()
+  const locator = locatorOf(source)
+  const record = editor ? await readWorldBookForReview(locator) : await readWorldBook(locator)
   if (!record || !record.view) throw Object.assign(new Error('世界书不存在'), { code: 'MOBILE_RESOURCE_TARGET' })
-  return { kind: 'worldbook', source: record.source || clone(source), digest: digestOfBook(record), version: versionOf(await load('resources')) }
+  return { kind: 'worldbook', source: record.source || clone(source), digest: digestOfBook(record), version: versionOf(await load('resources')),
+   ...(editor ? { view: record.view } : {}) }
  }
  async function previewApplyToGame({ sessionId, mode, targetPath, sources }) {
   assertOpen()
@@ -703,7 +761,7 @@ export function createMobileResourceEdits({ store, readCard, previewCardChange, 
  }
  return Object.freeze({
   libraryVersion: async () => versionOf(await load('resources')),
-  cardVersion, previewCardEdit, worldbookVersion, presetVersion, previewPresetUpload, previewApplyToGame, cardManagementView, previewCardDelete,
+  cardVersion, previewCardEdit, previewWorldbookEdit, worldbookVersion, presetVersion, previewPresetUpload, previewApplyToGame, cardManagementView, previewCardDelete,
   query: async (owner, requestId) => {
    assertOpen(); identity(owner); identity(requestId)
    const journal = await load(owner)

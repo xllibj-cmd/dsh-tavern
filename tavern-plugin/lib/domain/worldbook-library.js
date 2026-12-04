@@ -90,6 +90,27 @@ export function createWorldBookLibrary(options = {}) {
     }
   }
 
+  async function reviewRecord(locator) {
+    const source = sourceOf(locator)
+    const revision = await resources.readWorkingRevision(source.cardPath || source.path)
+    if (!revision) throw Object.assign(new Error('世界书工作文件不存在'), { code: 'MOBILE_RESOURCE_TARGET' })
+    const stored = JSON.parse(revision.text)
+    const record = source.kind === 'card'
+      ? await readRecord(source, cards.projectWorkspace(stored, source.cardPath))
+      : { source, document: stored, view: inspectWorldBookDocument(stored, { filename: source.path.split('/').pop() }) }
+    return { ...record, workingDigest: revision.digest }
+  }
+
+  async function saveReviewed(locator, document, workingDigest) {
+    const source = sourceOf(locator)
+    if (source.kind === 'card') {
+      await cards.update(source.cardPath, { character_book: document }, workingDigest)
+    } else {
+      await resources.write(source.path, JSON.stringify(document, null, 2), { expectedDigest: workingDigest, maxBytes: 2 * 1024 * 1024 })
+    }
+    return await get(source)
+  }
+
   async function get(locator) {
     const record = await readRecord(locator)
     return { source: record.source, view: record.view, globalEnabled: record.source.kind === 'standalone' && (await globalSources()).some(source => source.path === record.source.path) }
@@ -395,5 +416,5 @@ export function createWorldBookLibrary(options = {}) {
     return { removed: source.cardPath, kind: 'embedded' }
   }
 
-  return Object.freeze({ catalog, get, setGlobal, binding, associations, bound, templateSnapshot, bind, setBindings, unbind, import: importBook, update: serializeMutation(update), replaceNative: serializeMutation(replaceNative), export: exportBook, characterBookForCard, remove: serializeMutation(remove) })
+  return Object.freeze({ reviewRecord, saveReviewed, catalog, get, setGlobal, binding, associations, bound, templateSnapshot, bind, setBindings, unbind, import: importBook, update: serializeMutation(update), replaceNative: serializeMutation(replaceNative), export: exportBook, characterBookForCard, remove: serializeMutation(remove) })
 }

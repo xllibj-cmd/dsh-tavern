@@ -113,6 +113,18 @@ function createServer() {
       const key = source?.kind === 'card' ? 'card:' + source.cardPath : source?.path
       return worldbooks.has(key) ? clone(worldbooks.get(key)) : undefined
     },
+    readWorldBookForReview: async source => {
+      const record = await deps.readWorldBook(source)
+      const document = record.view.raw
+      return { ...record, document, workingDigest: hashOf(document) }
+    },
+    saveReviewedWorldBook: async (source, document, workingDigest) => {
+      const record = await deps.readWorldBook(source)
+      if (hashOf(record.view.raw) !== workingDigest) throw Object.assign(new Error('工作文件已变化'), { code: 'MOBILE_RESOURCE_STALE' })
+      const saved = { ...record, view: inspectWorldBookDocument(document) }
+      worldbooks.set(source.kind === 'card' ? 'card:' + source.cardPath : source.path, saved)
+      return saved
+    },
     updateWorldBook: async (source, update) => {
       const key = source?.kind === 'card' ? 'card:' + source.cardPath : source.path
       const record = worldbooks.get(key)
@@ -204,7 +216,7 @@ async function mount(t, options = {}) {
   const allowedMethods = new Set(['getMobileCapabilities', 'listCards', 'getCard', 'cardPlugins', 'getCardOrganization', 'getScriptInfo', 'getWorldBookBinding',
     'listMobileCardImports', 'getMobileScriptLibrary', 'previewMobileCardArchive', 'prepareMobileCardArchiveExport',
     'listMobileCreationReferences', 'previewMobileCreationReferences', 'generateMobileCardDraft',
-    'getMobileCardVersion', 'previewMobileCardEdit', 'getMobileWorldbookVersion', 'getMobileCardManagement', 'previewMobileCardDelete', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
+    'getMobileCardVersion', 'previewMobileCardEdit', 'getMobileWorldbookVersion', 'previewMobileWorldbookEdit', 'getMobileCardManagement', 'previewMobileCardDelete', 'previewMobileResourceApply', 'submitMobileResourceEdit', 'queryMobileResourceEdit',
     'listWorldBooks', 'getWorldBook', 'getWorldBookAssociations', 'confirmSessionPatch'])
   page.on('pageerror', error => errors.push(error.message))
   await page.route('http://tavern.test/**', async route => {
@@ -241,7 +253,8 @@ async function mount(t, options = {}) {
       else if (method === 'previewMobileCardEdit') result = await server.service.previewCardEdit(args)
       else if (method === 'getMobileCardManagement') result = await server.service.cardManagementView()
       else if (method === 'previewMobileCardDelete') result = await server.service.previewCardDelete(args.paths)
-      else if (method === 'getMobileWorldbookVersion') result = await server.service.worldbookVersion(args.source)
+      else if (method === 'previewMobileWorldbookEdit') result = await server.service.previewWorldbookEdit(args)
+      else if (method === 'getMobileWorldbookVersion') result = await server.service.worldbookVersion(args.source, args.editor)
       else if (method === 'previewMobileResourceApply') result = await server.service.previewApplyToGame(args)
       else if (method === 'submitMobileResourceEdit') {
         if (options.dropBeforeKinds?.has(args.request.kind)) {
@@ -493,9 +506,13 @@ test('手机世界书编辑：条目修改走持久请求，动态字段只读',
   await page.getByText('动态/未知字段').waitFor()
   await page.locator('textarea[aria-label="条目内容"]').fill('龙居于湖底，怕光。')
   await page.getByRole('button', { name: '修改原件', exact: true }).click()
-  await confirmDialog.waitFor()
-  assert.match(await confirmDialog.textContent(), /修改条目：龙/)
-  await confirmButton().click()
+  const review = page.getByRole('region', { name: '世界书完整差异' })
+  await review.waitFor().catch(async error => {
+    throw new Error(await page.locator('.dsh-tavern-worldbook-editor').innerText(), { cause: error })
+  })
+  assert.match(await review.innerText(), /龙居于湖底。/)
+  assert.match(await review.innerText(), /龙居于湖底，怕光。/)
+  await review.getByRole('button', { name: '确认修改原件' }).click()
   await page.getByText('已修改原件世界书').waitFor()
   const saved = submits('resource.worldbookSave').at(-1)
   assert.equal(saved.args.request.payload.mode, 'original')
