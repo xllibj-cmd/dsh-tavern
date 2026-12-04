@@ -2,6 +2,27 @@ import { installMobileComposerClientModules } from './mobile-composer-client.js'
 import { createHash } from 'node:crypto'
 import { selectMobileChatWindow, mobileChatWindowNavigation } from './mobile-chat-window.js'
 
+// One controller per mounted ChatView. No persistence or model side effects.
+export function createMobileReadingIntent(sessionId) {
+ let revision = 0, activeThrough = 0, candidate = null
+ return {
+  userScroll(now, towardHistory) {
+   activeThrough = now + 550
+   if (towardHistory) revision++
+  },
+  userScrolling(now) { return now <= activeThrough && activeThrough !== 0 },
+  begin(detail) {
+   if (detail?.sessionId === sessionId && Number.isSafeInteger(detail.token)) candidate = { token: detail.token, revision }
+  },
+  accepted(detail) {
+   if (!candidate || detail?.sessionId !== sessionId || detail.token !== candidate.token || !detail.requestId) return false
+   const follow = candidate.revision === revision
+   candidate = null
+   return follow
+  }
+ }
+}
+
 /** Pinned SDK presentation adapter; serve transformed source, never edit SDK files.
  * No RPC, Session mutation, trajectory truncation or identity reassignment.
  * Must be installed ONLY by the Harmony host before UI boot. Installation is
@@ -13,7 +34,7 @@ export function patchMobileChatWindowClient(source) {
   if(source.split(before).length!==2) throw new Error('MOBILE_CHAT_WINDOW_HOST_DRIFT: '+before)
   source=source.replace(before,after)
  }
- once('const ChatNodeList =',`${marker}\n${selectMobileChatWindow.toString()}\n${mobileChatWindowNavigation.toString()}\n\t\tconst ChatNodeList =`)
+ once('const ChatNodeList =',`${marker}\n${selectMobileChatWindow.toString()}\n${mobileChatWindowNavigation.toString()}\n${createMobileReadingIntent.toString()}\n\t\tconst ChatNodeList =`)
  once('const order = useChat((s) => s.order);','const fullOrder = useChat((s) => s.order);')
  once('const nodeStore = useChat((s) => s.nodes);',`const nodeStore = useChat((s) => s.nodes);
             const mobileBridge = globalThis.__DSH_TAVERN_MOBILE_CHAT_WINDOW__;
@@ -29,6 +50,105 @@ export function patchMobileChatWindowClient(source) {
  once('}, [loadingOlder, loadThrough]);','}, [loadingOlder, loadThrough, mobileWindow, order]);')
  // Keep process folding conservative when the beginning of a turn is clipped.
  once('historyIncomplete: hasMore,','historyIncomplete: hasMore || mobileWindow && fullOrder.length > order.length,')
+ // Keep the SDK's own anchored message window and bottom control. Only an
+ // authenticated foreground acceptance (not its optimistic bubble) resumes follow.
+ once('if (appendedUser || appendedSteering || appendedSubmission || tipMoved && atBottomRef.current)', 'if (tipMoved && atBottomRef.current)')
+ once('const appendedUser = lastKey !== lastKeyRef.current && lastNode?.kind === "user";', '')
+ once('const appendedSteering = lastSteeringId !== null && lastSteeringId !== lastSteeringIdRef.current;', '')
+ once('const appendedSubmission = lastSubmissionId !== null && lastSubmissionId !== lastSubmissionIdRef.current;', '')
+ once('const columnRef = (0, react.useRef)(null);', `const columnRef = (0, react.useRef)(null);
+            const readIntent = (0, react.useMemo)(() => createMobileReadingIntent(sessionId), [sessionId]);`)
+ once('scrollTop: scrollport.scrollTop','scrollTop: scrollport.scrollTop, anchorTurn: Number(row.dataset.chatTurn)')
+ once('el.scrollTop = saved.scrollTop;\n\t\t\t\t\t\tconst row = anchorElement(local, saved.anchorKey);',
+      `const row = phoneReadingAnchor(local, saved);
+                        if (row === null) { toBottom(el); }
+                        else { el.scrollTop = saved.scrollTop; }`)
+ once('function openFailureMessage(error, fallback) {', `function phoneReadingAnchor(list, saved) {
+            const exact = anchorElement(list, saved.anchorKey);
+            if (exact) return exact;
+            const rows = list.querySelectorAll("[data-chat-anchor-key][data-chat-turn]:not([hidden])");
+            if (!Number.isSafeInteger(saved.anchorTurn)) return null;
+            return Array.from(rows).reduce((nearest, row) => {
+                const distance = Math.abs(Number(row.dataset.chatTurn) - saved.anchorTurn);
+                return Number.isFinite(distance) && (!nearest || distance < nearest.distance) ? { row, distance } : nearest;
+            }, null)?.row ?? null;
+        }
+        function openFailureMessage(error, fallback) {`)
+ once('const floor = Math.max(0, el.scrollHeight - el.clientHeight);\n\t\t\t\tconst movedByReader', `if (!readIntent.userScrolling(performance.now())) return;
+                const floor = Math.max(0, el.scrollHeight - el.clientHeight);
+                const movedByReader`)
+ once('const onScroll = () => {\n\t\t\t\t\tscrollSamplePendingRef.current = true;', `let touchY = null;
+                const wheel = event => {
+                    if (event.ctrlKey || event.deltaY === 0 || event.target.closest?.("[data-input-scroll]")) return;
+                    readIntent.userScroll(performance.now(), event.deltaY < 0);
+                };
+                const touchstart = event => { touchY = event.touches.length === 1 ? event.touches[0].clientY : null; };
+                const touchmove = event => {
+                    if (touchY === null || event.touches.length !== 1 || event.target.closest?.("[data-composer-seat]")) return;
+                    const y = event.touches[0].clientY;
+                    if (Math.abs(y - touchY) < 3) return;
+                    readIntent.userScroll(performance.now(), y > touchY);
+                    touchY = y;
+                };
+                const keydown = event => {
+                    if (event.target !== el && event.target !== local) return;
+                    if (["ArrowUp","PageUp","Home","ArrowDown","PageDown","End"," "].includes(event.key))
+                        readIntent.userScroll(performance.now(), ["ArrowUp","PageUp","Home"].includes(event.key) || event.key === " " && event.shiftKey);
+                };
+                const begin = event => readIntent.begin(event.detail);
+                const accepted = event => { if (readIntent.accepted(event.detail)) toBottom(el); };
+                el.addEventListener("wheel", wheel, { passive: true });
+                el.addEventListener("touchstart", touchstart, { passive: true });
+                el.addEventListener("touchmove", touchmove, { passive: true });
+                el.addEventListener("keydown", keydown);
+                window.addEventListener("dsh-tavern-composer-begin", begin);
+                window.addEventListener("dsh-tavern-composer-accepted", accepted);
+                const onScroll = () => {
+                    if (!readIntent.userScrolling(performance.now())) return;
+                    scrollSamplePendingRef.current = true;`)
+ once('el.removeEventListener("scroll", onScroll);', `el.removeEventListener("scroll", onScroll);
+                    el.removeEventListener("wheel", wheel);
+                    el.removeEventListener("touchstart", touchstart);
+                    el.removeEventListener("touchmove", touchmove);
+                    el.removeEventListener("keydown", keydown);
+                    window.removeEventListener("dsh-tavern-composer-begin", begin);
+                    window.removeEventListener("dsh-tavern-composer-accepted", accepted);`)
+ once('scrollSamplePendingRef.current = false;\n\t\t\t\t};\n\t\t\t}, []);\n\t\t\tconst followRef',
+      'scrollSamplePendingRef.current = false;\n\t\t\t\t};\n\t\t\t}, [readIntent]);\n\t\t\tconst followRef')
+ once('const observer = new ResizeObserver(() => {\n\t\t\t\t\tfollowRef.current?.();\n\t\t\t\t\tactiveTurnRef.current?.();\n\t\t\t\t});', `const el = scrollerOf(local);
+                let frame = 0;
+                const reflow = () => {
+                    if (frame) return;
+                    frame = requestAnimationFrame(() => {
+                        frame = 0;
+                        if (scrollSamplePendingRef.current || readIntent.userScrolling(performance.now())) return;
+                        if (atBottomRef.current) followRef.current?.();
+                        else {
+                            const saved = chatScroll.read();
+                            if (!saved) return;
+                            const row = phoneReadingAnchor(local, saved);
+                            if (row) {
+                                el.scrollTop += flowTop(row, el) - saved.anchorTop;
+                                observedTopRef.current = el.scrollTop;
+                            } else if (listRef.current?.querySelector("[data-chat-anchor-key]")) toBottom(el);
+                        }
+                        activeTurnRef.current?.();
+                    });
+                };
+                const observer = new ResizeObserver(reflow);
+                observer.observe(el);
+                window.visualViewport?.addEventListener("resize", reflow);
+                window.addEventListener("pageshow", reflow);
+                document.addEventListener("visibilitychange", reflow);`)
+ once('observer.disconnect();\n\t\t\t\t};\n\t\t\t}, []);\n\t\t\t(0, react.useEffect)(() => {\n\t\t\t\tif (!loadingOlder)', `observer.disconnect();
+                    window.visualViewport?.removeEventListener("resize", reflow);
+                    window.removeEventListener("pageshow", reflow);
+                    document.removeEventListener("visibilitychange", reflow);
+                    if (frame) cancelAnimationFrame(frame);
+                };
+            }, [readIntent, chatScroll]);
+            (0, react.useEffect)(() => {
+                if (!loadingOlder)`)
  return source
 }
 

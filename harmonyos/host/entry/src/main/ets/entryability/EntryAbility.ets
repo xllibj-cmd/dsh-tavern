@@ -20,6 +20,14 @@ export default class EntryAbility extends UIAbility {
   private watchdogFinished: boolean = false;
   private mainWindow: window.Window | undefined;
 
+  private onAvoidAreaChanged = (): void => { this.updateSafeAreas(); };
+  private onWindowSizeChanged = (): void => { this.updateSafeAreas(); };
+
+  private releaseWindowGeometry(): void {
+    try { this.mainWindow?.off('avoidAreaChange', this.onAvoidAreaChanged); } catch (error) { /* Window may already be destroyed. */ }
+    try { this.mainWindow?.off('windowSizeChange', this.onWindowSizeChanged); } catch (error) { /* Window may already be destroyed. */ }
+  }
+
   private updateSafeAreas(): void {
     if (!this.mainWindow) { return; }
     try {
@@ -98,6 +106,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.releaseWindowGeometry();
     this.mainWindow = windowStage.getMainWindowSync();
     // Rotation is independent of optional styling and must not be skipped when
     // an early-window styling call throws on a particular system image.
@@ -109,8 +118,9 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'failed');
     }
+    try { this.mainWindow.on('avoidAreaChange', this.onAvoidAreaChanged); } catch (error) { /* Styling is optional. */ }
+    try { this.mainWindow.on('windowSizeChange', this.onWindowSizeChanged); } catch (error) { /* Styling is optional. */ }
     try {
-      this.mainWindow.on('avoidAreaChange', () => this.updateSafeAreas());
       this.mainWindow.setWindowLayoutFullScreen(true).then(() => this.updateSafeAreas()).catch(() => this.updateSafeAreas());
       this.updateSafeAreas();
     } catch (error) { /* Styling must not block rotation or loading the page. */ }
@@ -140,7 +150,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
-    try { this.mainWindow?.off('avoidAreaChange'); } catch (error) { /* Window may already be destroyed. */ }
+    this.releaseWindowGeometry();
+    this.mainWindow = undefined;
     if (this.watchdog !== -1) { clearTimeout(this.watchdog); }
     // Runtime operations are consumed on a later cold start, never a hot restart.
     AppStorage.setOrCreate<boolean>('probeForeground', false);
