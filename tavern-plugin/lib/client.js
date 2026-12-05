@@ -21044,6 +21044,8 @@ function createMobileForkComponent(React, call, storage) {
    if (opening.current !== operation || currentProps.current.sessionId !== operation.sessionId) return;
    opening.current = null;
    amend({ opening: '', opened: record.requestId });
+   // The new conversation is showing; a sheet about the old one has nothing left to do.
+   currentProps.current.onOpened?.();
   }
   const pending = outstanding(view.records);
   const button = (label, onClick, disabled = false) => h('button', { type: 'button', className: 'dsh-tavern-btn', disabled: view.busy || disabled, onClick }, label);
@@ -21134,7 +21136,7 @@ function createMobileForkHost(React, Component, openSession) {
     h('div', { className: 'dsh-tavern-prompt-panel' },
      h(Boundary, { fallback: h('p', { role: 'alert' }, '分支界面出错了；已提交的请求可在「本局设置 → 剧情分支」核对。') },
       h(Component, { sessionId: input.sessionId, request: { turn: input.turn, messageId: input.messageId },
-       ...(typeof openSession === 'function' ? { onOpen: fork => openSession(fork) } : {}) })),
+       ...(typeof openSession === 'function' ? { onOpen: fork => openSession(fork), onOpened: handle.close } : {}) })),
      h('div', { className: 'dsh-tavern-prompt-actions' },
       h('button', { type: 'button', className: 'dsh-tavern-btn', onClick: handle.close }, '关闭'))));
   }

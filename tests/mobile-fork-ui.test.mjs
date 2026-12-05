@@ -518,7 +518,7 @@ test('宿主弹层独立于回复行：回复行卸载后预览与回执仍在�
  const f=await fixture(t),{page,calls}=f
  await page.evaluate(()=>{
   window.opens=[]
-  window.host=createMobileForkHost(modules.react,MobileFork,async fork=>{opens.push(fork)})
+  window.host=createMobileForkHost(modules.react,MobileFork,async fork=>{opens.push(fork);if(window.openFails)throw Error('DSH Session 列表同步超时，请刷新页面后重试：session-mobile-fork-secret')})
   // A reply row in the windowed list only hands the tapped reply to the host.
   const ReplyRow=()=>modules.react.createElement('button',{type:'button',onClick:()=>{window.firstFlow=host.open({sessionId:'source',turn:2,messageId:'m-2'})}},'从这一轮创建分支')
   root.render(modules.react.createElement(ReplyRow))
@@ -540,12 +540,19 @@ test('宿主弹层独立于回复行：回复行卸载后预览与回执仍在�
  const open=dialog.getByRole('button',{name:'打开新对话',exact:true})
  await open.waitFor()
  assert.deepEqual(await page.evaluate(()=>opens),[])
+ // A failed open keeps the sheet and its receipt: the only retry offered is opening again.
+ await page.evaluate(()=>{window.openFails=true})
  await open.click()
- await dialog.getByRole('status').filter({hasText:'已打开新对话'}).waitFor()
+ await dialog.getByRole('alert').filter({hasText:'没能打开'}).waitFor()
+ assert.deepEqual(await page.evaluate(()=>[host.isOpen(),document.querySelector('dialog.dsh-tavern-mobile-fork-dialog').open]),[true,true])
+ assert.equal(await page.getByText(/列表同步超时/).count(),0,'the open error is not echoed')
+ // Once the new conversation opens, the sheet about the old one closes itself.
+ await page.evaluate(()=>{window.openFails=false})
  const request=calls.find(row=>row.method==='commitMobileFork').args.request
- assert.deepEqual(await page.evaluate(()=>opens.map(fork=>fork.sessionId)),['new-session'])
- await dialog.getByRole('button',{name:'关闭',exact:true}).click()
- await page.waitForFunction(()=>!host.isOpen()&&document.querySelectorAll('dialog').length===0)
+ await dialog.getByRole('button',{name:'重试打开新对话',exact:true}).click()
+ await page.waitForFunction(()=>!host.isOpen()&&document.querySelectorAll('dialog').length===0,'opening closes the sheet')
+ assert.deepEqual(await page.evaluate(()=>opens.map(fork=>[fork.sessionId,fork.phase])),[['new-session','completed'],['new-session','completed']])
+ assert.equal(calls.filter(row=>row.method==='commitMobileFork').length,1,'opening never creates another fork')
  // The old sidebar entry reads the same durable identity and never offers a second creation.
  await page.evaluate(()=>mountFork('source'))
  await page.locator('[data-fork-request="'+request.requestId+'"]').waitFor()
