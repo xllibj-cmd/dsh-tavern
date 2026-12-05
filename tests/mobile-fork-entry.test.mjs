@@ -109,11 +109,12 @@ test('回复区的 Tavern 分叉按钮：手机走持久分支入口并带上所
  const phone = p.locator('button.dsh-tavern-message-fork-entry')
  await phone.waitFor()
  assert.equal(await phone.getAttribute('aria-label'), '从这一轮创建分支')
- assert.equal(await phone.innerText(), '从这一轮创建分支')
+ // An icon where the SDK's own branch icon would be; nothing visible to read, so the name is the label.
+ assert.equal(await phone.innerText(), '', 'icon only, no visible text')
+ assert.equal(await phone.locator('svg[data-icon="branch"]').count(), 1, 'the phone entry is the branch icon')
  await phone.click()
  assert.deepEqual(await p.evaluate(() => phoneForks), [{ sessionId: 'source', turn: 6, messageId: 'msg-42' }])
  assert.deepEqual(await p.evaluate(() => desktopForks), [])
- assert.equal(await p.locator('svg[data-icon="branch"]').count(), 0, 'the phone entry is labelled text, not a hover-only icon')
  // The turn follows the tapped reply's own mapping, never its position in the list.
  await mount(true, story, 'other')
  await p.locator('button.dsh-tavern-message-fork-entry[data-fork-turn="2"]').waitFor()
@@ -122,6 +123,8 @@ test('回复区的 Tavern 分叉按钮：手机走持久分支入口并带上所
  const desktop = p.locator('button.dsh-tavern-message-fork[aria-label="从这一轮分叉"]')
  await desktop.waitFor()
  assert.equal(await p.locator('.dsh-tavern-message-fork-entry').count(), 0)
+ assert.equal(await desktop.locator('svg[data-icon="branch"]').count(), 1, 'the desktop entry is the same icon')
+ assert.equal(await desktop.innerText(), '', 'the desktop entry is icon only, as before')
  await desktop.click()
  assert.deepEqual(await p.evaluate(() => desktopForks), [{ sessionId: 'source', turn: 6 }])
  assert.deepEqual(await p.evaluate(() => phoneForks), [])

@@ -164,9 +164,8 @@ body.dsh-tavern-shell-active,
 .dsh-tavern-message-fork svg { width: calc(15px + var(--dsh-content-font-delta, 0px)); height: calc(15px + var(--dsh-content-font-delta, 0px)); }
 .dsh-tavern-message-fork:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
 .dsh-tavern-message-fork:disabled { cursor: wait; opacity: .5; }
-/* 手机：触屏没有悬停，分支入口是带文字的按钮，不用只靠提示气泡的图标。 */
-.dsh-tavern-message-fork-entry { width: auto; padding: 0 10px; font: inherit; font-size: calc(12px + var(--dsh-content-font-delta, 0px)); color: var(--dsw-alias-label-secondary); }
-.dsh-tavern-message-fork-entry:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+/* 手机：分支入口是与原生一致的图标按钮；触屏没有悬停，按下给反馈。可点区域见下方窄屏规则。 */
+.dsh-tavern-message-fork-entry:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
 /* 手机分支弹层：内容可滚动，请求较多时关闭按钮仍在面板内。 */
 .dsh-tavern-mobile-fork-dialog { overflow: auto; }
 .dsh-tavern-mobile-fork-dialog [role="region"][aria-label="手机剧情分支"] { padding: 0; }
@@ -2683,6 +2682,8 @@ button.dsh-tavern-play-fullscreen {
   .dsh-context-header { align-items: flex-start; gap: 8px; flex-wrap: wrap; }
   .dsh-tavern-card-row-menu > summary, .dsh-tavern-message-fork,
   .dsh-tavern-swipe-controls button, .dsh-tavern-side-icon, .dsh-tavern-side-row-more { min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }
+  /* 分支图标按钮是 40px，SDK 的操作行却只有 28px 高并裁切溢出；放开裁切，上下的可点区域才完整。 */
+  body.dsh-tavern-shell-active [data-turn-tail] > div:has([data-slot="conversation.chat.assistant-actions"]) { overflow: visible; }
   /* 触屏没有悬停，历史会话操作不能等 hover 后才出现。 */
   .dsh-tavern-side-row-more { opacity: 1; }
   .dsh-tavern-btn, .dsh-card-primary, .dsh-tavern-script-primary,

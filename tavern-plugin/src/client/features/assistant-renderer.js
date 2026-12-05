@@ -728,8 +728,10 @@
 					catch (error) { tavernErrorHub.report("分叉对话", error); }
 					finally { setForking(false); }
 				}
-				// Touch has no hover: the phone entry is a labelled button, not a tooltip-only icon.
-				if (phone) return React.createElement("button", { type: "button", className: "dsh-tavern-message-fork dsh-tavern-message-fork-entry", "aria-label": "从这一轮创建分支", "data-fork-turn": forkTurn, disabled: forking, onClick: fork }, "从这一轮创建分支");
+				// The phone entry sits where the SDK's own branch icon would, drawn the
+				// same way; only its name and the round it forks travel as attributes.
+				if (phone) return React.createElement("button", { type: "button", className: "dsh-tavern-message-fork dsh-tavern-message-fork-entry", "aria-label": "从这一轮创建分支", "data-fork-turn": forkTurn, disabled: forking, onClick: fork },
+					React.createElement(DshUi.IconBranchOutline16, null));
 				return React.createElement(DshUi.Tooltip, { label: forking ? "正在分叉…" : "从这一轮分叉", side: "bottom" },
 					React.createElement("button", { type: "button", className: "dsh-tavern-message-fork", "aria-label": "从这一轮分叉", disabled: forking, onClick: fork },
 						React.createElement(DshUi.IconBranchOutline16, null)));
