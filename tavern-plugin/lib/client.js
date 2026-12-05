@@ -20900,12 +20900,12 @@ function createMobileForkComponent(React, call, storage) {
   const request = validRequest(props.request) ? { turn: props.request.turn, messageId: props.request.messageId } : null;
   const requestKey = request ? request.turn + ':' + request.messageId : '';
   const [state, setState] = React.useState(() => initial(props.sessionId, request));
-  const currentProps = React.useRef(props), active = React.useRef(null), notified = React.useRef(new Set()), opening = React.useRef(null);
+  const currentProps = React.useRef(props), active = React.useRef(null), notified = React.useRef(new Set()), opening = React.useRef(null), created = React.useRef('');
   currentProps.current = props;
   // Hide the previous session's state during the render before effect cleanup.
   const view = state.sessionId === props.sessionId ? state : initial(props.sessionId, request);
   React.useEffect(() => {
-   active.current = null; opening.current = null;
+   active.current = null; opening.current = null; created.current = '';
    const next = initial(props.sessionId, request);
    try { next.records = readRecords(props.sessionId); next.storageReady = true; }
    catch (_) { next.error = '分支请求存储不可用或记录损坏；请保留数据，读取持久请求后再操作。'; }
@@ -20961,8 +20961,10 @@ function createMobileForkComponent(React, call, storage) {
    if (!fork || fork.requestId !== saved.requestId || !Object.hasOwn(phases, fork.phase)) throw Error('MOBILE_FORK_RESPONSE');
    // Creating never switches games; opening is a separate, explicit step.
    const canOpen = typeof currentProps.current.onOpen === 'function';
+   // "Created" is only said about the request this entry committed, never about an older one it checked.
+   const own = consumed || saved.requestId === created.current;
    context.patch({ results: { ...view.results, [saved.requestId]: fork }, preview: consumed ? null : view.preview,
-    notice: fork.phase === 'completed' ? (canOpen ? '新对话已创建；仍留在原局。' : '到会话库打开新局') : fork.phase === 'failed' ? '原请求已失败；请重新预览，再以新身份确认创建。' : '原请求待确认；核对只读状态，显式恢复才会补完原请求。',
+    notice: fork.phase === 'completed' ? (canOpen ? (own ? '新对话已创建；仍留在原局。' : '已核对旧请求：它创建的新对话已存在，可在该行打开。') : '到会话库打开新局') : fork.phase === 'failed' ? '原请求已失败；请重新预览，再以新身份确认创建。' : '原请求待确认；核对只读状态，显式恢复才会补完原请求。',
     error: fork.phase === 'failed' ? '分支失败' + (/^MOBILE_FORK_[A-Z_]+$/.test(fork.errorCode || '') ? '（' + fork.errorCode + '）' : '') + '；原局未由此界面修改。' : '' });
    if (fork.phase === 'completed' && !notified.current.has(saved.requestId)) {
     notified.current.add(saved.requestId);
@@ -21008,6 +21010,7 @@ function createMobileForkComponent(React, call, storage) {
    const requestId = tavernRequestId();
    if (!uuid.test(requestId) || records.some(record => record.requestId === requestId)) throw Error('MOBILE_FORK_IDENTITY');
    const saved = { requestId, sessionId: context.sessionId, ticket: view.preview.ticket };
+   created.current = requestId;
    const next = [...records, saved], encoded = JSON.stringify(next);
    // No await between reading and appending; never remove terminal identities.
    // Only this session's dedicated key is touched; no localStorage enumeration.

@@ -491,6 +491,9 @@ test('点选回复的预览在核对或恢复旧请求后保留：旧请求结�
  await row(done).getByRole('button',{name:'核对原请求',exact:true}).click()
  await settles(done,'已完成')
  assert.equal(await preview.count(),1,'checking a finished older identity keeps the tapped reply previewed')
+ // Nothing was created here yet: the sheet says what was checked, not that something was created.
+ await page.getByText('已核对旧请求：它创建的新对话已存在，可在该行打开。',{exact:true}).waitFor()
+ assert.equal(await page.getByText('新对话已创建；仍留在原局。',{exact:true}).count(),0)
  assert.equal(await confirm.isDisabled(),true,'an identity still mid-publication still holds the new one back')
  assert.equal(await page.locator('[data-fork-pending]').count(),1)
  await row(stuck).getByRole('button',{name:'核对原请求',exact:true}).click()
@@ -500,6 +503,8 @@ test('点选回复的预览在核对或恢复旧请求后保留：旧请求结�
  await row(stuck).getByRole('button',{name:'显式恢复原请求',exact:true}).click()
  await settles(stuck,'已完成')
  assert.equal(await preview.count(),1,'recovering an older identity keeps the tapped reply previewed')
+ await page.getByText('已核对旧请求：它创建的新对话已存在，可在该行打开。',{exact:true}).waitFor()
+ assert.equal(await page.getByText('新对话已创建；仍留在原局。',{exact:true}).count(),0)
  assert.equal(await page.locator('[data-fork-pending]').count(),0)
  assert.equal(await confirm.isDisabled(),false)
  assert.equal(calls.filter(row=>row.method==='prepareMobileFork').length,1,'no second preview round trip is needed')
