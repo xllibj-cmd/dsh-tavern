@@ -584,6 +584,13 @@ test('弹层在提交途中关闭也不丢身份：Esc、遮罩与关闭按钮�
  await dialog.getByRole('heading',{name:'从这一轮创建分支',exact:true}).click()
  assert.equal(await dialog.getByRole('heading',{name:'从这一轮创建分支',exact:true}).count(),1,'one heading, not a duplicated title')
  assert.equal(await page.evaluate(()=>host.isOpen()),true,'a press on the sheet stays open')
+ // A keyboard or scripted activation of a control inside is not a press on the
+ // backdrop, even though its click carries no coordinates.
+ await dialog.getByRole('button',{name:'读取持久请求',exact:true}).focus()
+ await page.keyboard.press('Enter')
+ assert.deepEqual(await page.evaluate(()=>[host.isOpen(),document.activeElement?.textContent]),[true,'读取持久请求'],'Enter on a control inside keeps the sheet open')
+ await page.evaluate(()=>{[...document.querySelectorAll('dialog.dsh-tavern-mobile-fork-dialog button')].find(node=>node.textContent==='读取持久请求').click()})
+ assert.equal(await page.evaluate(()=>host.isOpen()),true,'a scripted click inside keeps the sheet open')
  const box=await dialog.boundingBox()
  await page.mouse.click(2,2)
  await page.waitForFunction(()=>!host.isOpen()&&document.querySelectorAll('dialog').length===0,'backdrop closes')

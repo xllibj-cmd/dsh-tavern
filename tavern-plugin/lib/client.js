@@ -21131,11 +21131,10 @@ function createMobileForkHost(React, Component, openSession) {
    }, []);
    return h('dialog', { ref, className: 'dsh-tavern-prompt dsh-tavern-mobile-fork-dialog', 'aria-label': '从这一轮创建分支',
     onCancel: function (event) { event.preventDefault(); handle.close(); },
-    // Only a press outside the sheet closes; the backdrop targets the dialog too.
-    onClick: function (event) {
-     const box = event.currentTarget.getBoundingClientRect();
-     if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) handle.close();
-    } },
+    // Only a press on the backdrop closes. The backdrop's target is the dialog
+    // itself; a control inside never is, whatever coordinates its click carries
+    // (a keyboard or assistive activation carries none).
+    onClick: function (event) { if (event.target === event.currentTarget) handle.close(); } },
     h('div', { className: 'dsh-tavern-prompt-panel' },
      h(Boundary, { fallback: h('p', { role: 'alert' }, '分支界面出错了；已提交的请求可在「本局设置 → 剧情分支」核对。') },
       h(Component, { sessionId: input.sessionId, request: { turn: input.turn, messageId: input.messageId },
