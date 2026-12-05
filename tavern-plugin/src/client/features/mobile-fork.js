@@ -83,7 +83,9 @@ function createMobileForkComponent(React, call, storage) {
    }
   }
   function outstanding(records) { return records.some(record => !terminal(view.results[record.requestId])); }
-  async function accept(result, saved, context) {
+  // `consumed` marks the request just committed from the open preview: only then
+  // is that preview spent. Checking another identity leaves a tapped reply previewed.
+  async function accept(result, saved, context, consumed = false) {
    if (!context.current()) return;
    if (result === null || result?.fork === null) {
     context.patch({ results: { ...view.results, [saved.requestId]: null }, notice: '原请求尚无服务端记录；保留原身份继续核对，不会重新提交或换新身份。' });
@@ -93,7 +95,7 @@ function createMobileForkComponent(React, call, storage) {
    if (!fork || fork.requestId !== saved.requestId || !Object.hasOwn(phases, fork.phase)) throw Error('MOBILE_FORK_RESPONSE');
    // Creating never switches games; opening is a separate, explicit step.
    const canOpen = typeof currentProps.current.onOpen === 'function';
-   context.patch({ results: { ...view.results, [saved.requestId]: fork }, preview: null,
+   context.patch({ results: { ...view.results, [saved.requestId]: fork }, preview: consumed ? null : view.preview,
     notice: fork.phase === 'completed' ? (canOpen ? '新对话已创建；仍留在原局。' : '到会话库打开新局') : fork.phase === 'failed' ? '原请求已失败；请重新预览，再以新身份确认创建。' : '原请求待确认；核对只读状态，显式恢复才会补完原请求。',
     error: fork.phase === 'failed' ? '分支失败' + (/^MOBILE_FORK_[A-Z_]+$/.test(fork.errorCode || '') ? '（' + fork.errorCode + '）' : '') + '；原局未由此界面修改。' : '' });
    if (fork.phase === 'completed' && !notified.current.has(saved.requestId)) {
@@ -148,7 +150,7 @@ function createMobileForkComponent(React, call, storage) {
    if (store().getItem(key(context.sessionId)) !== encoded) throw Error('MOBILE_FORK_STORAGE');
    // Entries already open for this source (the settings panel) re-read the outbox. Read-only.
    window.dispatchEvent(new CustomEvent(outboxEvent, { detail: { sessionId: context.sessionId } }));
-   await accept(await call('commitMobileFork', { sessionId: context.sessionId, request: saved }), saved, context);
+   await accept(await call('commitMobileFork', { sessionId: context.sessionId, request: saved }), saved, context, true);
   }); }
   function lookup(record, recover = false) { return act(async context => {
    // Identity always comes from the durable outbox, never from a new preview.
@@ -185,6 +187,8 @@ function createMobileForkComponent(React, call, storage) {
    h('h3', null, tapped ? '从这一轮创建分支' : '剧情分支'),
    h('p', null, tapped ? '创建后仍留在原局，由你决定是否打开新对话。' : '分支前历史只读；不改原局；不自动请求模型。完成后由你到会话库打开新局。'),
    tapped ? h('p', { 'data-fork-turn': request.turn }, '第' + request.turn + '轮') : null,
+   // Say why choosing and confirming are greyed out, and what unblocks them.
+   pending ? h('p', { 'data-fork-pending': '' }, '有尚待核对的分支请求。先点「核对原请求」，核对后才可选择或确认；不会换新身份绕过。') : null,
    tapped ? button('选择其他轮次', () => list(true), !props.sessionId || pending) : button('选择分支轮次', () => list(), !props.sessionId || pending),
    button('读取持久请求', () => act(async context => { const records = readRecords(context.sessionId); context.patch({ records, storageReady: true }); })),
    view.turns ? h(React.Fragment, null,

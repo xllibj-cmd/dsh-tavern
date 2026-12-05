@@ -463,6 +463,57 @@ test('只有完成回执才提供「打开新对话」：打开由用户点击�
  assert.equal(await page.getByLabel('输入草稿').inputValue(),'保留草稿，不发送')
 })
 
+test('点选回复的预览在核对或恢复旧请求后保留：旧请求结清即可直接确认，提交用的仍是该回复的预览', async t => {
+ const f=await fixture(t),{page,calls,ledger}=f
+ // An earlier fork from the same source: one finished, one left mid-publication.
+ const done=randomUUID(),stuck=randomUUID()
+ ledger.set(done,{requestId:done,phase:'completed',errorCode:null,chatId:'old-chat',sessionId:'old-session'})
+ ledger.set(stuck,{requestId:stuck,phase:'publishing',errorCode:null})
+ await page.evaluate(({namespace,done,stuck})=>{
+  root.render(null)
+  localStorage.setItem(namespace+'source',JSON.stringify([{requestId:done,sessionId:'source',ticket:'old-ticket-1'},{requestId:stuck,sessionId:'source',ticket:'old-ticket-2'}]))
+ }, {namespace,done,stuck})
+ await page.waitForFunction(()=>document.querySelector('#root').childElementCount===0)
+ await page.evaluate(()=>mountFork('source',{request:{turn:2,messageId:'m-2'},onOpen:async()=>{}}))
+ const preview=page.getByRole('region',{name:'分支预览',exact:true})
+ await preview.waitFor()
+ const confirm=page.getByRole('button',{name:'确认创建分支',exact:true})
+ assert.ok((await preview.innerText()).includes('第2轮'))
+ assert.deepEqual(calls.map(row=>[row.method,row.args]),[['prepareMobileFork',{sessionId:'source',turn:2,messageId:'m-2'}]])
+ // Unverified older identities hold the new one back; the sheet says so instead of only greying out.
+ assert.equal(await confirm.isDisabled(),true)
+ assert.equal(await page.getByRole('button',{name:'选择其他轮次',exact:true}).isDisabled(),true)
+ assert.ok((await page.locator('[data-fork-pending]').innerText()).includes('核对原请求'))
+ const ticket=f.prepared[0].ticket
+ const row=id=>page.locator('[data-fork-request="'+id+'"]')
+ // Waits for the row to show a phase; a missing row is "not yet", never an error.
+ const settles=(id,phase)=>page.waitForFunction(({id,phase})=>{const p=document.querySelector('[data-fork-request="'+id+'"] p');return !!p&&p.textContent.endsWith(' · '+phase)},{id,phase},{timeout:15000})
+ await row(done).getByRole('button',{name:'核对原请求',exact:true}).click()
+ await settles(done,'已完成')
+ assert.equal(await preview.count(),1,'checking a finished older identity keeps the tapped reply previewed')
+ assert.equal(await confirm.isDisabled(),true,'an identity still mid-publication still holds the new one back')
+ assert.equal(await page.locator('[data-fork-pending]').count(),1)
+ await row(stuck).getByRole('button',{name:'核对原请求',exact:true}).click()
+ await settles(stuck,'发布中')
+ assert.equal(await preview.count(),1,'a read-only check keeps the tapped reply previewed')
+ assert.equal(await confirm.isDisabled(),true)
+ await row(stuck).getByRole('button',{name:'显式恢复原请求',exact:true}).click()
+ await settles(stuck,'已完成')
+ assert.equal(await preview.count(),1,'recovering an older identity keeps the tapped reply previewed')
+ assert.equal(await page.locator('[data-fork-pending]').count(),0)
+ assert.equal(await confirm.isDisabled(),false)
+ assert.equal(calls.filter(row=>row.method==='prepareMobileFork').length,1,'no second preview round trip is needed')
+ assert.ok(calls.every(row=>row.method!=='commitMobileFork'),'nothing was created while an older identity was unverified')
+ await confirm.click()
+ await page.getByText('新对话已创建；仍留在原局。',{exact:true}).waitFor()
+ const commit=calls.find(row=>row.method==='commitMobileFork')
+ assert.deepEqual([commit.args.sessionId,commit.args.request.ticket],['source',ticket],'the tapped reply preview is the one committed')
+ assert.ok(uuid.test(commit.args.request.requestId)&&![done,stuck].includes(commit.args.request.requestId),'a new identity, used once the older ones were settled')
+ assert.equal(calls.filter(row=>row.method==='commitMobileFork').length,1)
+ const ids=await page.evaluate(namespace=>JSON.parse(localStorage.getItem(namespace+'source')).map(record=>record.requestId),namespace)
+ assert.deepEqual([ids.length,new Set(ids).size],[3,3])
+})
+
 test('宿主弹层独立于回复行：回复行卸载后预览与回执仍在；完成回执后显式打开；关闭后旧入口核对同一持久身份', async t => {
  const f=await fixture(t),{page,calls}=f
  await page.evaluate(()=>{
