@@ -14,7 +14,10 @@ test('host project stays isolated and keeps only the embedded Node bridge', asyn
   assert.equal(JSON.parse(await read('AppScope/app.json5')).app.bundleName,
     'io.github.flizzywine.dshtavern.host');
   const module = JSON.parse(await read('entry/src/main/module.json5'));
-  assert.deepEqual(module.module.deviceTypes, ['phone']);
+  assert.deepEqual(module.module.deviceTypes, ['phone', 'tablet', '2in1']);
+  assert.deepEqual(module.module.abilities[0].supportWindowMode, ['fullscreen', 'split', 'floating']);
+  assert.equal(module.module.abilities[0].minWindowWidth, 420);
+  assert.equal(module.module.abilities[0].minWindowHeight, 560);
   assert.equal(module.module.abilities[0].orientation, 'unspecified');
   assert.ok(module.module.requestPermissions.some(item => item.name === 'ohos.permission.INTERNET'));
   const ability = await read('entry/src/main/ets/entryability/EntryAbility.ets');

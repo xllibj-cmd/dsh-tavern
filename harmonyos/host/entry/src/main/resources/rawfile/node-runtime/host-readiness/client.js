@@ -36,9 +36,12 @@ window.__ModuleLoader__.load({
               // Preserve transition order. An old ack may never overwrite a newer state.
               pending = pending.then(async () => {
                 if (disposed) return;
-                let businessReady = globalThis.__DSH_HARMONY_CAPABILITIES__?.mode !== 'harmonyos-basic';
+                const hostMode = globalThis.__DSH_HARMONY_CAPABILITIES__?.mode;
+                const needsTavernCheck = hostMode === 'harmonyos-basic' || hostMode === 'harmonyos-desktop';
+                let businessReady = !needsTavernCheck;
                 if (!businessReady && state === 'connected' && generation > 0) {
                   try {
+                    const expectedMode = hostMode === 'harmonyos-desktop' ? 'desktop' : 'harmonyos-basic';
                     for (const method of ['getMobileCapabilities', 'listCards', 'listSessions']) {
                       const response = await fetch('/api/dsh-tavern/' + method, {
                         method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
@@ -46,7 +49,7 @@ window.__ModuleLoader__.load({
                       });
                       const result = await response.json();
                       if (!response.ok || result.ok !== true) throw Error('TAVERN_BUSINESS_NOT_READY');
-                      if (method === 'getMobileCapabilities' && result.capabilities?.mode !== 'harmonyos-basic') throw Error('TAVERN_MODE_MISMATCH');
+                      if (method === 'getMobileCapabilities' && result.capabilities?.mode !== expectedMode) throw Error('TAVERN_MODE_MISMATCH');
                     }
                     businessReady = true;
                   } catch { console.error('[harmony-ready] Tavern business check failed'); }

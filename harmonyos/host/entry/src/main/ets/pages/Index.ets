@@ -90,10 +90,14 @@ struct Index {
   private lastThemeRead: number = 0;
   private themeActive: boolean = false;
   private themeGeneration: number = 0;
+  private hostThemeApplied: boolean = false;
   @State safeTop: number = 0;
   @State safeBottom: number = 0;
   @State safeLeft: number = 0;
   @State safeRight: number = 0;
+  @StorageLink('probeForeground') @Watch('onForegroundChanged') isForeground: boolean = true;
+  @StorageLink('harmonyDeviceType') @Watch('refreshSafeInsets') deviceType: string = 'phone';
+  @StorageLink('harmonyFreeWindowMode') @Watch('refreshSafeInsets') freeWindowMode: boolean = false;
   @StorageLink('harmonySafeTopPx') @Watch('refreshSafeInsets') safeTopPx: number = 0;
   @StorageLink('harmonyKeyboardVisible') @Watch('refreshSafeInsets') keyboardVisible: boolean = false;
   @StorageLink('harmonyGestureBottomPx') @Watch('refreshSafeInsets') gestureBottomPx: number = -1;
@@ -104,8 +108,11 @@ struct Index {
   @State nativeVersions: NativeVersions = {};
   @State runtimeInstall: RuntimeInstallSummary = {};
   private pollTimer: number = -1;
+  private pollIntervalMs: number = 0;
+  private lastInsetsSignature: string = '';
   private payloadCopyActive: boolean = false;
   private copyBytes: number = 0;
+  private lastProgressBytes: number = 0;
   private copyFiles: number = 0;
   private copyTotalBytes: number = 0;
 
@@ -116,7 +123,7 @@ struct Index {
     if (previous !== '' && AppStorage.get<boolean>('harmonyHostAttempted')) {
       this.rootPath = previous;
       this.refreshNodeStatus();
-      this.pollTimer = setInterval(() => this.refreshNodeStatus(), 500);
+      this.schedulePolling(this.desiredPollInterval());
     } else {
       this.startHost();
     }
@@ -128,6 +135,7 @@ struct Index {
     this.themeActive = false;
     this.themeGeneration++;
     this.themeReadPending = false;
+    this.lastInsetsSignature = '';
     this.clearPolling();
   }
 
@@ -135,6 +143,34 @@ struct Index {
     if (this.pollTimer !== -1) {
       clearInterval(this.pollTimer);
       this.pollTimer = -1;
+    }
+    this.pollIntervalMs = 0;
+  }
+
+  private desiredPollInterval(): number {
+    if (this.entryUrl === '') { return 500; }
+    return this.showNativeStatus ? 1000 : 5000;
+  }
+
+  private schedulePolling(intervalMs: number): void {
+    if (!this.isForeground || this.nodeState === 'stopped' || this.nodeState === 'failed') {
+      this.clearPolling();
+      return;
+    }
+    if (this.pollTimer !== -1 && this.pollIntervalMs === intervalMs) { return; }
+    this.clearPolling();
+    this.pollIntervalMs = intervalMs;
+    this.pollTimer = setInterval(() => this.refreshNodeStatus(), intervalMs);
+  }
+
+  private onForegroundChanged(): void {
+    if (!this.isForeground) {
+      this.clearPolling();
+      return;
+    }
+    if (this.rootPath !== '' && this.nodeState !== 'stopped' && this.nodeState !== 'failed') {
+      this.refreshNodeStatus();
+      this.schedulePolling(this.desiredPollInterval());
     }
   }
 
@@ -181,7 +217,7 @@ struct Index {
     } catch (error) {
       this.copyStatus = '操作请求保存失败';
     } finally {
-      if (fs.accessSync(temporary)) { fs.unlinkSync(temporary); }
+      try { if (fs.accessSync(temporary)) { fs.unlinkSync(temporary); } } catch (cleanupError) {}
     }
   }
 
@@ -203,26 +239,32 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
       if (!context) { finish([]); return; }
-      const accepted = event.fileSelector.getAcceptType();
+      const accepted = event.fileSelector.getAcceptType().map(value => value.toLowerCase());
+      const desktopMode = (AppStorage.get<string>('harmonyDeviceType') || this.deviceType) === '2in1';
       const wantsJson = accepted.some(value => value === '.json' || value === 'application/json');
       const wantsPng = accepted.some(value => value === '.png' || value === 'image/png');
-      // PNG-only remains the character-card contract. A request for any other
-      // raster format (or image/*) is a generic image picker such as wallpaper.
       const wantsCommonImage = accepted.some(value => value === 'image/*' || value === '.jpg' || value === '.jpeg'
         || value === '.webp' || value === '.gif' || value === '.bmp' || value === 'image/jpeg'
         || value === 'image/webp' || value === 'image/gif' || value === 'image/bmp');
       const wantsSave = accepted.some(value => value === '.dshsave');
+      const wantsZip = accepted.some(value => value === '.zip' || value === 'application/zip');
+      const wantsCharx = accepted.some(value => value === '.charx');
       const wantsCardArchive = accepted.some(value => value === '.dshcard');
-      const wantsText = accepted.length > 0 && accepted.every(value => value === '.txt' || value === '.md');
+      const wantsText = accepted.length > 0 && accepted.every(value =>
+        value === '.txt' || value === '.md' || (desktopMode && (value === 'text/plain' || value === 'text/markdown')));
       const suffixFilters: Array<string> = [];
       if (wantsText) {
         suffixFilters.push('制卡文本素材|.txt,.md');
       } else if (wantsSave && !wantsJson && !wantsPng) {
-        suffixFilters.push('DSH可恢复存档|.dshsave');
+        suffixFilters.push(desktopMode && wantsZip ? 'DSH存档|.dshsave,.zip' : 'DSH可恢复存档|.dshsave');
       } else if (wantsCardArchive && wantsJson && wantsPng) {
-        suffixFilters.push('人物卡|.json,.png,.dshcard');
+        suffixFilters.push(desktopMode && wantsCharx ? '人物卡|.json,.png,.charx,.dshcard' : '人物卡|.json,.png,.dshcard');
+      } else if (desktopMode && wantsCharx && wantsJson && wantsPng) {
+        suffixFilters.push('人物卡|.json,.png,.charx');
       } else if (wantsCardArchive && !wantsJson && !wantsPng) {
         suffixFilters.push('静态DSH人物卡|.dshcard');
+      } else if (desktopMode && wantsCharx && !wantsJson && !wantsPng) {
+        suffixFilters.push('CHARX 人物卡|.charx');
       } else if (wantsJson && wantsPng) {
         suffixFilters.push('角色卡或世界书|.json,.png');
       } else if (wantsJson) {
@@ -237,14 +279,19 @@ struct Index {
         this.append('文件选择取消或未完成：当前页面请求了不支持的导入类型');
         return;
       }
+      let maxSelect = 1;
+      if (desktopMode) {
+        try {
+          if (event.fileSelector.getMode() === FileSelectorMode.FileOpenMultipleMode) { maxSelect = 20; }
+        } catch (modeError) {}
+      }
       const options: picker.DocumentSelectOptions = {
         fileSuffixFilters: suffixFilters,
-        maxSelectNumber: 1
+        maxSelectNumber: maxSelect
       };
-      // Only the URI explicitly returned by the system picker reaches ArkWeb.
       const chooser = new picker.DocumentViewPicker(context);
       const uris = await chooser.select(options);
-      finish(uris.slice(0, 1));
+      finish(uris.slice(0, maxSelect));
     } catch (error) {
       if (this.finishImport === finish) {
         finish([]);
@@ -319,26 +366,31 @@ struct Index {
     if (!this.themeActive || generation !== this.themeGeneration) { return; }
     const color = value.replace(/^"|"$/g, '').toLowerCase();
     if (!/^#[0-9a-f]{6}$/.test(color)) { return; }
+    if (this.hostThemeApplied && color === this.hostBackground) { return; }
     const luminance = 0.299 * parseInt(color.slice(1, 3), 16) +
       0.587 * parseInt(color.slice(3, 5), 16) + 0.114 * parseInt(color.slice(5, 7), 16);
     this.hostBackground = color;
     this.systemIconColor = luminance >= 150 ? '#000000' : '#ffffff';
+    this.hostThemeApplied = true;
     try {
       const main = await window.getLastWindow(this.getUIContext().getHostContext() as common.UIAbilityContext);
       if (!this.themeActive || generation !== this.themeGeneration) { return; }
       main.setWindowBackgroundColor(color);
-      await main.setWindowSystemBarProperties({ statusBarColor: '#00000000', navigationBarColor: '#00000000',
-        statusBarContentColor: this.systemIconColor, navigationBarContentColor: this.systemIconColor });
-    } catch (error) { /* Retain the matching native background if a system-bar API is unavailable. */ }
+      if (this.freeWindowMode) {
+        try { main.setWindowContainerColor(color, color); } catch (containerError) {}
+      } else {
+        await main.setWindowSystemBarProperties({ statusBarColor: '#00000000', navigationBarColor: '#00000000',
+          statusBarContentColor: this.systemIconColor, navigationBarContentColor: this.systemIconColor });
+      }
+    } catch (error) {}
   }
 
   private refreshPageTheme(): void {
-    if (!this.themeActive || this.entryUrl === '' || this.themeReadPending || Date.now() - this.lastThemeRead < 2000) { return; }
+    const throttleMs = this.hostThemeApplied ? 5000 : 2000;
+    if (!this.themeActive || !this.isForeground || this.entryUrl === '' || this.themeReadPending || Date.now() - this.lastThemeRead < throttleMs) { return; }
     const generation = this.themeGeneration;
     this.lastThemeRead = Date.now();
     this.themeReadPending = true;
-    // Fixed trusted-host presentation read: returns one hex color, never page
-    // text, tokens, URLs, card instructions or caller-supplied JavaScript.
     const script = `(() => {
       if (!document.body) return '';
       const root = getComputedStyle(document.documentElement);
@@ -357,7 +409,7 @@ struct Index {
     } catch (error) { this.themeReadPending = false; }
   }
 
-  private refreshSafeInsets(): void {
+  private refreshSafeInsets(force: boolean = false): void {
     try {
       const convert = (key: string): number => {
         const pixels = AppStorage.get<number>(key) || 0;
@@ -367,24 +419,41 @@ struct Index {
       this.safeBottom = convert('harmonySafeBottomPx');
       this.safeLeft = convert('harmonySafeLeftPx');
       this.safeRight = convert('harmonySafeRightPx');
-      this.publishSafeInsets();
+      this.publishSafeInsets(force);
     } catch (error) { /* Keep the last known insets until the window is available. */ }
   }
 
-  private publishSafeInsets(): void {
+  private publishSafeInsets(force: boolean = false): void {
     if (!this.themeActive || this.entryOrigin === '' || this.entryUrl === '') { return; }
-    // Fixed presentation only: numeric OS dimensions, no page-supplied source.
-    const values = [this.safeTop, this.safeBottom, this.safeLeft, this.safeRight]
+    const device = AppStorage.get<string>('harmonyDeviceType') || this.deviceType;
+    const normalizedDevice = device === '2in1' || device === 'tablet' ? device : 'phone';
+    const isFree = AppStorage.get<boolean>('harmonyFreeWindowMode') === true || this.freeWindowMode;
+    const edgeToEdge = !isFree ? 'true' : 'false';
+    const values = isFree ? [0, 0, 0, 0] : [this.safeTop, this.safeBottom, this.safeLeft, this.safeRight]
       .map(value => Number.isFinite(value) && value >= 0 ? Math.min(value, 1000) : 0);
-    const gesture = this.gestureBottomPx >= 0 ? Math.min(values[1], this.getUIContext().px2vp(this.gestureBottomPx)) : values[1];
+    const gesture = isFree ? 0 : (this.gestureBottomPx >= 0 ? Math.min(values[1], this.getUIContext().px2vp(this.gestureBottomPx)) : values[1]);
+    const gestureValue = Number.isFinite(gesture) && gesture >= 0 ? gesture : values[1];
+    const keyboard = this.keyboardVisible ? 'shown' : 'hidden';
+    const signature = values.join(',') + '|' + gestureValue + '|' + keyboard + '|' + normalizedDevice + '|' + edgeToEdge;
+    if (!force && signature === this.lastInsetsSignature) { return; }
+    this.lastInsetsSignature = signature;
     const script = `(() => {
       const values = [${values.join(',')}];
       const root = document.documentElement;
-      ['top','bottom','left','right'].forEach((edge,index) =>
-        root.style.setProperty('--dsh-host-safe-' + edge, values[index] + 'px'));
-      root.style.setProperty('--dsh-host-gesture-bottom', '${Number.isFinite(gesture) && gesture >= 0 ? gesture : values[1]}px');
-      root.setAttribute('data-dsh-host-keyboard', '${this.keyboardVisible ? 'shown' : 'hidden'}');
-      root.setAttribute('data-dsh-host-edge-to-edge', 'true');
+      ['top','bottom','left','right'].forEach((edge,index) => {
+        const next = values[index] + 'px';
+        if (root.style.getPropertyValue('--dsh-host-safe-' + edge) !== next)
+          root.style.setProperty('--dsh-host-safe-' + edge, next);
+      });
+      const nextGesture = '${gestureValue}px';
+      if (root.style.getPropertyValue('--dsh-host-gesture-bottom') !== nextGesture)
+        root.style.setProperty('--dsh-host-gesture-bottom', nextGesture);
+      if (root.getAttribute('data-dsh-host-keyboard') !== '${keyboard}')
+        root.setAttribute('data-dsh-host-keyboard', '${keyboard}');
+      if (root.getAttribute('data-dsh-host-device') !== '${normalizedDevice}')
+        root.setAttribute('data-dsh-host-device', '${normalizedDevice}');
+      if (root.getAttribute('data-dsh-host-edge-to-edge') !== '${edgeToEdge}')
+        root.setAttribute('data-dsh-host-edge-to-edge', '${edgeToEdge}');
     })()`;
     try { this.controller.runJavaScript(script).catch(() => {}); }
     catch (error) { /* A not-yet-mounted page retries at page end / inset update. */ }
@@ -405,7 +474,7 @@ struct Index {
       return [
         Math.round(window.innerHeight), Math.round(viewport ? viewport.height + viewport.offsetTop : window.innerHeight),
         Math.round(parseFloat(root.getPropertyValue('--dsh-host-gesture-bottom')) || 0),
-        box('.pI_x6G_frame'), box('[data-phase="active"]'), box('[data-conversation-scroll]'),
+        box('.pI_x6G_frame, [data-slot="root"] > [class*="_frame"]'), box('[data-phase="active"]'), box('[data-conversation-scroll]'),
         box('[data-composer-seat]'), box('[data-composer-card]'), box('[data-composer-stats]')
       ];
     })()`;
@@ -457,6 +526,7 @@ struct Index {
     if (this.entryOrigin !== '' && url === this.entryOrigin + '/__harmony_host__/diagnostics') {
       this.showNativeStatus = true;
       this.refreshNodeStatus();
+      this.schedulePolling(this.desiredPollInterval());
       return true;
     }
     const websocketOrigin = this.entryOrigin.replace('http://', 'ws://');
@@ -507,6 +577,7 @@ struct Index {
   onBackPress(): boolean {
     if (this.entryUrl !== '' && this.showNativeStatus) {
       this.showNativeStatus = false;
+      this.schedulePolling(this.desiredPollInterval());
       return true;
     }
     return false;
@@ -521,11 +592,11 @@ struct Index {
       this.nativeVersions = { node: this.safeVersion(status.versions?.node),
         v8: this.safeVersion(status.versions?.v8), uv: this.safeVersion(status.versions?.uv) };
       this.nodeState = ['not-started', 'starting', 'running', 'stopping', 'stopped', 'failed'].includes(status.state) ? status.state : 'unknown';
-      // Native failure is authoritative even if Node left no readable receipt.
       if (status.state === 'failed' || status.state === 'stopped') {
         this.clearPolling();
         this.entryUrl = '';
         this.entryOrigin = '';
+        this.lastInsetsSignature = '';
         this.showNativeStatus = true;
         this.nativeStatusAutoCollapsed = false;
         this.append('Node 宿主已停止；请重新打开应用');
@@ -533,11 +604,11 @@ struct Index {
       }
       if (status.nodeStatus !== '') {
         const report = JSON.parse(status.nodeStatus) as HostReport;
-        // Raw status is used only for the in-process authenticated Web handoff.
         if (status.state === 'stopped' || report.status === 'stopped') {
           this.clearPolling();
           this.entryUrl = '';
           this.entryOrigin = '';
+          this.lastInsetsSignature = '';
           this.showNativeStatus = true;
           this.nativeStatusAutoCollapsed = false;
           this.append('Node 宿主已停止；请重新打开应用');
@@ -548,15 +619,13 @@ struct Index {
           this.entryUrl = report.entryUrl;
           this.entryOrigin = report.entryOrigin;
           if (!this.nativeStatusAutoCollapsed) {
-            // Preparation diagnostics must not permanently consume the upper half
-            // of the phone screen after the authenticated Web UI is ready.
             this.nativeStatusAutoCollapsed = true;
             this.showNativeStatus = false;
           }
           this.append('authenticated DSH entry is ready');
         }
-        // Continue safe metrics polling after readiness/failure for native UI.
       }
+      if (this.pollTimer !== -1) { this.schedulePolling(this.desiredPollInterval()); }
     } catch (error) {
       this.nodeState = '状态读取失败';
     }
@@ -593,12 +662,17 @@ struct Index {
           if (count <= 0 || count > remaining) { throw new Error('RAWFILE_TRUNCATED'); }
           let written = 0;
           while (written < count) {
-            const size = await fs.write(file.fd, buffer.slice(written, count));
+            const slice = written === 0 && count === buffer.byteLength ? buffer : buffer.slice(written, count);
+            const size = await fs.write(file.fd, slice);
             if (size <= 0 || size > count - written) { throw new Error('RAWFILE_WRITE_FAILED'); }
             written += size;
             if (this.payloadCopyActive && rawPath.startsWith('runtime-payload/')) {
               this.copyBytes += size;
-              this.updateCopyProgress();
+              const step = this.copyTotalBytes > 524288 ? 524288 : 0;
+              if (this.copyBytes - this.lastProgressBytes >= step || this.copyBytes >= this.copyTotalBytes) {
+                this.lastProgressBytes = this.copyBytes;
+                this.updateCopyProgress();
+              }
             }
           }
           remaining -= count;
@@ -651,6 +725,7 @@ struct Index {
       try {
         this.payloadCopyActive = true;
         this.copyBytes = 0;
+        this.lastProgressBytes = 0;
         this.copyFiles = 0;
         this.copyTotalBytes = bytes + rawManifest.byteLength;
         this.updateCopyProgress();
@@ -712,10 +787,13 @@ struct Index {
       const verificationFault = BuildProfile.DEBUG &&
         parent === context.filesDir + '/reliability-verification-v1' &&
         AppStorage.get<string>('harmonyVerificationFault') === 'block-startup-js' ? 'block-startup-js' : '';
+      const rawDevice = AppStorage.get<string>('harmonyDeviceType') || this.deviceType;
+      const launchDeviceType = rawDevice === '2in1' || rawDevice === 'tablet' ? rawDevice : 'phone';
       const launchFile = fs.openSync(root + '/launch.json', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
         fs.writeSync(launchFile.fd, JSON.stringify({
           coldStartId: AppStorage.get<string>('harmonyColdStartId') || '',
+          deviceType: launchDeviceType,
           harmonyVerificationFault: verificationFault,
           preNodeElapsedMs: Math.max(0, systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) -
             (AppStorage.get<number>('harmonyAbilityStartedAt') || 0)),
@@ -727,7 +805,7 @@ struct Index {
       this.assertStartupActive();
       probe.startNode(root, root + '/boot-server.cjs');
       this.refreshNodeStatus();
-      this.pollTimer = setInterval(() => this.refreshNodeStatus(), 500);
+      this.schedulePolling(this.desiredPollInterval());
       this.append('Node host boot requested');
     } catch (error) {
       const failure = error as PreparationFailure;
@@ -750,10 +828,10 @@ struct Index {
       Column() {
         if (this.entryUrl === '') {
           Column({ space: 10 }) {
-            Text('DSH Tavern').fontSize(22).fontWeight(FontWeight.Bold)
-            Text('正在准备运行环境；修复操作将在下次冷启动执行。').fontSize(13)
-            Text(this.nodeState).fontSize(12)
-          }.padding(16).padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight }).width('100%')
+            Text('DSH Tavern').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.systemIconColor)
+            Text('正在准备运行环境；修复操作将在下次冷启动执行。').fontSize(13).fontColor(this.systemIconColor)
+            Text(this.nodeState).fontSize(12).fontColor(this.systemIconColor)
+          }.padding({ top: 16 + this.safeTop, bottom: 16 + this.safeBottom, left: 16 + this.safeLeft, right: 16 + this.safeRight }).width('100%')
         } else {
           Web({ src: this.entryUrl, controller: this.controller, renderMode: RenderMode.SYNC_RENDER })
             .javaScriptAccess(true)
@@ -780,8 +858,8 @@ struct Index {
             })
             .onPageEnd((): void => {
               this.lastThemeRead = 0;
-              this.refreshSafeInsets();
-              this.publishSafeInsets();
+              this.hostThemeApplied = false;
+              this.refreshSafeInsets(true);
               this.refreshPageTheme();
               try {
                 this.controller.clearHistory();
@@ -792,16 +870,18 @@ struct Index {
             .width('100%').height('100%')
         }
       }.width('100%').height('100%')
-      // Overlay only: diagnostics never shrinks or remounts the live Web view.
       if (this.showNativeStatus) {
         Scroll() {
           Column({ space: 8 }) {
             Text('原生版本与安装状态').fontSize(18).fontColor(this.systemIconColor).fontWeight(FontWeight.Bold)
             if (this.entryUrl !== '') {
-              Button('返回酒馆').onClick(() => { this.showNativeStatus = false; })
+              Button('返回酒馆').onClick(() => {
+                this.showNativeStatus = false;
+                this.schedulePolling(this.desiredPollInterval());
+              })
             }
             Text('Node ' + (this.nativeVersions.node || 'unknown') + ' / V8 ' +
-              (this.nativeVersions.v8 || 'unknown') + ' / libuv ' + (this.nativeVersions.uv || 'unknown')).fontSize(12)
+              (this.nativeVersions.v8 || 'unknown') + ' / libuv ' + (this.nativeVersions.uv || 'unknown')).fontSize(12).fontColor(this.systemIconColor)
             Text('Node：' + this.nodeState).fontSize(12).fontColor(this.systemIconColor)
             Text(this.hostReport).fontSize(12).fontColor(this.systemIconColor)
             Button('复制安全摘要').onClick(() => { this.copyReport(); })
@@ -819,10 +899,10 @@ struct Index {
         Column({ space: 6 }) {
           Text(this.backupStatus).fontSize(13).fontColor(this.systemIconColor)
           if (this.backupActive) { Button('取消保存').onClick(() => { this.backupWriter.cancel(); }) }
-        }.padding(12).padding({ bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight }).backgroundColor(this.hostBackground).align(Alignment.Bottom)
+        }.padding({ top: 12, bottom: 12 + this.safeBottom, left: 12 + this.safeLeft, right: 12 + this.safeRight }).backgroundColor(this.hostBackground).align(Alignment.Bottom)
       }
     }.width('100%').height('100%')
       .backgroundColor(this.hostBackground)
-      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
+      .expandSafeArea(this.freeWindowMode ? [] : [SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
   }
 }

@@ -26,21 +26,26 @@ const PROFILE_ROOT_CONFIG = [
   ''
 ].join('\n');
 
-function writeStatus(statusPath, value) {
-  const file = statusPath || '/dev/null';
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = file + '.tmp-' + process.pid;
-  fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n');
-  fs.renameSync(temporary, file);
-  if (statusPath) {
-    // A distinct public diagnostic never contains auth URLs, cookies, prompts or keys.
-    const metrics = { schema: 1, status: value.status, stage: value.stage,
-      runtime: value.runtime, profile: value.profile, coldStartId: value.coldStartId, startedAt: value.startedAt, readyAt: value.readyAt,
-      timing: value.timing, clientGraph: value.clientGraph, runtimeSource: value.runtimeSource, runtimeInstall: value.runtimeInstall };
-    const metricsPath = path.join(path.dirname(file), 'boot-metrics.json');
-    fs.writeFileSync(metricsPath + '.tmp', JSON.stringify(metrics, null, 2) + '\n');
-    fs.renameSync(metricsPath + '.tmp', metricsPath);
+function writeJsonAtomicSync(filename, value) {
+  const temporary = filename + '.tmp-' + process.pid;
+  const fd = fs.openSync(temporary, 'w', 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(value, null, 2) + '\n');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
   }
+  fs.renameSync(temporary, filename);
+}
+
+function writeStatus(statusPath, value) {
+  if (!statusPath) return;
+  fs.mkdirSync(path.dirname(statusPath), { recursive: true });
+  writeJsonAtomicSync(statusPath, value);
+  const metrics = { schema: 1, status: value.status, stage: value.stage,
+    runtime: value.runtime, profile: value.profile, coldStartId: value.coldStartId, startedAt: value.startedAt, readyAt: value.readyAt,
+    timing: value.timing, clientGraph: value.clientGraph, runtimeSource: value.runtimeSource, runtimeInstall: value.runtimeInstall };
+  writeJsonAtomicSync(path.join(path.dirname(statusPath), 'boot-metrics.json'), metrics);
 }
 
 const LINK_DENIED_CODES = new Set(['EACCES', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS']);
@@ -138,8 +143,6 @@ function installNoHardLinkFallback() {
   };
 }
 
-// Rows that require a shell/PTY, an external opener, or a native desktop picker.
-// The phone host reports these as unavailable instead of providing a fake service.
 const PLATFORM_PATCHES = [
   { id: 'subprocess', disabled: true },
   { id: 'sandbox', disabled: true },
@@ -155,6 +158,39 @@ const PLATFORM_PATCHES = [
     config: { openBrowser: false, printUrl: false, surfaceContext: true, trustedHosts: [] }
   }
 ];
+
+function resolveDeviceType(launch, configuration) {
+  const value = String(configuration?.deviceType || launch?.deviceType || 'phone');
+  return value === '2in1' || value === 'tablet' ? value : 'phone';
+}
+
+function createHarmonyDesktopPatches(homeRoot) {
+  return [
+    { id: 'shell-env', disabled: true },
+    { id: 'tool-bash', disabled: true },
+    { id: 'tool-pwsh', disabled: true },
+    { id: 'tool-jobs', disabled: true },
+    {
+      id: 'session-persistence-jsonl',
+      config: { root: path.join(homeRoot, 'profile-data', 'tavern', 'sessions') }
+    },
+    {
+      id: 'storage-json',
+      config: { root: path.join(homeRoot, 'profile-data', 'tavern', 'storages') }
+    },
+    {
+      id: 'agent-presets',
+      config: { default: 'tavern', includeUserRoot: true, includeShippedRoot: true }
+    },
+    {
+      id: 'dsh-tavern',
+      inject: [
+        'fs', 'llm', 'webServer', 'tools', 'skills',
+        'agentDefaultModel', 'sandboxPolicy', 'agentPresets', 'settings', 'tokenMeter'
+      ]
+    }
+  ];
+}
 
 function summarizeCompat(compat) {
   return {
@@ -312,6 +348,8 @@ async function startHost(options) {
   };
   const launchPath = path.join(root, 'launch.json');
   const launch = fs.existsSync(launchPath) ? JSON.parse(fs.readFileSync(launchPath, 'utf8')) : {};
+  const deviceType = resolveDeviceType(launch, configuration);
+  report.deviceType = deviceType;
   report.coldStartId = typeof launch.coldStartId === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(launch.coldStartId) ? launch.coldStartId : '';
   report.timing = trace.stage('compat');
   const stage = name => {
@@ -408,11 +446,12 @@ async function startHost(options) {
     }
 
     const tavern = (configuration.mode || runtimeDecision.mode || (manifest.kind === 'harmony-tavern-candidate' ? 'tavern' : 'web')) === 'tavern';
+    const desktopFull = tavern && deviceType === '2in1';
     if (tavern && (manifest.kind !== 'harmony-tavern-candidate' || manifest.profile?.name !== 'harmony-tavern'
         || manifest.profile?.dataProfile !== 'tavern-mobile' || manifest.profile?.mobileCapabilities !== 'harmonyos-basic')) {
       throw new Error('INVALID_TAVERN_RUNTIME_MANIFEST');
     }
-    report.profile = tavern ? 'harmony-tavern' : PROFILE_NAME;
+    report.profile = desktopFull ? 'harmony-tavern-desktop' : (tavern ? 'harmony-tavern' : PROFILE_NAME);
     if (tavern) trace.requireBusinessReadiness();
     stage('dsh-tree');
     const dshManifest = path.join(runtimeRoot, 'node_modules/@deepseek-ai/dsh/package.json');
@@ -427,9 +466,10 @@ async function startHost(options) {
     fs.mkdirSync(homeRoot, { recursive: true });
     process.env.DSH_HOME = homeRoot;
     if (tavern) {
-      process.env.DSH_TAVERN_RUNTIME_HOST = 'harmonyos';
-      process.env.DSH_TAVERN_DATA_PROFILE = 'tavern-mobile';
+      process.env.DSH_TAVERN_RUNTIME_HOST = desktopFull ? 'harmonyos-desktop' : 'harmonyos';
+      process.env.DSH_TAVERN_DATA_PROFILE = desktopFull ? 'tavern' : 'tavern-mobile';
       process.env.DSH_TAVERN_SERVER_SCRIPTS = '0';
+      if (desktopFull) process.env.DSH_TAVERN_TEMPLATE_TRANSPORT = 'worker';
     }
     process.env.DSH_TELEMETRY_DISABLED = process.env.DSH_TELEMETRY_DISABLED || '1';
 
@@ -441,7 +481,7 @@ async function startHost(options) {
     const launchEnvironment = await importRuntimeModule(requireRuntime, '@deepseek-ai/dsh-launch-environment');
     const bundles = tavern ? ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-web-mobile', 'dsh-profile-tavern']
       : appBoot.PROFILE_TEMPLATES.web.bundles;
-    const profileDir = path.join(homeRoot, 'profiles', tavern ? 'harmony-tavern' : PROFILE_NAME);
+    const profileDir = path.join(homeRoot, 'profiles', desktopFull ? 'harmony-tavern-desktop' : (tavern ? 'harmony-tavern' : PROFILE_NAME));
     appBoot.initProfile(profileDir, bundles, 'startup');
     profileHooks = process.platform === 'openharmony' || configuration.moduleResolution === 'runtime-hook'
       ? installProfileModuleResolution(path.join(homeRoot, 'profiles'), dshManifest) : null;
@@ -462,7 +502,8 @@ async function startHost(options) {
       ...homePatches,
       ...PLATFORM_PATCHES.map(patch => structuredClone(patch)),
       { insert: [{ id: 'harmony-readiness', name: path.join(__dirname, 'host-readiness/index.mjs') }] },
-      ...(tavern ? appBoot.loadOverlayPatches('dsh', path.join(runtimeRoot, 'phone-restrictions.patch.yml')) : [])
+      ...(desktopFull ? createHarmonyDesktopPatches(homeRoot)
+        : (tavern ? appBoot.loadOverlayPatches('dsh', path.join(runtimeRoot, 'phone-restrictions.patch.yml')) : []))
     ];
     const requestExit = async exitCode => {
       clearTimeout(startupTimer);
@@ -479,7 +520,6 @@ async function startHost(options) {
         writeStatus(statusPath, report);
       }
     };
-    // Embedded phone launch never reads a desktop/project/home .env file.
     const environment = launchEnvironment.createLaunchEnvironmentSnapshot([{
       source: 'process', values: { DSH_HOME: homeRoot, DSH_TELEMETRY_DISABLED: '1' }
     }]);
@@ -497,7 +537,10 @@ async function startHost(options) {
       }
     );
     bootedContext = context;
-    stopReadiness = registerHostReadiness(context, trace, confirmReady, tavern ? { mode: 'harmonyos-basic', javascript: false, ejs: false, mvu: false, userPlugins: false } : null);
+    const hostCapabilities = desktopFull
+      ? { mode: 'harmonyos-desktop', deviceType: '2in1', javascript: true, ejs: true, mvu: true, userPlugins: true }
+      : (tavern ? { mode: 'harmonyos-basic', deviceType, javascript: false, ejs: false, mvu: false, userPlugins: false } : null);
+    stopReadiness = registerHostReadiness(context, trace, confirmReady, hostCapabilities);
     const port = context.webServer && context.webServer.port;
     if (!Number.isInteger(port) || port <= 0) throw new Error('WEB_SERVER_PORT_INVALID:' + String(port));
     if (process.platform === 'openharmony' && port !== resolveHostWebPort(root)) throw new Error('WEB_ORIGIN_PORT_CHANGED');
@@ -565,6 +608,8 @@ if (process.argv[1] && process.argv[1].endsWith('boot-server.cjs') && process.ar
 
 module.exports = {
   startHost,
+  resolveDeviceType,
+  createHarmonyDesktopPatches,
   isIsolatedStartupBlock,
   verifyAuthenticatedEntry,
   verifyRemoteReady,

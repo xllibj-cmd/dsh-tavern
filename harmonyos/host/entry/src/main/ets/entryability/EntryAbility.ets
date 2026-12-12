@@ -3,7 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { systemDateTime } from '@kit.BasicServicesKit';
+import { deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import BuildProfile from 'BuildProfile';
 import probe from 'libdsh_probe.so';
 
@@ -19,6 +19,35 @@ export default class EntryAbility extends UIAbility {
   private watchdog: number = -1;
   private watchdogFinished: boolean = false;
   private mainWindow: window.Window | undefined;
+  private deviceType: string = 'phone';
+  private freeWindowMode: boolean = false;
+
+  private resolveDeviceType(): string {
+    try {
+      const value = deviceInfo.deviceType;
+      if (value === '2in1' || value === 'tablet' || value === 'phone') { return value; }
+    } catch (error) { /* Fall back to phone when deviceInfo is unavailable. */ }
+    return 'phone';
+  }
+
+  private detectFreeWindowMode(): boolean {
+    if (this.deviceType === '2in1') { return true; }
+    if (!this.mainWindow) { return false; }
+    try {
+      if (typeof this.mainWindow.isInFreeWindowMode === 'function' && this.mainWindow.isInFreeWindowMode()) {
+        return true;
+      }
+    } catch (error) {}
+    try {
+      if (typeof this.mainWindow.getWindowStatus === 'function') {
+        const status = this.mainWindow.getWindowStatus();
+        if (status === window.WindowStatusType.FLOATING || status === window.WindowStatusType.SPLIT_SCREEN) {
+          return true;
+        }
+      }
+    } catch (error) {}
+    return false;
+  }
 
   private onAvoidAreaChanged = (event: window.AvoidAreaOptions): void => {
     if (event.type === window.AvoidAreaType.TYPE_KEYBOARD) {
@@ -28,14 +57,34 @@ export default class EntryAbility extends UIAbility {
     }
   };
   private onWindowSizeChanged = (): void => { this.updateSafeAreas(); };
+  private onFreeWindowModeChanged = (isFree: boolean): void => {
+    this.freeWindowMode = isFree || this.deviceType === '2in1';
+    AppStorage.setOrCreate<boolean>('harmonyFreeWindowMode', this.freeWindowMode);
+    this.updateSafeAreas();
+  };
+  private onWindowStatusChanged = (): void => {
+    this.freeWindowMode = this.detectFreeWindowMode();
+    AppStorage.setOrCreate<boolean>('harmonyFreeWindowMode', this.freeWindowMode);
+    this.updateSafeAreas();
+  };
 
   private releaseWindowGeometry(): void {
-    try { this.mainWindow?.off('avoidAreaChange', this.onAvoidAreaChanged); } catch (error) { /* Window may already be destroyed. */ }
-    try { this.mainWindow?.off('windowSizeChange', this.onWindowSizeChanged); } catch (error) { /* Window may already be destroyed. */ }
+    try { this.mainWindow?.off('avoidAreaChange', this.onAvoidAreaChanged); } catch (error) {}
+    try { this.mainWindow?.off('windowSizeChange', this.onWindowSizeChanged); } catch (error) {}
+    try { this.mainWindow?.off('freeWindowModeChange', this.onFreeWindowModeChanged); } catch (error) {}
+    try { this.mainWindow?.off('windowStatusDidChange', this.onWindowStatusChanged); } catch (error) {}
   }
 
   private updateSafeAreas(): void {
     if (!this.mainWindow) { return; }
+    if (this.freeWindowMode) {
+      AppStorage.setOrCreate<number>('harmonySafeTopPx', 0);
+      AppStorage.setOrCreate<number>('harmonyGestureBottomPx', 0);
+      AppStorage.setOrCreate<number>('harmonySafeBottomPx', 0);
+      AppStorage.setOrCreate<number>('harmonySafeLeftPx', 0);
+      AppStorage.setOrCreate<number>('harmonySafeRightPx', 0);
+      return;
+    }
     try {
       const system = this.mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
       const cutout = this.mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
@@ -45,10 +94,14 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate<number>('harmonySafeBottomPx', Math.max(system.bottomRect.height, cutout.bottomRect.height, navigation.bottomRect.height));
       AppStorage.setOrCreate<number>('harmonySafeLeftPx', Math.max(system.leftRect.width, cutout.leftRect.width, navigation.leftRect.width));
       AppStorage.setOrCreate<number>('harmonySafeRightPx', Math.max(system.rightRect.width, cutout.rightRect.width, navigation.rightRect.width));
-    } catch (error) { /* Keep the previous safe areas rather than inventing bar sizes. */ }
+    } catch (error) {}
   }
 
   onCreate(want: Want): void {
+    this.deviceType = this.resolveDeviceType();
+    this.freeWindowMode = this.deviceType === '2in1';
+    AppStorage.setOrCreate<string>('harmonyDeviceType', this.deviceType);
+    AppStorage.setOrCreate<boolean>('harmonyFreeWindowMode', this.freeWindowMode);
     AppStorage.setOrCreate<boolean>('harmonyKeyboardVisible', false);
     const startedAt = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
     AppStorage.setOrCreate<number>('harmonyAbilityStartedAt', startedAt);
@@ -116,36 +169,59 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     this.releaseWindowGeometry();
     this.mainWindow = windowStage.getMainWindowSync();
-    // Rotation is independent of optional styling and must not be skipped when
-    // an early-window styling call throws on a particular system image.
-    try {
-      this.mainWindow.setPreferredOrientation(window.Orientation.AUTO_ROTATION_RESTRICTED)
-        .then(() => AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'applied'))
-        .catch(() => AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'failed'));
-      AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'requested');
-    } catch (error) {
-      AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'failed');
+    this.freeWindowMode = this.detectFreeWindowMode();
+    AppStorage.setOrCreate<boolean>('harmonyFreeWindowMode', this.freeWindowMode);
+    if (this.deviceType === '2in1') {
+      AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'freeform');
+      try { this.mainWindow.setWindowDecorVisible(true); } catch (error) {}
+      try {
+        this.mainWindow.setWindowLimits({
+          minWidth: 420, minHeight: 560, pixelUnit: window.PixelUnit.VP
+        }).catch(() => {});
+      } catch (error) {}
+    } else {
+      try {
+        this.mainWindow.setPreferredOrientation(window.Orientation.AUTO_ROTATION_RESTRICTED)
+          .then(() => AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'applied'))
+          .catch(() => AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'failed'));
+        AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'requested');
+      } catch (error) {
+        AppStorage.setOrCreate<string>('harmonyWindowOrientation', 'failed');
+      }
     }
-    try { this.mainWindow.on('avoidAreaChange', this.onAvoidAreaChanged); } catch (error) { /* Styling is optional. */ }
-    try { this.mainWindow.on('windowSizeChange', this.onWindowSizeChanged); } catch (error) { /* Styling is optional. */ }
-    try {
-      this.mainWindow.setWindowLayoutFullScreen(true).then(() => this.updateSafeAreas()).catch(() => this.updateSafeAreas());
+    try { this.mainWindow.on('avoidAreaChange', this.onAvoidAreaChanged); } catch (error) {}
+    try { this.mainWindow.on('windowSizeChange', this.onWindowSizeChanged); } catch (error) {}
+    try { this.mainWindow.on('freeWindowModeChange', this.onFreeWindowModeChanged); } catch (error) {}
+    try { this.mainWindow.on('windowStatusDidChange', this.onWindowStatusChanged); } catch (error) {}
+    if (!this.freeWindowMode) {
+      try {
+        this.mainWindow.setWindowLayoutFullScreen(true).then(() => this.updateSafeAreas()).catch(() => this.updateSafeAreas());
+        this.updateSafeAreas();
+      } catch (error) {}
+    } else {
       this.updateSafeAreas();
-    } catch (error) { /* Styling must not block rotation or loading the page. */ }
-    // The WebView paints the image once across the full window. Bars only
-    // supply system icons; safe areas are consumed by inner content / diagnostics.
+    }
     try {
       this.mainWindow.setWindowBackgroundColor('#17191f');
-      this.mainWindow.setWindowSystemBarProperties({
-        statusBarColor: '#00000000', navigationBarColor: '#00000000',
-        statusBarContentColor: '#ffffff', navigationBarContentColor: '#ffffff'
-      }).catch(() => {});
-    } catch (error) { /* Retain the default system bars if unsupported. */ }
+      if (this.freeWindowMode) {
+        try { this.mainWindow.setWindowContainerColor('#17191f', '#17191f'); } catch (error) {}
+      } else {
+        this.mainWindow.setWindowSystemBarProperties({
+          statusBarColor: '#00000000', navigationBarColor: '#00000000',
+          statusBarContentColor: '#ffffff', navigationBarContentColor: '#ffffff'
+        }).catch(() => {});
+      }
+    } catch (error) {}
     windowStage.loadContent('pages/Index', (error) => {
       if (error.code) {
         hilog.error(0x0000, 'DSHProbe', '页面加载失败：%{public}s', JSON.stringify(error));
       }
     });
+  }
+
+  onWindowStageDestroy(): void {
+    this.releaseWindowGeometry();
+    this.mainWindow = undefined;
   }
 
   onForeground(): void {

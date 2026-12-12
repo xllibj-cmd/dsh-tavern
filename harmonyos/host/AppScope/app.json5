@@ -1,7 +1,7 @@
 {
   "app": {
     "bundleName": "io.github.flizzywine.dshtavern.host",
-    "vendor": "DSH Tavern migration gate probe",
+    "vendor": "DSH Tavern",
     "versionCode": 1,
     "versionName": "0.1.0",
     "icon": "$media:layered_image",
