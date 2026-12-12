@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const { Transform, Writable } = require('node:stream');
+const { assertManagedParent, verifyRuntimeTree } = require('./runtime-integrity.cjs');
 
 const RUNTIME_DIRECTORY_PATTERN = /^dsh-tavern-runtime-v[0-9]+(?:-[a-f0-9]{8,16})?$/;
 const SELECTION_DIRECTORY_PATTERN = /^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?))$/;
@@ -24,7 +25,13 @@ function readJsonIfPresent(filename) {
 function writeJsonAtomic(filename, value) {
   const temporary = filename + '.tmp-' + process.pid;
   fs.mkdirSync(path.dirname(filename), { recursive: true });
-  fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n');
+  const fd = fs.openSync(temporary, 'w', 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(value, null, 2) + '\n');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(temporary, filename);
 }
 
@@ -122,6 +129,7 @@ class TarExtractor extends Transform {
     this.endBytes = 0;
     this.onProgress = onProgress;
     this.lastProgress = 0;
+    this.verifiedDirs = new Set();
   }
 
   _transform(chunk, encoding, callback) {
@@ -200,10 +208,14 @@ class TarExtractor extends Transform {
       fs.mkdirSync(target, { recursive: true });
       return;
     }
-    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const parentDir = path.dirname(target);
+    fs.mkdirSync(parentDir, { recursive: true });
     this.currentPath = header.relative;
     this.currentIsRuntimeManifest = header.relative === 'runtime-manifest.json';
-    require('./runtime-integrity.cjs').assertManagedParent(path.dirname(target));
+    if (!this.verifiedDirs.has(parentDir)) {
+      assertManagedParent(parentDir);
+      this.verifiedDirs.add(parentDir);
+    }
     this.currentFd = fs.openSync(target, 'wx', 0o644);
     this.remaining = header.size;
     this.padding = header.size % 512 === 0 ? 0 : 512 - header.size % 512;
@@ -311,7 +323,7 @@ async function installRuntime(options = {}) {
   }
   const targetDirectory = options.targetDirectory || payload.runtimeDirectory;
   if (!/^dsh-tavern-runtime-v[0-9]+(?:-[a-f0-9]{8,16})?(?:-repair-[a-f0-9]{8})?$/.test(targetDirectory)) throw Error('INVALID_RUNTIME_PAYLOAD_DIRECTORY');
-  require('./runtime-integrity.cjs').assertManagedParent(parent);
+  assertManagedParent(parent);
   const runtimeRoot = path.join(parent, targetDirectory);
   const stagingRoot = path.join(parent, '.runtime-install-' + payload.archive.sha256.slice(0, 12));
   const state = { stages: {} };
@@ -320,7 +332,7 @@ async function installRuntime(options = {}) {
   const progress = phase => onProgress({ phase });
 
   if (fs.existsSync(runtimeRoot)) {
-    await require('./runtime-integrity.cjs').verifyRuntimeTree(runtimeRoot,payload.runtime,{onProgress});
+    await verifyRuntimeTree(runtimeRoot, payload.runtime, { onProgress });
     const existingManifest = readJsonIfPresent(path.join(runtimeRoot, 'runtime-manifest.json'));
     validateRuntimeManifest(existingManifest, payload);
     state.status = 'pending';
@@ -344,7 +356,9 @@ async function installRuntime(options = {}) {
 
     const runtimeManifest = readJsonIfPresent(path.join(stagingRoot, 'runtime-manifest.json'));
     validateRuntimeManifest(runtimeManifest, payload);
-    await require('./runtime-integrity.cjs').verifyRuntimeTree(stagingRoot,payload.runtime,{onProgress});
+    if (options.skipPostExtractVerify !== true) {
+      await verifyRuntimeTree(stagingRoot, payload.runtime, { onProgress });
+    }
     state.stages.manifest = { status: 'passed', durationMs: Date.now() - startedAtMs };
 
     fs.renameSync(stagingRoot, runtimeRoot);

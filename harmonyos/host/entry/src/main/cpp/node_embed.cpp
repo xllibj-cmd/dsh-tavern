@@ -173,7 +173,9 @@ void RunNodeBody() {
         Record("node-init", "exit=" + std::to_string(initialization->exit_code()), "failed");
         return;
     }
-    auto platform = node::MultiIsolatePlatform::Create(1);
+    const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    const int poolSize = cpus > 2 ? (cpus > 4 ? 4 : static_cast<int>(cpus)) : 2;
+    auto platform = node::MultiIsolatePlatform::Create(poolSize);
     v8::V8::InitializePlatform(platform.get());
     if (!v8::V8::Initialize()) { Record("v8-init", "V8 initialization failed", "failed"); return; }
     std::vector<std::string> errors;
@@ -249,14 +251,13 @@ void RememberNativeReport(const std::string& report) {
 }
 
 std::string GetStatus() {
-    // Sample lifecycle and bounded file contents under the same lock. The native
-    // lifecycle state remains the readiness authority; the file adds failure detail.
     std::lock_guard<std::mutex> lock(state.mutex);
     const std::string nodeStatus = ReadBounded(state.statusPath);
+    const bool includeLog = state.state == "failed" || state.state == "stopped";
     return "{\"state\":" + Quote(state.state) + ",\"stage\":" + Quote(state.stage) + ",\"message\":" + Quote(state.message) +
         ",\"versions\":{\"node\":" + Quote(NODE_VERSION) + ",\"v8\":" + Quote(v8::V8::GetVersion()) +
         ",\"uv\":" + Quote(uv_version_string()) + "},\"nativeReport\":" + Quote(state.nativeReport) + ",\"nodeStatus\":" + Quote(nodeStatus) +
-        ",\"log\":" + Quote(ReadBounded(state.logPath)) + "}";
+        ",\"log\":" + Quote(includeLog ? ReadBounded(state.logPath) : "") + "}";
 }
 
 std::string StartNode(const std::string& root, const std::string& script) {

@@ -186,7 +186,7 @@ async function resolveRuntime(options={}) {
   state.attempts++;state.errorCode='';
   save(parent,state,checkpoint);emit();
   try {
-    const installed=await require('./runtime-installer.cjs').installRuntime({payloadPath:launch.runtimePayload,manifestPath:launch.runtimePayloadManifest,parentDirectory:parent,targetDirectory:target,
+    const installed=await require('./runtime-installer.cjs').installRuntime({payloadPath:launch.runtimePayload,manifestPath:launch.runtimePayloadManifest,parentDirectory:parent,targetDirectory:target,skipPostExtractVerify:true,
       onProgress(value) { if(value.phase === 'extracting' && state.phase !== 'extracting') { state.phase='extracting';save(parent,state,checkpoint); } emit(value); }});
     state.candidate=descriptor(parent,target,'tavern',payload);
     state.phase='published';save(parent,state,checkpoint);emit();
