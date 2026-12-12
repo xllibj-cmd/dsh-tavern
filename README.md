@@ -21,6 +21,75 @@
 - **更鲜活**：同样的模型、同样的预设，比原版酒馆更有活人感。因为前台模型只管写正文，变量结算等任务性工作交给后台模型。
 - **手机也能玩**：Android 手机直接安装；电脑上运行的酒馆，手机扫码就能远程游玩。
 
+## 本仓库说明
+
+> 这一节说明本仓库自己的情况，方便换设备后接着开发。其余内容是上游 README，原样保留。
+
+### 项目来源
+
+- 上游：[flizzywine/dsh-tavern](https://github.com/flizzywine/dsh-tavern)，GNU AGPL v3（见 `LICENSE`），当前版本 2.7.0。
+- 本仓库：[xllibj-cmd/dsh-tavern](https://github.com/xllibj-cmd/dsh-tavern)，私有，`main` 对应本地分支 `codex/harmonyos-native-probe`。它在上游 `main`（`1d9a5a83`）之上多 200 多个提交，主要是鸿蒙原生宿主和手机端适配，代码在 `harmonyos/`、`tavern-plugin/src/client/features/mobile-*.js` 和 `tavern-plugin/lib/domain/mobile-*.js`。
+
+### 主要功能
+
+桌面和 Android 的功能见下文，这里只列本仓库为鸿蒙手机加的部分：
+
+- **独立鸿蒙应用**（包名 `io.github.flizzywine.dshtavern.host`）：进程内嵌入 OHOS Node 24.2.0，用 DSH 0.1.5-rc.2 的 app-boot 启动酒馆，ArkWeb 通过回环地址连接这个服务，不依赖卓易通、proot 或电脑。
+- **手机上的日常操作**：
+  - 角色卡（`.json` `.png` `.charx` `.dshcard`）和世界书经系统文件选择器导入，可以编辑，卡库可管理；静态卡包和存档可以导入导出。
+  - 历史阅读与搜索，手动压缩与检查点恢复，对话重命名、归档、恢复。
+  - 从某一轮回复直接创建独立分支（回复行末的分支图标）。
+  - 全屏、横竖屏、安全区和中文键盘；升级失败可以在下次启动时重试或回退。
+
+### 适配情况
+
+| 平台 | 状态 |
+| --- | --- |
+| Windows / macOS / Linux | 上游支持，安装见下文「快速开始」。本仓库没有重新验收。 |
+| Android | 上游经 DSHA 支持。本仓库没有验证。 |
+| 鸿蒙 HarmonyOS | 自建验证包（debug 签名），只在一台手机上实测过，还不是发行版。 |
+
+鸿蒙部分的实测范围：
+
+- 设备：VOL-AL00，OpenHarmony 7.0.0.115，API 26。
+- 已通过：系统选择器导入角色卡和静态世界书、真实模型流式对话、停止和重发、横竖屏与中文键盘、强停恢复、升级与回退（2026-10-24，见 `harmonyos/host/` 下的 `VERIFICATION-DAILY.md` 和 `VERIFICATION-RELIABILITY.md`）。
+- 最新包 v49（源码 `1eb978f0`，2026-12-05 构建）：首启 57.1 秒，五次冷启动 22.1–30.5 秒，隔离库里从回复创建分支的流程通过。**正常库的人工回归（全屏、键盘、横屏边距）还没做，v49 不算验收完成。**
+- 已知边界：shell 和 PTY、外部打开、桌面目录选择器已禁用；脚本和模板的独立进程隔离未完成；图片处理用的 sharp 只有接口替身。详见 `harmonyos/host/README.md`。
+
+### 安装要求
+
+**桌面使用**：Node.js 22.19 以上、pnpm、一个模型服务的 API 密钥。按下文「快速开始」安装；手动安装依次运行 `pnpm install --frozen-lockfile`、`pnpm run install:tavern`、`pnpm run start:tavern`。
+
+**鸿蒙手机使用**：没有可下载的安装包，要自己构建 HAP。手机开启开发者模式和 USB 调试，用 `hdc install -r <包>.hap` 安装。首次启动要解压内置运行时，大约 1 分钟，上限 180 秒。
+
+**开发**：
+
+- Node.js 22.19 以上（目前的机器是 26.5.1）、pnpm 11（本机 11.12.0；上游文档写的是 `npm install -g pnpm@11.25.0`）、Git。
+- 跑真实 DSH 集成测试要有 DSH 0.1.5-rc.2：`dsh` 在 PATH 上，或者用 `DSH_BOOT_MODULE` 指向它的 `@deepseek-ai/dsh-app-boot/lib/index.js`。
+- 浏览器测试需要 Playwright 的 Chromium，或者用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定本机 Chrome；其中按需启用的用例还要 `TAVERN_BROWSER_TESTS=1`。
+- 构建鸿蒙包另需 DevEco Studio（SDK API 26）、它自带的 `hdc`，以及校验产物用的 Python 3。
+
+### 从其他设备继续
+
+```bash
+git clone https://github.com/xllibj-cmd/dsh-tavern.git
+cd dsh-tavern
+pnpm install --frozen-lockfile
+node bin/build-tavern-client.mjs --check
+node bin/test-tavern.mjs tests/mobile-fork-ui.test.mjs
+```
+
+- **客户端源码**在 `tavern-plugin/src/client/**`，改完运行 `node bin/build-tavern-client.mjs` 重新生成 `tavern-plugin/lib/client.js`，生成文件一起提交。`--check` 只确认两者一致。
+- **测试**只跑相关的文件，全量约 3 分钟，发版时才跑。已知问题：`tests/harmonyos-tavern-runtime.test.mjs` 有一例在复制同步盘上的目录时会卡住；`harmonyos-safe-insets-browser` 和 `mobile-interactions-browser` 两个文件在 2026-12 的基线上就失败。
+- **鸿蒙包**不能只靠克隆出来的仓库构建，下面几样不在 Git 里：
+  - `output/harmonyos-toolchain/daily-v15/baseline-v14-runtime-payload.tar.gz`（58 MB）：运行时的基线归档，哈希固定在 `harmonyos/host/tools/prepare-daily-runtime.mjs` 里，换设备时要一起带走。
+  - `output/harmonyos-toolchain/runtime/` 下的 `libnode.so.137` 和 Node 24.2.0 头文件：按 `harmonyos/host/runtime.lock.json` 里的地址和哈希重新下载。
+  - `harmonyos/host/build-profile.json5`：个人签名配置，由 DevEco Studio 生成，模板是 `build-profile.template.json5`。证书或 profile 变了，手机上就不能覆盖安装，只能卸载重装，数据会丢，所以签名材料也要自己保管。
+- **构建**的入口是 `node harmonyos/host/tools/build.mjs --runtime-sequence <序号>`，在完整检出里运行，步骤顺序见脚本本身。v40 到 v49 是在 `/tmp` 下的暂存工程里按这些步骤分步构建的；分步时 `package-runtime-payload.mjs` 的 `--source` 和 `--destination` 必须在 `/private/tmp` 下。
+- **文档**：`AGENTS.md`（提交、推送、测试的约定），`CONTEXT.md`（领域术语），`docs/architecture.md`，`docs/plugin-api.md`；鸿蒙部分看 `harmonyos/host/README.md`、`harmonyos/host/INSTALLATION-OPERATIONS.md` 和同目录的各份 `VERIFICATION-*.md`。
+- **同步上游**：`git fetch https://github.com/flizzywine/dsh-tavern.git main`，再合并或变基。
+- **GitHub Actions**：`.github/workflows` 里是上游的工作流（Pages、运行时清单发布、Windows 安装包），在这个仓库里保持关闭。
+
 ## SillyTavern vs DSH Tavern
 
 |           | SillyTavern                               | DSH Tavern                                                                                                  |
