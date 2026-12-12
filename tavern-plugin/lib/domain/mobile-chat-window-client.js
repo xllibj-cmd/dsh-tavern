@@ -77,7 +77,7 @@ export function patchMobileChatWindowClient(source) {
  once('const floor = Math.max(0, el.scrollHeight - el.clientHeight);\n\t\t\t\tconst movedByReader', `if (!readIntent.userScrolling(performance.now())) return;
                 const floor = Math.max(0, el.scrollHeight - el.clientHeight);
                 const movedByReader`)
- once('const onScroll = () => {\n\t\t\t\t\tscrollSamplePendingRef.current = true;', `let touchY = null;
+ once('const onScroll = () => {\n\t\t\t\t\tscrollSamplePendingRef.current = true;', `let touchY = null, draggingScroll = false;
                 const wheel = event => {
                     if (event.ctrlKey || event.deltaY === 0 || event.target.closest?.("[data-input-scroll]")) return;
                     readIntent.userScroll(performance.now(), event.deltaY < 0);
@@ -90,8 +90,17 @@ export function patchMobileChatWindowClient(source) {
                     readIntent.userScroll(performance.now(), y > touchY);
                     touchY = y;
                 };
+                const pointerdown = event => {
+                    if (event.pointerType === "touch") return;
+                    const onTrack = event.target === el || (el.clientWidth > 0 && event.clientX >= el.getBoundingClientRect().left + el.clientWidth);
+                    if (!onTrack) return;
+                    draggingScroll = true;
+                    readIntent.userScroll(performance.now(), true);
+                };
+                const pointerend = () => { draggingScroll = false; };
                 const keydown = event => {
-                    if (event.target !== el && event.target !== local) return;
+                    const target = event.target;
+                    if (target !== el && target !== local && (!el.contains?.(target) || target?.closest?.('input, textarea, select, [contenteditable="true"]'))) return;
                     if (["ArrowUp","PageUp","Home","ArrowDown","PageDown","End"," "].includes(event.key))
                         readIntent.userScroll(performance.now(), ["ArrowUp","PageUp","Home"].includes(event.key) || event.key === " " && event.shiftKey);
                 };
@@ -100,16 +109,23 @@ export function patchMobileChatWindowClient(source) {
                 el.addEventListener("wheel", wheel, { passive: true });
                 el.addEventListener("touchstart", touchstart, { passive: true });
                 el.addEventListener("touchmove", touchmove, { passive: true });
+                el.addEventListener("pointerdown", pointerdown, { passive: true });
+                window.addEventListener("pointerup", pointerend, { passive: true });
+                window.addEventListener("pointercancel", pointerend, { passive: true });
                 el.addEventListener("keydown", keydown);
                 window.addEventListener("dsh-tavern-composer-begin", begin);
                 window.addEventListener("dsh-tavern-composer-accepted", accepted);
                 const onScroll = () => {
+                    if (draggingScroll) readIntent.userScroll(performance.now(), false);
                     if (!readIntent.userScrolling(performance.now())) return;
                     scrollSamplePendingRef.current = true;`)
  once('el.removeEventListener("scroll", onScroll);', `el.removeEventListener("scroll", onScroll);
                     el.removeEventListener("wheel", wheel);
                     el.removeEventListener("touchstart", touchstart);
                     el.removeEventListener("touchmove", touchmove);
+                    el.removeEventListener("pointerdown", pointerdown);
+                    window.removeEventListener("pointerup", pointerend);
+                    window.removeEventListener("pointercancel", pointerend);
                     el.removeEventListener("keydown", keydown);
                     window.removeEventListener("dsh-tavern-composer-begin", begin);
                     window.removeEventListener("dsh-tavern-composer-accepted", accepted);`)

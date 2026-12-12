@@ -116,7 +116,7 @@ function installVisualViewportPin(doc) {
         // 横屏键盘下优先保留编辑和发送；展开列表改为可关闭的覆盖层。
         html.classList.toggle("dsh-tavern-short-viewport", height - headerBottom < 280);
         const stats = seat?.querySelector("[data-composer-stats]");
-        const scope = seat?.closest(".pI_x6G_frame");
+        const scope = seat?.closest('.pI_x6G_frame, [data-slot="root"] > [class*="_frame"]');
         // The shell already ends at visualViewport above the keyboard.
         // A system-gesture inset there (or in landscape) only adds a second gap.
         const keyboardShown = html.getAttribute("data-dsh-host-keyboard") === "shown";

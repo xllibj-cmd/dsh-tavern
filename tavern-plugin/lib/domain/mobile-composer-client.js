@@ -21,7 +21,9 @@ export function createMobileComposerBridge(env = globalThis) {
     const value=current?.value??current?.innerText??current?.textContent??''
     const focused=env.document?.activeElement
     const ownsFocus=focused===input||(focused===originFocus&&originFocus?.matches?.('button')&&composer?.contains(originFocus))
-    if(current===input&&ownsFocus&&input?.isConnected&&(value===''||value===text)){
+    const rootEl=env.document?.documentElement
+    const desktopKeyboard=rootEl?.getAttribute?.('data-dsh-host-device')==='2in1'||(rootEl?.getAttribute?.('data-dsh-host-keyboard')==='hidden'&&env.matchMedia?.('(pointer: fine)')?.matches===true)
+    if(!desktopKeyboard&&current===input&&ownsFocus&&input?.isConnected&&(value===''||value===text)){
      try { input.blur(); env.location.assign('/__harmony_host__/keyboard-hide') } catch { /* Presentation never changes admission outcome. */ }
     }
    }

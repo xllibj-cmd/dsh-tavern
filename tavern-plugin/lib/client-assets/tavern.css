@@ -2879,16 +2879,17 @@ details.dsh-tavern-recall-guide > summary .dsh-tavern-recall-guide-heading > spa
 .dsh-tavern-card-plugins li { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
 .dsh-tavern-card-plugins small { opacity: .7; }
 
-/* Harmony only: frame paints its background edge-to-edge; grid content avoids
-   native system bars. Never pad body/WebView or an image-specific child layer. */
-:root[data-dsh-host-edge-to-edge="true"] .pI_x6G_frame {
+:root[data-dsh-host-edge-to-edge="true"] :is(.pI_x6G_frame, [data-slot="root"] > [class*="_frame"]) {
   box-sizing: border-box;
   padding: var(--dsh-host-safe-top, 0px) var(--dsh-host-safe-right, 0px)
            var(--dsh-host-safe-bottom, 0px) var(--dsh-host-safe-left, 0px);
+  padding-top: var(--dsh-host-safe-top, 0px) !important;
 }
 
-/* On Harmony the frame already reserves the system gesture inset. Anchor the
-   whole composer group even when the chat is short; do not reserve it twice. */
+:root[data-dsh-host-edge-to-edge="true"] body.dsh-tavern-shell-active [data-mobile-nav="frame"] > :first-child {
+  padding-top: 0 !important;
+}
+
 html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
   [data-conversation-scroll] > [data-composer-seat] {
   margin-block-start: auto;
@@ -2901,14 +2902,10 @@ html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
   padding-bottom: 0;
 }
 
-/* In an active conversation reserve the actual gesture obstruction, not the
-   larger generic system avoid area; other pages keep the original inset. */
-:root[data-dsh-host-edge-to-edge="true"] .pI_x6G_frame:has([data-phase="active"] [data-composer-seat]) {
+:root[data-dsh-host-edge-to-edge="true"] :is(.pI_x6G_frame, [data-slot="root"] > [class*="_frame"]):has([data-phase="active"] [data-composer-seat]) {
   padding-bottom: var(--dsh-host-gesture-bottom, var(--dsh-host-safe-bottom, 0px));
 }
 
-/* Keep the OS inset unchanged. Compact only measured trailing space inside
-   the phone's active composer stack, without moving any individual controls. */
 html[data-dsh-host-edge-to-edge="true"] [data-phase="active"]
   [data-composer-seat] > [class$="_composerStack"] {
   margin-block-end: calc(-1 * var(--dsh-harmony-dock-trim, 0px));

@@ -1255,10 +1255,11 @@
 						: "尚未检查更新";
 			const currentVersionLabel = updateStatus.currentVersion && updateStatus.currentVersion !== "unknown" ? "v" + updateStatus.currentVersion : "版本未知";
 			const currentCommitLabel = (updateStatus.currentCommit || "").slice(0, 7) || "构建未知";
-			const updateHostLabel = updateStatus.phase === "package-managed" ? "插件安装版" : updateStatus.host === "desktop" ? "Desktop 版" : (updateStatus.host === "android" ? "Android 版" : "命令行版");
+			const updateHostLabel = updateStatus.phase === "package-managed" ? "插件安装版" : updateStatus.host === "desktop" ? "Desktop 版" : (updateStatus.host === "android" ? "Android 版" : (updateStatus.host === "harmonyos-desktop" ? "鸿蒙 PC 版" : (updateStatus.host === "harmonyos" ? "鸿蒙版" : "命令行版")));
+			const isHarmonyHost = TAVERN_HARMONY_BASIC || updateStatus.host === "harmonyos" || updateStatus.host === "harmonyos-desktop" || Boolean(globalThis.__DSH_HARMONY_BOOT_ID__);
 			const checkingOrRunning = isUpdateBusy(updateStatus);
 			const cancelSupported = ["running", "cancelling"].includes(updateStatus.phase) && updateStatus.cancellable === true;
-			const updateActions = TAVERN_HARMONY_BASIC ? null : updateStatus.phase === "package-managed"
+			const updateActions = isHarmonyHost ? null : updateStatus.phase === "package-managed"
 				? h("details", { className: "dsh-tavern-update-actions" },
 					h("summary", { className: "dsh-tavern-update-button" }, "查看更新命令"),
 					h("code", { style: { display: "block", overflowWrap: "anywhere", userSelect: "text" } }, updateStatus.updateCommand))
