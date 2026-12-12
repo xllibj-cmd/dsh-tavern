@@ -6,11 +6,14 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createReadStream } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
-export const DAILY_RUNTIME_SOURCE = '/private/tmp/dsh-harmony-runtime-v15';
+export const DAILY_RUNTIME_SOURCE = process.env.DSH_DAILY_RUNTIME_SOURCE || (process.platform === 'darwin'
+  ? '/private/tmp/dsh-harmony-runtime-v15'
+  : path.join(os.tmpdir(), 'dsh-harmony-runtime-v15'));
 export const BASELINE_ARCHIVE_SHA256 = 'e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff';
 export const BASELINE_TREE_SHA256 = 'f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9';
 const baselineArchive = path.join(repository,

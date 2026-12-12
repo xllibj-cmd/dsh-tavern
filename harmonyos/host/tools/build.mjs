@@ -11,22 +11,68 @@ try {
   await copyFile(path.join(project, 'build-profile.template.json5'),
     path.join(project, 'build-profile.json5'), constants.COPYFILE_EXCL);
 } catch (error) { if (error.code !== 'EEXIST') throw error; }
-const candidates = [process.env.DEVECO_STUDIO_HOME,
-  path.join(os.homedir(), 'Applications/HarmonyOS/DevEco-Studio.app'),
-  '/Applications/DevEco-Studio.app', path.join(os.homedir(), 'Applications/DevEco-Studio.app')].filter(Boolean);
-let studio;
-for (const candidate of candidates) {
-  try { await access(path.join(candidate, 'Contents/tools/hvigor/bin/hvigorw.js')); studio = candidate; break; }
-  catch { /* Try the next conventional installation location. */ }
+async function resolveToolchain() {
+  const candidates = [
+    process.env.DEVECO_STUDIO_HOME,
+    process.env.HMOS_CLT_HOME,
+    '/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0',
+    path.join(os.homedir(), 'Applications/HarmonyOS/DevEco-Studio.app'),
+    '/Applications/DevEco-Studio.app',
+    path.join(os.homedir(), 'Applications/DevEco-Studio.app'),
+    '/opt/deveco-studio',
+    'C:\\Program Files\\Huawei\\DevEco Studio'
+  ].filter(Boolean);
+  for (const base of candidates) {
+    for (const layout of [
+      {
+        root: path.join(base, 'Contents'),
+        node: 'tools/node/bin/node',
+        ohpm: 'tools/ohpm/bin/pm-cli.js',
+        hvigor: 'tools/hvigor/bin/hvigorw.js',
+        sdk: 'sdk',
+        java: 'jbr/Contents/Home'
+      },
+      {
+        root: base,
+        node: process.platform === 'win32' ? 'node/node.exe' : 'node/bin/node',
+        ohpm: 'ohpm/bin/pm-cli.js',
+        hvigor: 'hvigor/bin/hvigorw.js',
+        sdk: 'sdk',
+        java: 'jbr'
+      },
+      {
+        root: base,
+        node: process.platform === 'win32' ? 'tools/node/node.exe' : 'tools/node/bin/node',
+        ohpm: 'tools/ohpm/bin/pm-cli.js',
+        hvigor: 'tools/hvigor/bin/hvigorw.js',
+        sdk: 'sdk',
+        java: 'jbr'
+      }
+    ]) {
+      const hvigor = path.join(layout.root, layout.hvigor);
+      const node = path.join(layout.root, layout.node);
+      try {
+        await access(hvigor);
+        await access(node);
+        return {
+          root: layout.root,
+          node,
+          ohpm: path.join(layout.root, layout.ohpm),
+          hvigor,
+          sdk: path.join(layout.root, layout.sdk),
+          java: path.join(layout.root, layout.java)
+        };
+      } catch {}
+    }
+  }
+  throw new Error('DEVECO_STUDIO_MISSING: set DEVECO_STUDIO_HOME or HMOS_CLT_HOME to DevEco Studio / Command Line Tools');
 }
-if (!studio) throw new Error('DEVECO_STUDIO_MISSING: set DEVECO_STUDIO_HOME to the official .app path');
-const contents = path.join(studio, 'Contents');
-const node = path.join(contents, 'tools/node/bin/node');
+const toolchain = await resolveToolchain();
+const node = toolchain.node;
 const env = { ...process.env,
-  JAVA_HOME: path.join(contents, 'jbr/Contents/Home'),
-  DEVECO_SDK_HOME: path.join(contents, 'sdk'),
-  PATH: path.join(contents, 'tools/node/bin') + path.delimiter + process.env.PATH };
-// Limit proxy bypass to these child processes; never rewrite user/global settings.
+  JAVA_HOME: process.env.JAVA_HOME || toolchain.java,
+  DEVECO_SDK_HOME: process.env.DEVECO_SDK_HOME || toolchain.sdk,
+  PATH: path.dirname(node) + path.delimiter + process.env.PATH };
 for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) delete env[name];
 function run(args) {
   const result = spawnSync(node, args, { cwd: project, env, stdio: 'inherit' });
@@ -44,10 +90,10 @@ const nativeLibraries = readdirSync(path.join(project, 'entry/libs/arm64-v8a'));
 if (nativeLibraries.length !== 1 || nativeLibraries[0] !== 'libnode.so.137') {
   throw new Error('UNEXPECTED_NATIVE_LIBRARIES: ' + nativeLibraries.join(', '));
 }
-run([path.join(contents, 'tools/ohpm/bin/pm-cli.js'), 'install']);
-run([path.join(contents, 'tools/hvigor/bin/hvigorw.js'), '--mode', 'module', '-p', 'product=default',
+run([toolchain.ohpm, 'install']);
+run([toolchain.hvigor, '--mode', 'module', '-p', 'product=default',
   '-p', 'module=entry@default', 'assembleHap', '--no-daemon']);
 run(['tools/verify-host-artifact.mjs', 'entry/build/default/outputs/default/entry-default-signed.hap']);
 run(['tools/verify-host-bytecode.mjs', 'entry/build/default/outputs/default/entry-default-signed.hap',
-  path.join(contents, 'sdk/default/openharmony/toolchains/ark_disasm')]);
+  path.join(toolchain.sdk, 'default/openharmony/toolchains/ark_disasm')]);
 console.log('HAP assembly and full bootstrap content verification finished. This does NOT prove signing, installation or device runtime compatibility.');
