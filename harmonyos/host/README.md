@@ -1,6 +1,11 @@
 # DSH HarmonyOS Host
 
-独立鸿蒙**验证包**，包名 `io.github.flizzywine.dshtavern.host`。在进程内嵌入 OHOS Node 24.2.0，以 DSH `0.1.5-rc.2` 的公开 app-boot API 启动 Web 宿主，ArkWeb 连接回环服务。本工程还不是完整 DSH Tavern 手机发行版。
+独立鸿蒙**验证包**，包名 `io.github.flizzywine.dshtavern.host`，支持 `phone`、`tablet` 与 `2in1`（鸿蒙 PC）。在进程内嵌入 OHOS Node 24.2.0，以 DSH `0.1.5-rc.2` 的公开 app-boot API 启动 Web 宿主，ArkWeb 连接回环服务。
+
+## 设备形态与能力分流
+
+- **手机 / 平板（`phone` / `tablet`）**：默认 `harmonyos-basic` 模式（`profile: harmony-tavern`），沉浸式全屏 + 安全区避让 + 自动横竖屏；切后台且 Node 运行中按需申请 `DATA_TRANSFER` 后台长时任务，回前台/销毁立即释放；系统选择器支持 `.json`/`.png`/静态 `.dshcard` 单选导入。
+- **鸿蒙 PC（`2in1`）**：默认 `harmonyos-desktop` 完整桌面模式（`profile: harmony-tavern-desktop`），保留系统标题栏自由窗口（最小尺寸 420×560 vp）、主题容器色同步与存档保存中关闭保护（`windowWillClose`）；开放卡片工作台、MVU、酒馆助手脚本、完整聊天历史、`.charx` 与多选导入；服务端 EJS 提示词模板通过 `worker_threads` 同步历史通道执行。
 
 ## 启动链路
 
@@ -15,14 +20,15 @@ ArkTS 解包启动脚本 → native startNode（每进程一次）→ jitless �
 
 - `node-runtime/jitless`：封印 http/https 的惰性 undici 入口，提供流式 fetch；来源与许可见该目录 `NOTICE.md`。OHOS/V8 的 lazy data property 连描述符读取/直接重定义都会加载 undici，因此全局类须先删除再定义。
 - 回归覆盖 GET/POST/SSE/Abort/FormData、压缩解码、背压、跨源凭据剥离；不代表所有 Fetch 标准语义已覆盖。
-- shell/PTY、外部打开、桌面目录选择器和相关权限 UI 禁用；脚本/模板独立进程隔离尚未完成。sharp 为 header-only shim，flock 为单进程替身，附件与会话写入须独立验收。
-- ArkWeb 只允许本机 HTTP/WS authority；复制状态会脱敏 token。有限连接诊断写入当前运行目录的 `ui.log`。
+- shell/PTY、外部打开、桌面目录选择器和相关权限 UI 禁用；手机端维持 `harmonyos-basic` 静态安全策略，PC（2in1）开放完整桌面能力并以 `worker_threads` 替代 `child_process.fork()` 执行提示词模板。sharp 为 header-only shim，flock 为单进程替身，附件与会话写入须独立验收。
+- ArkWeb 只允许本机 HTTP/WS authority 并关闭误缩放（`zoomAccess(false)`）；复制状态会脱敏 token。有限连接诊断写入当前运行目录的 `ui.log`；回环端口冲突会返回结构化错误码 `WEB_ORIGIN_PORT_<port>_IN_USE`。
+- 工具链 `tools/build.mjs` 支持通过 `DEVECO_STUDIO_HOME` / `HMOS_CLT_HOME` 在 macOS / Linux / OHOS / Windows 定位构建工具，`tools/verify-host-artifact.mjs` 为纯 Node 实现（无需 Python 3）。
 - 当前日常使用闭环 v15：升级首启 51.668s，5次冷启动 15.463–17.958s；系统选择器、横竖屏/中文键盘、真实模型流式与强停恢复验收见 `VERIFICATION-DAILY.md`。
 
 ## 本机验证
 
 ```sh
-node --test tests/harmonyos-jitless-compat.test.mjs tests/harmonyos-host.test.mjs tests/harmonyos-host-runtime-stage.test.mjs
+node --test tests/harmonyos-jitless-compat.test.mjs tests/harmonyos-host.test.mjs tests/harmonyos-phone-pc-adaptation.test.mjs tests/harmonyos-host-artifact.test.mjs
 DSH_HOST_RUNTIME="$PWD/output/harmonyos-toolchain/dsh-runtime-device" \
   node --jitless --expose-internals \
   harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs --self

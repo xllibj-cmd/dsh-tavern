@@ -32,14 +32,18 @@
 
 ### 主要功能
 
-桌面和 Android 的功能见下文，这里只列本仓库为鸿蒙手机加的部分：
+桌面和 Android 的功能见下文，这里只列本仓库为鸿蒙手机与鸿蒙 PC（2in1）加的部分：
 
-- **独立鸿蒙应用**（包名 `io.github.flizzywine.dshtavern.host`）：进程内嵌入 OHOS Node 24.2.0，用 DSH 0.1.5-rc.2 的 app-boot 启动酒馆，ArkWeb 通过回环地址连接这个服务，不依赖卓易通、proot 或电脑。
-- **手机上的日常操作**：
-  - 角色卡（`.json` `.png` `.charx` `.dshcard`）和世界书经系统文件选择器导入，可以编辑，卡库可管理；静态卡包和存档可以导入导出。
+- **独立鸿蒙应用**（包名 `io.github.flizzywine.dshtavern.host`，支持 `phone`、`tablet`、`2in1`）：进程内嵌入 OHOS Node 24.2.0，用 DSH 0.1.5-rc.2 的 app-boot 启动酒馆，ArkWeb 通过回环地址连接这个服务，不依赖卓易通、proot 或电脑。
+- **鸿蒙手机上的日常操作（`harmonyos-basic`）**：
+  - 角色卡（`.json` `.png` 与静态 `.dshcard`）和世界书经系统文件选择器单选导入，可以编辑，卡库可管理；静态卡包和存档可以导入导出（`.charx` 在手机端暂禁用）。
   - 历史阅读与搜索，手动压缩与检查点恢复，对话重命名、归档、恢复。
   - 从某一轮回复直接创建独立分支（回复行末的分支图标）。
-  - 全屏、横竖屏、安全区和中文键盘；升级失败可以在下次启动时重试或回退。
+  - 沉浸式全屏、横竖屏、安全区与中文键盘；切后台自动按需申请 `DATA_TRANSFER` 长时任务并在回前台时释放；升级失败可以在下次启动时重试或回退。
+- **鸿蒙 PC（2in1）上的完整桌面能力（`harmonyos-desktop`）**：
+  - 原生自由窗口（保留系统标题栏与最小窗口尺寸限制、主题容器色同步、存档保存期间关闭拦截保护）。
+  - 开放完整桌面能力：卡片工作台、MVU、酒馆助手脚本、完整聊天历史与桌面分叉、`.charx`/多选文件导入、实体键盘发消息保焦与滚动条拖拽阅读。
+  - 服务端 EJS 提示词模板通过 `worker_threads` 通道（`MessageChannel` + 4B `SharedArrayBuffer` 同步历史通道）在进程内执行，无需 `child_process.fork()`。
 
 ### 适配情况
 
@@ -47,27 +51,28 @@
 | --- | --- |
 | Windows / macOS / Linux | 上游支持，安装见下文「快速开始」。本仓库没有重新验收。 |
 | Android | 上游经 DSHA 支持。本仓库没有验证。 |
-| 鸿蒙 HarmonyOS | 自建验证包（debug 签名），只在一台手机上实测过，还不是发行版。 |
+| 鸿蒙手机（Phone） | 自建验证包（debug 签名），在单台手机上实测过，已完成后台轮询/首启校验/安全区与 `DATA_TRANSFER` 长时任务优化。 |
+| 鸿蒙 PC（2in1） | 已完成自由窗口、完整桌面能力解耦与 `worker_threads` 模板通道改造并通过单测及 SDK 26 类型检查，待完整 HAP 真机回归。 |
 
 鸿蒙部分的实测范围：
 
 - 设备：VOL-AL00，OpenHarmony 7.0.0.115，API 26。
 - 已通过：系统选择器导入角色卡和静态世界书、真实模型流式对话、停止和重发、横竖屏与中文键盘、强停恢复、升级与回退（2026-10-24，见 `harmonyos/host/` 下的 `VERIFICATION-DAILY.md` 和 `VERIFICATION-RELIABILITY.md`）。
-- 最新包 v49（源码 `1eb978f0`，2026-12-05 构建）：首启 57.1 秒，五次冷启动 22.1–30.5 秒，隔离库里从回复创建分支的流程通过。**正常库的人工回归（全屏、键盘、横屏边距）还没做，v49 不算验收完成。**
-- 已知边界：shell 和 PTY、外部打开、桌面目录选择器已禁用；脚本和模板的独立进程隔离未完成；图片处理用的 sharp 只有接口替身。详见 `harmonyos/host/README.md`。
+- 最新真机包 v49（源码 `1eb978f0`，2026-12-05 构建）：首启 57.1 秒，五次冷启动 22.1–30.5 秒，隔离库里从回复创建分支的流程通过。后续已完成多端优化与 2in1 适配，**正常库的人工回归与 PC 真机回归待新包验收。**
+- 已知边界：OS 应用沙箱不支持的 shell/PTY、外部打开、桌面目录选择器已禁用；图片处理用的 sharp 只有接口替身；手机端禁用动态脚本与 `.charx`，PC（2in1）开放完整桌面能力。详见 `harmonyos/host/README.md`。
 
 ### 安装要求
 
 **桌面使用**：Node.js 22.19 以上、pnpm、一个模型服务的 API 密钥。按下文「快速开始」安装；手动安装依次运行 `pnpm install --frozen-lockfile`、`pnpm run install:tavern`、`pnpm run start:tavern`。
 
-**鸿蒙手机使用**：没有可下载的安装包，要自己构建 HAP。手机开启开发者模式和 USB 调试，用 `hdc install -r <包>.hap` 安装。首次启动要解压内置运行时，大约 1 分钟，上限 180 秒。
+**鸿蒙手机 / PC 使用**：没有可下载的安装包，要自己构建 HAP。设备开启开发者模式和调试后用 `hdc install -r <包>.hap` 安装。首次启动要解压内置运行时，上限 180 秒。
 
 **开发**：
 
-- Node.js 22.19 以上（目前的机器是 26.5.1）、pnpm 11（本机 11.12.0；上游文档写的是 `npm install -g pnpm@11.25.0`）、Git。
+- Node.js 22.19 以上、pnpm 11（上游文档写的是 `npm install -g pnpm@11.25.0`）、Git。
 - 跑真实 DSH 集成测试要有 DSH 0.1.5-rc.2：`dsh` 在 PATH 上，或者用 `DSH_BOOT_MODULE` 指向它的 `@deepseek-ai/dsh-app-boot/lib/index.js`。
 - 浏览器测试需要 Playwright 的 Chromium，或者用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定本机 Chrome；其中按需启用的用例还要 `TAVERN_BROWSER_TESTS=1`。
-- 构建鸿蒙包另需 DevEco Studio（SDK API 26）、它自带的 `hdc`，以及校验产物用的 Python 3。
+- 构建鸿蒙包另需 DevEco Studio 或 Command Line Tools（SDK API 26，可通过 `DEVECO_STUDIO_HOME` / `HMOS_CLT_HOME` 跨平台定位）及 `hdc`；HAP 产物校验脚本 `verify-host-artifact.mjs` 已纯 Node 实现，不再依赖 Python 3。
 
 ### 从其他设备继续
 
@@ -80,7 +85,7 @@ node bin/test-tavern.mjs tests/mobile-fork-ui.test.mjs
 ```
 
 - **客户端源码**在 `tavern-plugin/src/client/**`，改完运行 `node bin/build-tavern-client.mjs` 重新生成 `tavern-plugin/lib/client.js`，生成文件一起提交。`--check` 只确认两者一致。
-- **测试**只跑相关的文件，全量约 3 分钟，发版时才跑。已知问题：`tests/harmonyos-tavern-runtime.test.mjs` 有一例在复制同步盘上的目录时会卡住；`harmonyos-safe-insets-browser` 和 `mobile-interactions-browser` 两个文件在 2026-12 的基线上就失败。
+- **测试**只跑相关的文件，全量约 3 分钟，发版时才跑。已知问题：`tests/harmonyos-tavern-runtime.test.mjs` 有一例在复制同步盘上的目录时会卡住；`harmonyos-safe-insets-browser` 已移除本机临时路径硬编码并改为按 `TAVERN_BROWSER_TESTS=1` 启用。
 - **鸿蒙包**不能只靠克隆出来的仓库构建，下面几样不在 Git 里：
   - `output/harmonyos-toolchain/daily-v15/baseline-v14-runtime-payload.tar.gz`（58 MB）：运行时的基线归档，哈希固定在 `harmonyos/host/tools/prepare-daily-runtime.mjs` 里，换设备时要一起带走。
   - `output/harmonyos-toolchain/runtime/` 下的 `libnode.so.137` 和 Node 24.2.0 头文件：按 `harmonyos/host/runtime.lock.json` 里的地址和哈希重新下载。
