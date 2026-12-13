@@ -1,25 +1,25 @@
 {
   "schema": 1,
   "hostCompatibility": "harmony-basic-v1",
-  "sourceRevision": "0361dad9ff12d849248f30d64f0faebf2eafe6c7",
+  "sourceRevision": "9fc9d19f4dc558bd17abcac96db0b8396b1f5949",
   "cliRuntimeLockSha256": "b95b61bf731a037bba686608151a19d168ea21afdd29f27c6a697b1b1e12dbca",
   "tavernLockSha256": "09e669b1cd560eba6dec96825b182fe6058885b3b21c0a028087494d9449f37b",
   "kind": "harmony-tavern-runtime-payload",
-  "runtimeSequence": 37,
-  "runtimeDirectory": "dsh-tavern-runtime-v37-a4e4ef75",
+  "runtimeSequence": 50,
+  "runtimeDirectory": "dsh-tavern-runtime-v50-30e0ab10",
   "dshVersion": "0.1.5-rc.2",
   "tavernVersion": "2.7.0",
   "archive": {
     "name": "runtime-payload.tar.gz",
     "format": "ustar-gzip",
-    "sha256": "a4e4ef75c0e027b38626163c9d4c71263633cae786cdb2c37f574d15fb558f48",
-    "bytes": 58657440
+    "sha256": "30e0ab103c4c3668df51642ad44130ea6ab4ae45397218a20600091bb19b4272",
+    "bytes": 58632142
   },
   "runtime": {
-    "files": 31335,
-    "bytes": 261558400,
-    "treeSha256": "3973e5f30214066b999337ead83c819e189c442ea24605f9e6ed21061ac4ad5b",
-    "manifestSha256": "063fc5e6774a5eabc72b5c5d4164bb1d46fad984dbcf3ee38972aa79e165107d"
+    "files": 31267,
+    "bytes": 261315000,
+    "treeSha256": "ea22db68a72e65f423f29cf53760a9e5d1ed01ee63148b55a0ee97a14284ed1b",
+    "manifestSha256": "d0f296a55b2acdc2e0bcf4ed0d54d1f3782d8faf731136093ba0bf926573ee37"
   },
   "profile": {
     "schema": 1,
@@ -58,14 +58,5 @@
       "Backend and browser capability enforcement is required; patches are not a code sandbox.",
       "No Worker-based isolation, package manager, CLI spawn, phone access or model credentials are required for staging."
     ]
-  },
-  "runtimeRefresh": {
-    "schema": 1,
-    "baselineArchiveSha256": "e5c6b326aedfc7a8d9e50031a976297b05fb4bcaefa1a5d3769fe907446c0dff",
-    "baselineTreeSha256": "f86379a1633d1a4e938d433b147af7b47d50bc15cbbf3bfbd0b960d016fff0d9",
-    "baselineTavernLockSha256": "a5666e17a6b3b3170d55ed66daafd7c504484efa53a9003611d927a9f4c99836",
-    "inputTavernLockSha256": "09e669b1cd560eba6dec96825b182fe6058885b3b21c0a028087494d9449f37b",
-    "refreshedRevision": "0361dad9ff12d849248f30d64f0faebf2eafe6c7",
-    "strategy": "repository-owned-code-refresh-v1"
   }
 }
