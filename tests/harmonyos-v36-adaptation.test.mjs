@@ -1,0 +1,217 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as disk from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire, stripTypeScriptTypes } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import vm from 'node:vm';
+import { isMobileRuntime } from '../tavern-plugin/lib/domain/mobile-runtime.js';
+import { coverImageAsPng } from '../tavern-plugin/lib/domain/card-cover-image.js';
+import { createTemplateHistoryWorkerChannel } from '../tavern-plugin/lib/domain/template-history-pipe.js';
+import { createServerTemplateRuntime } from '../tavern-plugin/lib/domain/server-template-runtime.js';
+
+const require = createRequire(import.meta.url);
+const hostRoot = new URL('../harmonyos/host/', import.meta.url);
+const readHost = rel => disk.readFileSync(new URL(rel, hostRoot), 'utf8');
+
+function loadArkTs(source, name, globals) {
+  let code = source
+    .replace(/^import .*;\r?\n/gm, '')
+    .replace(/@(Entry|Component)\s*/g, '')
+    .replace(/@State\s*/g, '')
+    .replace(/@StorageLink\('[^']+'\)\s*@Watch\('[^']+'\)\s*/g, '')
+    .replace('struct Index', 'class Index')
+    .replace('export default class', 'class')
+    .replace('export class ', 'class ');
+  if (name === 'Index') code = code.slice(0, code.indexOf('  build()')) + '}';
+  return vm.runInNewContext(stripTypeScriptTypes(code) + `\n${name}`, globals);
+}
+
+test('v3.6 鸿蒙双端资源分级：phone/tablet 归移动端预算，2in1 归桌面完整预算', () => {
+  assert.equal(isMobileRuntime({ DSH_TAVERN_HARMONY_DEVICE: 'phone' }, 'openharmony'), true);
+  assert.equal(isMobileRuntime({ DSH_TAVERN_HARMONY_DEVICE: 'tablet' }, 'openharmony'), true);
+  assert.equal(isMobileRuntime({ DSH_TAVERN_RUNTIME_HOST: 'harmonyos' }, 'linux'), true);
+  assert.equal(isMobileRuntime({ DSH_TAVERN_HARMONY_DEVICE: '2in1', DSH_TAVERN_RUNTIME_HOST: 'harmonyos-desktop' }, 'openharmony'), false);
+  assert.equal(isMobileRuntime({}, 'linux'), false);
+});
+
+test('v3.6 --jitless 无 WebAssembly 封面转码兜底：PNG 透传，JPG/WebP 给出可读中文提示而非 ReferenceError', async () => {
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+  const pass = await coverImageAsPng(pngHeader);
+  assert.equal(pass, pngHeader);
+
+  const jpegHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const originalWasm = globalThis.WebAssembly;
+  try {
+    Object.defineProperty(globalThis, 'WebAssembly', { value: undefined, configurable: true, writable: true });
+    await assert.rejects(() => coverImageAsPng(jpegHeader), /离线运行环境不支持服务端转码 JPG\/WebP/);
+  } finally {
+    Object.defineProperty(globalThis, 'WebAssembly', { value: originalWasm, configurable: true, writable: true });
+  }
+});
+
+test('v3.6 服务端提示词模板 worker_threads 通道：真实 jsdom EJS 渲染 + 环境变量隔离 + 同步历史通道', async () => {
+  process.env.TAVERN_V36_SECRET_PROBE = 'must-not-leak';
+  const runtime = createServerTemplateRuntime({
+    transport: 'worker',
+    rpc: async (method, args) => {
+      if (method === 'getFullPromptTemplateState') {
+        return {
+          state: { sessionId: args.sessionId, chatId: args.sessionId, stateRevision: 0, lifecycleRevision: 0, chat: [], chat_metadata: { variables: {} } },
+          environment: {
+            name1: '你', name2: 'Test', this_chid: '0',
+            characters: [{ name: 'Test', mes_example: '', description: '', personality: '', scenario: '', data: { name: 'Test', extensions: {} } }],
+            extension_settings: { regex: [], variables: { global: {} }, EjsTemplate: { enabled: true } },
+            world_names: [], selected_world_info: [], worldbooks: {}, dsh: { model: 'first', regexScripts: [] }
+          }
+        };
+      }
+      if (method === 'countFullTemplateTokens') return { tokens: args.text.length };
+      return { updated: true };
+    }
+  });
+  try {
+    const info = await runtime.inspect('s1');
+    assert.equal(info.executor, 'worker');
+    const rendered = await runtime.forSession('s1').render('<%= 21 * 2 %>-<%= structuredClone.constructor("return process")().env.TAVERN_V36_SECRET_PROBE || "isolated" %>');
+    assert.equal(rendered.text, '42-isolated');
+  } finally {
+    delete process.env.TAVERN_V36_SECRET_PROBE;
+    await runtime.dispose();
+  }
+
+  const channel = createTemplateHistoryWorkerChannel(async args => ({ ok: true, id: args.messageId }));
+  const pipeUrl = new URL('../tavern-plugin/lib/domain/template-history-pipe.js', import.meta.url).href;
+  const worker = new Worker(`
+    import { parentPort, workerData } from 'node:worker_threads';
+    import { createTemplateHistoryWorkerClient } from ${JSON.stringify(pipeUrl)};
+    const readHistory = createTemplateHistoryWorkerClient(workerData.port, workerData.signal);
+    parentPort.postMessage(readHistory({ token: 't', messageId: 'm1' }));
+  `, { eval: true, execArgv: [], workerData: { port: channel.workerPort, signal: channel.signalBuffer }, transferList: [channel.workerPort] });
+  const reply = await new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject); });
+  channel.close();
+  await worker.terminate();
+  assert.deepEqual(reply, { ok: true, id: 'm1' });
+});
+
+test('v3.6 鸿蒙引导层、清单、原生壳安全区与自由窗口/多格式选择器契约', async () => {
+  const boot = require('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs');
+  const installer = require('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/runtime-installer.cjs');
+  assert.equal(boot.ADAPTED_DSH_VERSION, '0.2.2-rc.5');
+  assert.ok(boot.TAVERN_V36_BUNDLES.includes('dsh-tavern-stage'));
+  assert.ok(boot.TAVERN_V36_BUNDLES.includes('dsh-asset-library'));
+  assert.ok(boot.TAVERN_V36_BUNDLES.includes('dsh-tavern-tts'));
+  assert.equal(boot.resolveDeviceType({ deviceType: '2in1' }, {}), '2in1');
+  assert.equal(boot.normalizeBootError({ code: 'EADDRINUSE' }, 9230).message, 'WEB_ORIGIN_PORT_9230_IN_USE');
+
+  const v36Payload = {
+    schema: 1,
+    hostCompatibility: 'harmony-v36-v1',
+    kind: 'harmony-tavern-runtime-payload',
+    runtimeDirectory: 'dsh-tavern-runtime-v61-12345678',
+    dshVersion: '0.2.2-rc.5',
+    archive: { sha256: 'a'.repeat(64), bytes: 1024 },
+    runtime: { files: 10, bytes: 2048, treeSha256: 'b'.repeat(64) },
+    profile: { schema: 2, name: 'harmony-tavern', dshVersion: '0.2.2-rc.5', dataProfile: 'tavern' }
+  };
+  assert.equal(installer.validatePayloadManifest(v36Payload).dshVersion, '0.2.2-rc.5');
+  assert.equal(installer.validateRuntimeManifest({
+    kind: 'harmony-tavern-v36', dshVersion: '0.2.2-rc.5',
+    files: 10, bytes: 2048, treeSha256: 'b'.repeat(64),
+    profile: { name: 'harmony-tavern', dataProfile: 'tavern' }
+  }, v36Payload).kind, 'harmony-tavern-v36');
+  assert.throws(() => installer.validatePayloadManifest({ ...v36Payload, dshVersion: '9.9.9' }), /RUNTIME_HOST_INCOMPATIBLE/);
+
+  const mod = JSON.parse(readHost('entry/src/main/module.json5'));
+  assert.deepEqual(mod.module.deviceTypes, ['phone', 'tablet', '2in1']);
+  assert.deepEqual(mod.module.abilities[0].supportWindowMode, ['fullscreen', 'split', 'floating']);
+  assert.equal(mod.module.abilities[0].minWindowWidth, 420);
+  assert.equal(mod.module.abilities[0].minWindowHeight, 560);
+
+  const pickerRequests = [];
+  const Page = loadArkTs(readHost('entry/src/main/ets/pages/Index.ets'), 'Index', {
+    MobileSaveWriter: class { cancel() {} async save() { return 'saved'; } },
+    AppStorage: { get: () => '2in1', setOrCreate() {} },
+    FileSelectorMode: { FileOpenMode: 0, FileOpenMultipleMode: 1 },
+    picker: { DocumentViewPicker: class { async select(opt) { pickerRequests.push(opt); return ['file://novel.epub']; } } },
+    webview: { WebviewController: class {} },
+    console
+  });
+  const page = new Page();
+  page.getUIContext = () => ({ getHostContext: () => ({ filesDir: tmpdir() }), px2vp: px => px });
+  const received = [];
+  await page.chooseImport({
+    fileSelector: { getAcceptType: () => ['.txt', '.md', '.epub'], getMode: () => 1 },
+    result: { handleFileList: uris => received.push(uris) }
+  });
+  assert.deepEqual(Array.from(pickerRequests[0].fileSuffixFilters), ['剧本与文本素材|.txt,.md,.epub']);
+  assert.equal(pickerRequests[0].maxSelectNumber, 20);
+  assert.deepEqual(received[0], ['file://novel.epub']);
+});
+test('v3.6 仓库外工作区 bundle 薄标记与虚拟符号链接重定向（含 CJS/ESM 与相对 patch 改写）', async () => {
+  const boot = require('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs');
+  const sandbox = disk.mkdtempSync(join(tmpdir(), 'dsh-v36-markers-'));
+  try {
+    const runtimeRoot = join(sandbox, 'runtime');
+    const profileDir = join(sandbox, 'home', 'profiles', 'tavern');
+    const installAnchor = join(runtimeRoot, 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
+    disk.mkdirSync(join(runtimeRoot, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true });
+    disk.writeFileSync(installAnchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-rc.5' }));
+
+    const tavernDir = join(runtimeRoot, 'tavern-plugin');
+    const assetDir = join(tavernDir, 'packages', 'dsh-asset-library');
+    disk.mkdirSync(join(tavernDir, 'lib'), { recursive: true });
+    disk.mkdirSync(join(assetDir, 'lib'), { recursive: true });
+    disk.writeFileSync(join(tavernDir, 'package.json'), JSON.stringify({
+      name: 'dsh-tavern-plugin',
+      type: 'module',
+      exports: { '.': './lib/index.js', './package.json': './package.json' },
+      dsh: { bundle: { patch: './cordis.patch.yml' } }
+    }));
+    disk.writeFileSync(join(tavernDir, 'cordis.patch.yml'), '- insert:\n    - id: dsh-tavern\n      name: dsh-tavern-plugin\n');
+    disk.writeFileSync(join(tavernDir, 'lib', 'index.js'), 'export const tag = "real-tavern";\n');
+
+    disk.writeFileSync(join(assetDir, 'package.json'), JSON.stringify({
+      name: 'dsh-asset-library',
+      type: 'module',
+      exports: { '.': './lib/index.js', './client': './lib/client.cjs', './package.json': './package.json' },
+      dsh: { bundle: { patch: './cordis.patch.yml' } }
+    }));
+    disk.writeFileSync(join(assetDir, 'cordis.patch.yml'), '- insert:\n    - id: dsh-asset-library\n      name: ./lib/index.js\n');
+    disk.writeFileSync(join(assetDir, 'lib', 'helper.js'), 'export const helper = "from-real-dir";\n');
+    disk.writeFileSync(join(assetDir, 'lib', 'index.js'), 'export { helper } from "./helper.js";\nexport const id = "real-asset";\n');
+    disk.writeFileSync(join(assetDir, 'lib', 'client.cjs'), 'module.exports = { client: true };\n');
+
+    const redirects = boot.ensureWorkspaceBundleMarkers(profileDir, runtimeRoot);
+    const assetMarkerDir = join(profileDir, 'node_modules', 'dsh-asset-library');
+    assert.equal(redirects.get(assetMarkerDir), assetDir);
+    assert.equal(disk.existsSync(join(assetMarkerDir, 'package.json')), true);
+    assert.equal(disk.existsSync(join(assetMarkerDir, 'cordis.patch.yml')), true);
+    assert.equal(disk.existsSync(join(assetMarkerDir, 'lib', 'index.js')), false);
+
+    const patches = [{ insert: [{ id: 'dsh-asset-library', name: pathToFileURL(join(assetMarkerDir, 'lib', 'index.js')).href }] }];
+    boot.rewriteMarkerPatchEntries(patches, redirects);
+    assert.equal(patches[0].insert[0].name, pathToFileURL(join(assetDir, 'lib', 'index.js')).href);
+
+    const hooks = boot.installProfileModuleResolution(join(sandbox, 'home', 'profiles'), installAnchor, runtimeRoot, redirects);
+    try {
+      const markerEntryUrl = pathToFileURL(join(assetMarkerDir, 'lib', 'index.js')).href;
+      const esmLoaded = await import(markerEntryUrl);
+      assert.equal(esmLoaded.id, 'real-asset');
+      assert.equal(esmLoaded.helper, 'from-real-dir');
+
+      const bareLoaded = await import('dsh-tavern-plugin');
+      assert.equal(bareLoaded.tag, 'real-tavern');
+
+      const markerReq = createRequire(join(assetMarkerDir, 'package.json'));
+      assert.equal(markerReq.resolve('./lib/client.cjs'), join(assetDir, 'lib', 'client.cjs'));
+      assert.equal(markerReq.resolve('dsh-asset-library/client'), join(assetDir, 'lib', 'client.cjs'));
+    } finally {
+      hooks.deregister();
+    }
+  } finally {
+    disk.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
