@@ -164,6 +164,16 @@ function resolveDeviceType(launch, configuration) {
   return value === '2in1' || value === 'tablet' ? value : 'phone';
 }
 
+function normalizeBootError(error, port) {
+  const code = error?.code || error?.cause?.code;
+  const message = String((error && error.message) || error || '');
+  if (code === 'EADDRINUSE' || /\bEADDRINUSE\b/.test(message)) {
+    const suffix = Number.isInteger(port) && port > 0 ? '_' + port + '_IN_USE' : '_IN_USE';
+    return Object.assign(new Error('WEB_ORIGIN_PORT' + suffix), { code: 'EADDRINUSE', cause: error });
+  }
+  return error;
+}
+
 function createHarmonyDesktopPatches(homeRoot) {
   return [
     { id: 'shell-env', disabled: true },
@@ -358,9 +368,12 @@ async function startHost(options) {
     writeStatus(statusPath, report);
   };
   const settleFailure = (error) => {
+    let port = 0;
+    try { port = resolveHostWebPort(root); } catch {}
+    const normalized = normalizeBootError(error, port);
     report.timing = trace.snapshot();
     report.status = 'failed';
-    report.error = String((error && error.message) || error);
+    report.error = String((normalized && normalized.message) || normalized);
     const fixedCode=/^[A-Z][A-Z0-9_]{0,80}$/.test(report.error) ? report.error : 'HOST_STARTUP_FAILED';
     report.runtimeInstall={...report.runtimeInstall,phase:'failed',errorCode:fixedCode};
     writeStatus(statusPath, report);
@@ -609,6 +622,7 @@ if (process.argv[1] && process.argv[1].endsWith('boot-server.cjs') && process.ar
 module.exports = {
   startHost,
   resolveDeviceType,
+  normalizeBootError,
   createHarmonyDesktopPatches,
   isIsolatedStartupBlock,
   verifyAuthenticatedEntry,

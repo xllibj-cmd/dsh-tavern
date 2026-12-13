@@ -98,6 +98,7 @@ struct Index {
   @StorageLink('probeForeground') @Watch('onForegroundChanged') isForeground: boolean = true;
   @StorageLink('harmonyDeviceType') @Watch('refreshSafeInsets') deviceType: string = 'phone';
   @StorageLink('harmonyFreeWindowMode') @Watch('refreshSafeInsets') freeWindowMode: boolean = false;
+  @StorageLink('harmonyCloseGuardNotice') @Watch('onCloseGuardNotice') closeGuardNotice: string = '';
   @StorageLink('harmonySafeTopPx') @Watch('refreshSafeInsets') safeTopPx: number = 0;
   @StorageLink('harmonyKeyboardVisible') @Watch('refreshSafeInsets') keyboardVisible: boolean = false;
   @StorageLink('harmonyGestureBottomPx') @Watch('refreshSafeInsets') gestureBottomPx: number = -1;
@@ -161,6 +162,31 @@ struct Index {
     this.clearPolling();
     this.pollIntervalMs = intervalMs;
     this.pollTimer = setInterval(() => this.refreshNodeStatus(), intervalMs);
+  }
+
+  private onCloseGuardNotice(): void {
+    const notice = AppStorage.get<string>('harmonyCloseGuardNotice') || this.closeGuardNotice;
+    if (notice !== '') {
+      this.backupStatus = notice;
+      AppStorage.setOrCreate<string>('harmonyCloseGuardNotice', '');
+    }
+  }
+
+  private describeRuntimeError(code: string): string {
+    if (code === '') { return ''; }
+    if (code === 'WEB_ORIGIN_PORT_IN_USE' || code.startsWith('WEB_ORIGIN_PORT_')) {
+      return '本地回环端口被占用，请关闭冲突程序后重新打开应用。';
+    }
+    if (code === 'STARTUP_TIMEOUT') {
+      return '启动超时（180 秒），请重新打开应用或点击“下次启动重试”。';
+    }
+    if (code === 'RUNTIME_INSTALL_SPACE_INSUFFICIENT') {
+      return '设备可用存储空间不足，请清理空间后重新打开应用。';
+    }
+    if (code === 'RUNTIME_PAYLOAD_CACHE_INVALID' || code === 'RUNTIME_PAYLOAD_MANIFEST_INVALID') {
+      return '内置运行时校验未通过，请重新安装安装包后重试。';
+    }
+    return '';
   }
 
   private onForegroundChanged(): void {
@@ -533,7 +559,10 @@ struct Index {
     const allowed = url === 'about:blank' || (this.entryOrigin !== '' &&
       (url === this.entryOrigin || url.startsWith(this.entryOrigin + '/') ||
        url.startsWith(this.entryOrigin + '?') || url.startsWith(websocketOrigin + '/')));
-    if (!allowed) { this.append('已阻止非本机导航'); }
+    if (!allowed) {
+      const originMatch = url.match(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/i);
+      this.append('已阻止非本机导航：' + (originMatch ? originMatch[0] : 'external'));
+    }
     return !allowed;
   }
 
@@ -541,6 +570,7 @@ struct Index {
     if (this.backupActive) { return; }
     const generation = this.themeGeneration;
     this.backupActive = true;
+    AppStorage.setOrCreate<boolean>('harmonyBackupActive', true);
     const operation = ++this.backupOperation;
     try {
       const outcome = await this.backupWriter.save(this.entryOrigin, ticket,
@@ -551,6 +581,7 @@ struct Index {
       if (generation === this.themeGeneration) { this.backupStatus = '备份保存未完成；请重新导出，不要把空文件或部分文件当成备份'; }
     } finally {
       this.backupActive = false;
+      AppStorage.setOrCreate<boolean>('harmonyBackupActive', false);
       setTimeout(() => { if (generation === this.themeGeneration && operation === this.backupOperation) { this.backupStatus = ''; } }, 6000);
     }
   }
@@ -559,6 +590,7 @@ struct Index {
     if (this.backupActive) { return; }
     const generation = this.themeGeneration;
     this.backupActive = true;
+    AppStorage.setOrCreate<boolean>('harmonyBackupActive', true);
     const operation = ++this.backupOperation;
     const title = mode === 'card-archive' ? '静态人物卡包' : '系统提示词';
     try {
@@ -570,6 +602,7 @@ struct Index {
       if (generation === this.themeGeneration) { this.backupStatus = title + '保存未完成；请重新导出，不要使用部分文件'; }
     } finally {
       this.backupActive = false;
+      AppStorage.setOrCreate<boolean>('harmonyBackupActive', false);
       setTimeout(() => { if (generation === this.themeGeneration && operation === this.backupOperation) { this.backupStatus = ''; } }, 6000);
     }
   }
@@ -593,6 +626,7 @@ struct Index {
         v8: this.safeVersion(status.versions?.v8), uv: this.safeVersion(status.versions?.uv) };
       this.nodeState = ['not-started', 'starting', 'running', 'stopping', 'stopped', 'failed'].includes(status.state) ? status.state : 'unknown';
       if (status.state === 'failed' || status.state === 'stopped') {
+        AppStorage.setOrCreate<boolean>('harmonyHostRunning', false);
         this.clearPolling();
         this.entryUrl = '';
         this.entryOrigin = '';
@@ -602,9 +636,11 @@ struct Index {
         this.append('Node 宿主已停止；请重新打开应用');
         return;
       }
+      AppStorage.setOrCreate<boolean>('harmonyHostRunning', status.state === 'running' || status.state === 'starting');
       if (status.nodeStatus !== '') {
         const report = JSON.parse(status.nodeStatus) as HostReport;
         if (status.state === 'stopped' || report.status === 'stopped') {
+          AppStorage.setOrCreate<boolean>('harmonyHostRunning', false);
           this.clearPolling();
           this.entryUrl = '';
           this.entryOrigin = '';
@@ -815,6 +851,7 @@ struct Index {
       const code = AppStorage.get<boolean>('harmonyStartupTimedOut') ? 'STARTUP_TIMEOUT' :
         (this.safeCode(failure.message) || fallback);
       AppStorage.setOrCreate<string>('harmonyPreparationError', code);
+      AppStorage.setOrCreate<boolean>('harmonyHostRunning', false);
       this.nodeState = 'failed';
       this.refreshInstallMetrics();
       this.append('host failed: ' + code);
@@ -831,6 +868,9 @@ struct Index {
             Text('DSH Tavern').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.systemIconColor)
             Text('正在准备运行环境；修复操作将在下次冷启动执行。').fontSize(13).fontColor(this.systemIconColor)
             Text(this.nodeState).fontSize(12).fontColor(this.systemIconColor)
+            if (this.describeRuntimeError(this.runtimeInstall.errorCode || '') !== '') {
+              Text(this.describeRuntimeError(this.runtimeInstall.errorCode || '')).fontSize(13).fontColor(this.systemIconColor)
+            }
           }.padding({ top: 16 + this.safeTop, bottom: 16 + this.safeBottom, left: 16 + this.safeLeft, right: 16 + this.safeRight }).width('100%')
         } else {
           Web({ src: this.entryUrl, controller: this.controller, renderMode: RenderMode.SYNC_RENDER })
@@ -839,6 +879,8 @@ struct Index {
             .databaseAccess(true)
             .fileAccess(false)
             .enableAutoFill(false)
+            .zoomAccess(false)
+            .overviewModeAccess(false)
             .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
               this.chooseImport(event);
               return true;
@@ -883,6 +925,9 @@ struct Index {
             Text('Node ' + (this.nativeVersions.node || 'unknown') + ' / V8 ' +
               (this.nativeVersions.v8 || 'unknown') + ' / libuv ' + (this.nativeVersions.uv || 'unknown')).fontSize(12).fontColor(this.systemIconColor)
             Text('Node：' + this.nodeState).fontSize(12).fontColor(this.systemIconColor)
+            if (this.describeRuntimeError(this.runtimeInstall.errorCode || '') !== '') {
+              Text(this.describeRuntimeError(this.runtimeInstall.errorCode || '')).fontSize(13).fontColor(this.systemIconColor)
+            }
             Text(this.hostReport).fontSize(12).fontColor(this.systemIconColor)
             Button('复制安全摘要').onClick(() => { this.copyReport(); })
             Button('测量对话底栏').onClick(() => { this.measureBottomLayout(); })

@@ -17,7 +17,7 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 
 function loadArkTs(source, name, globals) {
   let code = source
-    .replace(/^import .*;\n/gm, '')
+    .replace(/^import .*;\r?\n/gm, '')
     .replace(/@(Entry|Component)\s*/g, '')
     .replace(/@State\s*/g, '')
     .replace(/@StorageLink\('[^']+'\)\s*@Watch\('[^']+'\)\s*/g, '')
@@ -79,6 +79,8 @@ function createHostFixture({ deviceType = 'phone' } = {}) {
     rmdirSync: p => disk.rmSync(p, { recursive: true }),
     fsyncSync: disk.fsyncSync
   };
+  const bgOps = [];
+  const windowHandlers = new Map();
   const mainWindow = {
     setPreferredOrientation: value => { windowOps.push(['orientation', value]); return Promise.resolve(); },
     setWindowDecorVisible: visible => { windowOps.push(['decorVisible', visible]); },
@@ -92,10 +94,15 @@ function createHostFixture({ deviceType = 'phone' } = {}) {
     getWindowAvoidArea: () => ({
       topRect: { height: 90 }, bottomRect: { height: 60 }, leftRect: { width: 0 }, rightRect: { width: 0 }
     }),
-    on: (ev, fn) => { windowOps.push(['on', ev, typeof fn]); },
-    off: (ev, fn) => { windowOps.push(['off', ev, typeof fn]); }
+    on: (ev, fn) => { windowOps.push(['on', ev, typeof fn]); windowHandlers.set(ev, fn); },
+    off: (ev, fn) => { windowOps.push(['off', ev, typeof fn]); windowHandlers.delete(ev); }
   };
   const globals = {
+    HostBackgroundTask: class {
+      shouldKeepRunning(dev, running) { return dev !== '2in1' && running; }
+      async acquire() { bgOps.push('acquire'); return true; }
+      async release() { bgOps.push('release'); }
+    },
     MobileSaveWriter: class { cancel() {} async save() { return 'saved'; } },
     fs,
     hash: { async hash(p) { return digest(disk.readFileSync(p)); } },
@@ -146,7 +153,7 @@ function createHostFixture({ deviceType = 'phone' } = {}) {
   const page = new Page();
   page.getUIContext = () => ({ getHostContext: () => context, px2vp: px => px / 3 });
   return {
-    root, ability, page, storage, intervals, jsCalls, windowOps, pickerRequests, mainWindow,
+    root, ability, page, storage, intervals, jsCalls, windowOps, pickerRequests, mainWindow, bgOps, windowHandlers,
     cleanup: () => disk.rmSync(root, { recursive: true, force: true })
   };
 }
@@ -379,4 +386,122 @@ test('阶段2B：PC（2in1）解耦完整桌面能力、业务就绪校验与 wo
   await worker.terminate();
   assert.deepEqual(result.ok, { id: 'm42', text: '历史内容:t1' });
   assert.equal(result.errMsg, 'HISTORY_DENIED');
+});
+test('阶段3A：HostBackgroundTask 手机按需申请/回前台释放/异步竞态回滚，PC（2in1）不申请', async () => {
+  const calls = [];
+  let resolveStart = null;
+  const HostBackgroundTask = loadArkTs(
+    readHost('entry/src/main/ets/background/HostBackgroundTask.ets').replace('export class ', 'class '),
+    'HostBackgroundTask',
+    {
+      wantAgent: {
+        OperationType: { START_ABILITY: 2 },
+        WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 },
+        getWantAgent: async info => { calls.push(['wantAgent', info.wants[0].bundleName]); return { token: 'wa' }; }
+      },
+      backgroundTaskManager: {
+        BackgroundMode: { DATA_TRANSFER: 1 },
+        BackgroundTaskMode: { MODE_DATA_TRANSFER: 1 },
+        ContinuousTaskRequest: class { isModeSupported() { return true; } },
+        startBackgroundRunning: async (_ctx, mode) => {
+          calls.push(['start', mode]);
+          if (resolveStart) await new Promise(r => { resolveStart = r; });
+        },
+        stopBackgroundRunning: async () => { calls.push(['stop']); }
+      }
+    }
+  );
+  const ctx = { abilityInfo: { bundleName: 'io.github.flizzywine.dshtavern.host', name: 'EntryAbility' } };
+  const task = new HostBackgroundTask();
+  assert.equal(task.shouldKeepRunning('phone', true), true);
+  assert.equal(task.shouldKeepRunning('phone', false), false);
+  assert.equal(task.shouldKeepRunning('2in1', true), false, 'PC 2in1 不申请手机 DATA_TRANSFER 后台长时任务');
+
+  assert.equal(await task.acquire(ctx), true);
+  assert.equal(task.isActive(), true);
+  await task.release(ctx);
+  assert.equal(task.isActive(), false);
+  assert.deepEqual(calls.map(c => c[0]), ['wantAgent', 'start', 'stop']);
+
+  calls.length = 0;
+  let resumeStart;
+  resolveStart = true;
+  const HostBgRace = loadArkTs(
+    readHost('entry/src/main/ets/background/HostBackgroundTask.ets').replace('export class ', 'class '),
+    'HostBackgroundTask',
+    {
+      wantAgent: {
+        OperationType: { START_ABILITY: 2 },
+        WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 },
+        getWantAgent: async () => ({ token: 'wa' })
+      },
+      backgroundTaskManager: {
+        BackgroundMode: { DATA_TRANSFER: 1 },
+        BackgroundTaskMode: { MODE_DATA_TRANSFER: 1 },
+        ContinuousTaskRequest: class { isModeSupported() { return true; } },
+        startBackgroundRunning: async () => { calls.push('start'); await new Promise(r => { resumeStart = r; }); },
+        stopBackgroundRunning: async () => { calls.push('rollback-stop'); }
+      }
+    }
+  );
+  const race = new HostBgRace();
+  const pending = race.acquire(ctx);
+  await new Promise(r => setImmediate(r));
+  await race.release(ctx);
+  resumeStart();
+  assert.equal(await pending, false, '异步申请期间切回前台须立即回滚释放');
+  assert.equal(race.isActive(), false);
+  assert.deepEqual(calls, ['start', 'rollback-stop']);
+
+  const fPhone = createHostFixture({ deviceType: 'phone' });
+  const fPc = createHostFixture({ deviceType: '2in1' });
+  try {
+    fPhone.ability.onCreate({ parameters: {} });
+    fPhone.storage.set('harmonyHostRunning', true);
+    fPhone.ability.onBackground();
+    fPhone.ability.onForeground();
+    assert.deepEqual(fPhone.bgOps, ['acquire', 'release']);
+
+    fPc.ability.onCreate({ parameters: {} });
+    fPc.storage.set('harmonyHostRunning', true);
+    fPc.ability.onBackground();
+    assert.equal(fPc.bgOps.includes('acquire'), false, '2in1 切后台不触发手机 DATA_TRANSFER 申请');
+  } finally {
+    fPhone.cleanup();
+    fPc.cleanup();
+  }
+});
+
+test('阶段3B：PC（2in1）保存期间拦截关闭、端口占用错误码归一化与 ArkWeb 防误缩放', async () => {
+  const { normalizeBootError } = require('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs');
+  const err1 = normalizeBootError(Object.assign(new Error('listen EADDRINUSE 127.0.0.1:9230'), { code: 'EADDRINUSE' }), 9230);
+  assert.equal(err1.message, 'WEB_ORIGIN_PORT_9230_IN_USE');
+  assert.match(err1.message, /^[A-Z][A-Z0-9_]{0,80}$/, '错误码须满足安全摘要白名单格式');
+
+  const f = createHostFixture({ deviceType: '2in1' });
+  try {
+    f.ability.onCreate({ parameters: {} });
+    f.ability.onWindowStageCreate({
+      getMainWindowSync: () => f.mainWindow,
+      loadContent: (_, done) => done({ code: 0 })
+    });
+    const willClose = f.windowHandlers.get('windowWillClose');
+    assert.equal(typeof willClose, 'function', '2in1 注册 windowWillClose 保护回调');
+    assert.equal(await willClose(), false, '未在保存存档时允许正常关闭窗口');
+
+    f.storage.set('harmonyBackupActive', true);
+    assert.equal(await willClose(), true, '存档保存期间拦截误关窗口');
+    assert.match(f.storage.get('harmonyCloseGuardNotice'), /存档正在保存/);
+    f.page.onCloseGuardNotice();
+    assert.match(f.page.backupStatus, /存档正在保存/);
+    assert.equal(f.storage.get('harmonyCloseGuardNotice'), '');
+
+    assert.match(f.page.describeRuntimeError('WEB_ORIGIN_PORT_9230_IN_USE'), /端口被占用/);
+    assert.match(f.page.describeRuntimeError('STARTUP_TIMEOUT'), /180 秒/);
+    assert.match(f.page.describeRuntimeError('RUNTIME_INSTALL_SPACE_INSUFFICIENT'), /存储空间不足/);
+
+    const indexSource = readHost('entry/src/main/ets/pages/Index.ets');
+    assert.match(indexSource, /\.zoomAccess\(false\)/);
+    assert.match(indexSource, /\.overviewModeAccess\(false\)/);
+  } finally { f.cleanup(); }
 });

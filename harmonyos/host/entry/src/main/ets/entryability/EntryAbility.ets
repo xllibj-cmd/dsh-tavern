@@ -6,6 +6,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import BuildProfile from 'BuildProfile';
 import probe from 'libdsh_probe.so';
+import { HostBackgroundTask } from '../background/HostBackgroundTask';
 
 interface StartupMetrics {
   timing?: StartupTiming;
@@ -21,6 +22,7 @@ export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | undefined;
   private deviceType: string = 'phone';
   private freeWindowMode: boolean = false;
+  private readonly backgroundTask: HostBackgroundTask = new HostBackgroundTask();
 
   private resolveDeviceType(): string {
     try {
@@ -67,12 +69,20 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>('harmonyFreeWindowMode', this.freeWindowMode);
     this.updateSafeAreas();
   };
+  private onWindowWillClose = (): Promise<boolean> => {
+    if (AppStorage.get<boolean>('harmonyBackupActive') === true) {
+      AppStorage.setOrCreate<string>('harmonyCloseGuardNotice', '存档正在保存，请等待完成或先取消保存后再关闭窗口');
+      return Promise.resolve(true);
+    }
+    return Promise.resolve(false);
+  };
 
   private releaseWindowGeometry(): void {
     try { this.mainWindow?.off('avoidAreaChange', this.onAvoidAreaChanged); } catch (error) {}
     try { this.mainWindow?.off('windowSizeChange', this.onWindowSizeChanged); } catch (error) {}
     try { this.mainWindow?.off('freeWindowModeChange', this.onFreeWindowModeChanged); } catch (error) {}
     try { this.mainWindow?.off('windowStatusDidChange', this.onWindowStatusChanged); } catch (error) {}
+    try { this.mainWindow?.off('windowWillClose', this.onWindowWillClose); } catch (error) {}
   }
 
   private updateSafeAreas(): void {
@@ -102,6 +112,9 @@ export default class EntryAbility extends UIAbility {
     this.freeWindowMode = this.deviceType === '2in1';
     AppStorage.setOrCreate<string>('harmonyDeviceType', this.deviceType);
     AppStorage.setOrCreate<boolean>('harmonyFreeWindowMode', this.freeWindowMode);
+    AppStorage.setOrCreate<boolean>('harmonyHostRunning', false);
+    AppStorage.setOrCreate<boolean>('harmonyBackupActive', false);
+    AppStorage.setOrCreate<string>('harmonyCloseGuardNotice', '');
     AppStorage.setOrCreate<boolean>('harmonyKeyboardVisible', false);
     const startedAt = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
     AppStorage.setOrCreate<number>('harmonyAbilityStartedAt', startedAt);
@@ -193,6 +206,9 @@ export default class EntryAbility extends UIAbility {
     try { this.mainWindow.on('windowSizeChange', this.onWindowSizeChanged); } catch (error) {}
     try { this.mainWindow.on('freeWindowModeChange', this.onFreeWindowModeChanged); } catch (error) {}
     try { this.mainWindow.on('windowStatusDidChange', this.onWindowStatusChanged); } catch (error) {}
+    if (this.deviceType === '2in1') {
+      try { this.mainWindow.on('windowWillClose', this.onWindowWillClose); } catch (error) {}
+    }
     if (!this.freeWindowMode) {
       try {
         this.mainWindow.setWindowLayoutFullScreen(true).then(() => this.updateSafeAreas()).catch(() => this.updateSafeAreas());
@@ -227,17 +243,24 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     this.checkStartupDeadline();
     AppStorage.setOrCreate<boolean>('probeForeground', true);
+    void this.backgroundTask.release(this.context);
   }
 
   onBackground(): void {
     AppStorage.setOrCreate<boolean>('probeForeground', false);
+    const hostRunning = AppStorage.get<boolean>('harmonyHostRunning') === true;
+    if (this.backgroundTask.shouldKeepRunning(this.deviceType, hostRunning)) {
+      void this.backgroundTask.acquire(this.context);
+    }
   }
 
   onDestroy(): void {
     this.releaseWindowGeometry();
     this.mainWindow = undefined;
     if (this.watchdog !== -1) { clearTimeout(this.watchdog); }
-    // Runtime operations are consumed on a later cold start, never a hot restart.
+    void this.backgroundTask.release(this.context);
+    AppStorage.setOrCreate<boolean>('harmonyHostRunning', false);
+    AppStorage.setOrCreate<boolean>('harmonyBackupActive', false);
     AppStorage.setOrCreate<boolean>('probeForeground', false);
   }
 }

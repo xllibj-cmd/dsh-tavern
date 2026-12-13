@@ -76,6 +76,7 @@ function fixture({ corruptCopy = false, corruptAlways = false, debug = true, sel
     unlinkSync: disk.unlinkSync, rmdirSync: p => disk.rmSync(p, { recursive: true }), fsyncSync: disk.fsyncSync
   };
   const globals = {
+    HostBackgroundTask: class { shouldKeepRunning() { return false; } async acquire() { return false; } async release() {} },
     MobileSaveWriter: class { cancel() { calls.push(['backup-cancel']); } async save(origin, ticket, context, progress, mode) { calls.push(['backup-save',origin,ticket,mode]); progress('保存完成'); return 'saved'; } },
     Date: class extends Date { static now() { return wallTime; } },
     fs, hash: { async hash(p) { return digest(disk.readFileSync(p)).toUpperCase(); } },
