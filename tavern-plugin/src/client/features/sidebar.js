@@ -2320,7 +2320,7 @@
 						return h(React.Fragment, null, h(NewChatIcon, { size: 14 }), h("span", null, label));
 					})())
 				),
-				h("input", { ref: fileRef, type: "file", multiple: true, accept: TAVERN_CARD_FILE_ACCEPT, style: { display: "none" }, onChange: function (event) {
+				h("input", { ref: fileRef, type: "file", multiple: true, accept: TAVERN_CHARACTER_CARD_FILE_ACCEPT, style: { display: "none" }, onChange: function (event) {
 					const files = Array.from(event.target.files || []);
 					event.target.value = "";
 					void importPickedCards(files);

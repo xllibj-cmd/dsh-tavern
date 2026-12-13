@@ -12,6 +12,7 @@ import { coverImageAsPng } from '../tavern-plugin/lib/domain/card-cover-image.js
 import { createTemplateHistoryWorkerChannel } from '../tavern-plugin/lib/domain/template-history-pipe.js';
 import { createServerTemplateRuntime } from '../tavern-plugin/lib/domain/server-template-runtime.js';
 import { createJitlessXxhashWebAssembly } from '../tavern-plugin/lib/domain/jitless-xxhash.js';
+import { cardFileAccept } from '../tavern-plugin/lib/domain/card-file-formats.js';
 
 const require = createRequire(import.meta.url);
 const hostRoot = new URL('../harmonyos/host/', import.meta.url);
@@ -180,6 +181,22 @@ test('v3.6 鸿蒙引导层、清单、原生壳安全区与自由窗口/多格�
   assert.equal(pickerRequests[1].fileSuffixFilters, undefined);
   assert.equal(pickerRequests[1].maxSelectNumber, 20);
   assert.deepEqual(received[1], ['file://novel.epub']);
+
+  // 鸿蒙文件选择器放行的后缀与网页 accept（card-file-formats.js）一致：导入人物卡含卡片 ZIP，更新人物卡不含。
+  const pickWith = async accept => {
+    await page.chooseImport({
+      fileSelector: { getAcceptType: () => accept.split(','), getMode: () => 1 },
+      result: { handleFileList: uris => received.push(uris) }
+    });
+    return Array.from(pickerRequests.at(-1).fileSuffixFilters);
+  };
+  const importFilters = await pickWith(cardFileAccept());
+  assert.equal(importFilters.length, 1);
+  assert.equal(importFilters[0].split('|')[0], '人物卡');
+  assert.deepEqual(importFilters[0].split('|')[1].split(',').sort(), cardFileAccept().split(',').filter(token => token.startsWith('.')).sort());
+  assert.deepEqual(await pickWith(cardFileAccept(['card', 'archive'])), ['人物卡|.json,.png,.charx,.dshcard']);
+  // 只放行 accept 里声明过的后缀，不再多放行 .jsonl。
+  assert.deepEqual(await pickWith('.json,.png'), ['角色卡或世界书|.json,.png']);
 
   assert.equal(page.interceptHostNavigation('about:blank', true), true);
   assert.equal(page.interceptHostNavigation('about:blank', false), false);

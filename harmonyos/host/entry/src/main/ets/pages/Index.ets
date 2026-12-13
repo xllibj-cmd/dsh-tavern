@@ -306,13 +306,15 @@ struct Index {
       } else if (wantsSave && !wantsJson && !wantsPng) {
         suffixFilters.push(wantsZip ? 'DSH存档|.dshsave,.zip' : 'DSH可恢复存档|.dshsave');
       } else if ((wantsCardArchive || wantsCharx) && (wantsJson || wantsPng)) {
-        suffixFilters.push('人物卡|.json,.png,.charx,.dshcard');
+        // 与网页的 accept 保持一致：声明了 ZIP 的入口（导入人物卡）才放行 .zip，更新人物卡不放行。
+        suffixFilters.push(wantsZip ? '人物卡|.json,.png,.charx,.dshcard,.zip' : '人物卡|.json,.png,.charx,.dshcard');
       } else if (wantsCardArchive && !wantsJson && !wantsPng) {
         suffixFilters.push('DSH人物卡包|.dshcard');
       } else if (wantsCharx && !wantsJson && !wantsPng) {
         suffixFilters.push('CHARX 人物卡|.charx');
       } else if (wantsJson && wantsPng) {
-        suffixFilters.push('角色卡或世界书|.json,.jsonl,.png');
+        // 只放行 accept 里声明过的后缀。
+        suffixFilters.push('角色卡或世界书|.json,.png');
       } else if (wantsJson) {
         suffixFilters.push('JSON 数据或记录|.json,.jsonl');
       } else if (wantsZip) {

@@ -2,9 +2,10 @@ import { lstat, readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 
 import { MAX_CARD_JSON_BYTES, MAX_CARD_PNG_BYTES, readCardDocument } from './card-assets.js'
+import { CARD_FILE_FORMATS } from './card-file-formats.js'
 import { renderPngThumbnail } from './png-thumbnail.js'
 
-const CARD_EXTENSIONS = new Set(['.json', '.png', '.charx', '.dshcard', '.zip'])
+const CARD_EXTENSIONS = new Set(CARD_FILE_FORMATS.map(format => format.extension))
 // Read from disk where they are, never loaded whole: no size limit (the phone's free space is the limit).
 const CARD_ARCHIVE_EXTENSIONS = new Set(['.charx', '.dshcard', '.zip'])
 const MAX_THUMBNAIL_SOURCE_BYTES = 32 * 1024 * 1024

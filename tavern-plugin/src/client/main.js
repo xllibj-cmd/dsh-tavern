@@ -54,6 +54,7 @@ window.__ModuleLoader__.load({
 
 		// @include foreground.js
 		// @include-domain mvu-visibility.js
+		// @include-domain card-file-formats.js
 		// @include tab-icons.js
 		// @include settings-nav-icons.js
 		// @include variable-bindings.cjs
@@ -287,6 +288,25 @@ window.__ModuleLoader__.load({
 		// .charx however the accept list names them, since the system knows no type for them.
 		// The import checks the format and says what it accepts.
 		const TAVERN_CARD_FILE_ACCEPT = undefined;
+
+		// A picker filters by extension only where that is reliable. macOS file dialogs grey out .dshcard
+		// and .charx however the accept list names them, and touch devices (Android's storage framework,
+		// iOS) filter by MIME type, which those extensions do not have. There the picker stays unfiltered
+		// and the import says what it accepts. The HarmonyOS host hands the extensions to the system
+		// picker unchanged, so there the list is exact.
+		function cardFileAcceptFor(view, kinds) {
+			const nav = view && view.navigator;
+			if (!nav) return "";
+			if (view.__DSH_HARMONY_BOOT_ID__) return cardFileAccept(kinds);
+			const apple = /Mac|iPhone|iPad|iPod/.test(String(nav.platform || ""))
+				|| /^(macOS|iOS)$/.test(String((nav.userAgentData && nav.userAgentData.platform) || ""));
+			const touch = (Number(nav.maxTouchPoints) || 0) > 0
+				|| Boolean(view.matchMedia && view.matchMedia("(pointer: coarse)").matches);
+			return apple || touch ? "" : cardFileAccept(kinds);
+		}
+		// 「导入人物卡」 lists every format card-file-formats.js supports; 「更新人物卡」 takes no card ZIP.
+		const TAVERN_CHARACTER_CARD_FILE_ACCEPT = cardFileAcceptFor(globalThis);
+		const TAVERN_CARD_UPDATE_FILE_ACCEPT = cardFileAcceptFor(globalThis, ["card", "archive"]);
 
 		function parseCardFile(file) {
 			const name = String(file.name || "");

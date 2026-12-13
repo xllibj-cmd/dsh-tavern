@@ -180,7 +180,7 @@ function useTavernCardUpdate({ call, onChanged }) {
             call('getCard', { path: target }).then(reply => tavernCardUpdateMetadata(reply.card), () => ({ name, version: '' }))
                 .then(current => setState(value => value && value.target === target ? { ...value, current: { ...current, cover } } : value));
         },
-        input: h('input', { ref: picker, type: 'file', accept: '.json,.png,.charx,.dshcard', style: { display: 'none' }, onChange: event => {
+        input: h('input', { ref: picker, type: 'file', accept: TAVERN_CARD_UPDATE_FILE_ACCEPT, style: { display: 'none' }, onChange: event => {
             const file = event.target.files?.[0]; event.target.value = '';
             if (file && latest.current) void choose(file);
         } }),

@@ -135,8 +135,11 @@ export async function readCardDocument(file, name) {
   if ((await stat(file)).size > limit) throw tooLarge()
   const bytes = await readFile(file)
   if (bytes.length > limit) throw tooLarge()
+  // A ZIP signature: a card bundle or an asset pack whose name ends in .png or .json.
+  if (bytes.length >= 4 && bytes.readUInt32BE(0) === 0x504b0304) {
+    throw new Error(json ? '这是人物卡包或 ZIP，不是 JSON 数据。请把后缀改回 .dshcard、.charx 或 .zip 后重新导入' : '这是卡 ZIP，请用「导入卡 ZIP」打开')
+  }
   if (json) return { kind: 'text', name, text: bytes.toString('utf8').replace(/^\uFEFF/, '') }
-  if (bytes.length >= 4 && bytes.readUInt32BE(0) === 0x504b0304) throw new Error('这是卡 ZIP，请用「导入卡 ZIP」打开')
   return pngCardPayload(bytes, name, {}, { rawBytes: true })
 }
 

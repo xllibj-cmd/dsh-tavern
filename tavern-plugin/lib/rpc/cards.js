@@ -2,6 +2,7 @@ import { waitForWritableSession } from '../domain/agent-readiness.js'
 import { normalizeResourcePath } from '../domain/file-resources.js'
 import { readCardDocument } from '../domain/card-assets.js'
 import { cardArchiveExtension } from '../domain/card-archive.js'
+import { cardFileFormat, describeCardFileFormats } from '../domain/card-file-formats.js'
 import { readFile, rm } from 'node:fs/promises'
 import { isCardArchiveUpload } from '../domain/uploads.js'
 import { encryptCardArchiveFile, isCardPasswordError } from '../domain/card-encryption.js'
@@ -135,23 +136,26 @@ export function createCardHandlers(deps) {
         const packDecisions = args?.packDecisions ?? {}
         if (!packDecisions || typeof packDecisions !== 'object' || Array.isArray(packDecisions) || Object.values(packDecisions).some(value => typeof value !== 'string')) throw new Error('素材包的更新方式无效')
         if (/\.(dshcard|charx)\.png$/i.test(name)) throw new Error('卡包请使用 .dshcard 文件')
-        const nativeName = /\.(png|json|charx|dshcard)$/i.test(name)
+        // The extension picks the import path (card-file-formats.js): a single-file card and a card
+        // bundle go straight in; a card ZIP or any other extension counts only when the ZIP holds card.json.
+        let kind = cardFileFormat(name)?.kind ?? ''
+        const nativeName = kind === 'card' || kind === 'archive'
         const pluginImporter = !nativeName && await pluginApi?.cardImporterFor?.(name)
         if (!nativeName && !pluginImporter) {
           const extension = await cardArchiveExtension(upload.file)
-          if (extension) name = name.replace(/\.[^./\\]+$/, '') + extension
+          if (extension) { name = name.replace(/\.[^./\\]+$/, '') + extension; kind = 'archive' }
         }
-        if (/\.(png|json)$/i.test(name) || !/\.[^./\\]+$/.test(name)) {
+        if (kind === 'card' || !/\.[^./\\]+$/.test(name)) {
           const payload = await readCardDocument(upload.file, name)
           return { card: args?.replacePath ? await replaceCard(args.replacePath, { payload }) : await importCard(payload) }
         }
         if (args?.replacePath) {
-          if (/\.(charx|dshcard)$/i.test(name)) return { card: await replaceCard(args.replacePath, { file: upload.file, name, password: args.password, packDecisions, acceptMissingPacks: args.acceptMissingPacks === true, acceptScripts: args.acceptScripts === true, previewed: args.previewed === true }) }
+          if (kind === 'archive') return { card: await replaceCard(args.replacePath, { file: upload.file, name, password: args.password, packDecisions, acceptMissingPacks: args.acceptMissingPacks === true, acceptScripts: args.acceptScripts === true, previewed: args.previewed === true }) }
           throw new Error('更新支持 PNG、JSON、CHARX 和 DSHCARD 人物卡')
         }
-        if (/\.(charx|dshcard)$/i.test(name)) return { card: await importCardArchiveFile(upload.file, name, { password: args?.password, packDecisions, acceptMissingPacks: args?.acceptMissingPacks === true, acceptScripts: args?.acceptScripts === true, previewed: args?.previewed === true }) }
+        if (kind === 'archive') return { card: await importCardArchiveFile(upload.file, name, { password: args?.password, packDecisions, acceptMissingPacks: args?.acceptMissingPacks === true, acceptScripts: args?.acceptScripts === true, previewed: args?.previewed === true }) }
         if (pluginImporter) return { card: await importPluginCardFile(upload.file, name) }
-        throw new Error('无法识别的人物卡文件（需要 PNG、JSON、CHARX、DSH 人物卡 .dshcard，或装上能导入这种文件的插件）')
+        throw new Error('无法识别的人物卡文件（需要 ' + describeCardFileFormats() + '，或装上能导入这种文件的插件）')
       }
       catch (error) { keepForPasswordRetry = isCardPasswordError(error); throw error }
       finally { if (!keepForPasswordRetry) { await discardCardArchivePreview(upload.file); await upload.remove() } }
