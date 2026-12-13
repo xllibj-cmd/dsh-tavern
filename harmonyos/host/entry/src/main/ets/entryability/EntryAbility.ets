@@ -93,6 +93,8 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate<number>('harmonySafeBottomPx', 0);
       AppStorage.setOrCreate<number>('harmonySafeLeftPx', 0);
       AppStorage.setOrCreate<number>('harmonySafeRightPx', 0);
+      AppStorage.setOrCreate<number>('harmonySideSystemLeftPx', 0);
+      AppStorage.setOrCreate<number>('harmonySideSystemRightPx', 0);
       return;
     }
     try {
@@ -104,6 +106,11 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate<number>('harmonySafeBottomPx', Math.max(system.bottomRect.height, cutout.bottomRect.height, navigation.bottomRect.height));
       AppStorage.setOrCreate<number>('harmonySafeLeftPx', Math.max(system.leftRect.width, cutout.leftRect.width, navigation.leftRect.width));
       AppStorage.setOrCreate<number>('harmonySafeRightPx', Math.max(system.rightRect.width, cutout.rightRect.width, navigation.rightRect.width));
+      // The page body avoids only system bars and the navigation indicator on the sides. A phone rotated to
+      // landscape moves the cutout to a side: reserving a whole column for it leaves a blank strip there.
+      // harmonySafeLeftPx/RightPx above still include the cutout for the native panel.
+      AppStorage.setOrCreate<number>('harmonySideSystemLeftPx', Math.max(system.leftRect.width, navigation.leftRect.width));
+      AppStorage.setOrCreate<number>('harmonySideSystemRightPx', Math.max(system.rightRect.width, navigation.rightRect.width));
     } catch (error) {}
   }
 

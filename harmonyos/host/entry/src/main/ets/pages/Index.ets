@@ -105,6 +105,8 @@ struct Index {
   @StorageLink('harmonySafeBottomPx') @Watch('refreshSafeInsets') safeBottomPx: number = 0;
   @StorageLink('harmonySafeLeftPx') @Watch('refreshSafeInsets') safeLeftPx: number = 0;
   @StorageLink('harmonySafeRightPx') @Watch('refreshSafeInsets') safeRightPx: number = 0;
+  @StorageLink('harmonySideSystemLeftPx') @Watch('refreshSafeInsets') sideSystemLeftPx: number = 0;
+  @StorageLink('harmonySideSystemRightPx') @Watch('refreshSafeInsets') sideSystemRightPx: number = 0;
   private nativeStatusAutoCollapsed: boolean = false;
   @State nativeVersions: NativeVersions = {};
   @State runtimeInstall: RuntimeInstallSummary = {};
@@ -477,8 +479,10 @@ struct Index {
     const normalizedDevice = device === '2in1' || device === 'tablet' ? device : 'phone';
     const isFree = AppStorage.get<boolean>('harmonyFreeWindowMode') === true || this.freeWindowMode;
     const edgeToEdge = !isFree ? 'true' : 'false';
-    const values = isFree ? [0, 0, 0, 0] : [this.safeTop, this.safeBottom, this.safeLeft, this.safeRight]
-      .map(value => Number.isFinite(value) && value >= 0 ? Math.min(value, 1000) : 0);
+    // Left and right carry system bars only: a side cutout must not push the whole page inward (blank strip in landscape).
+    const values = isFree ? [0, 0, 0, 0]
+      : [this.safeTop, this.safeBottom, this.getUIContext().px2vp(this.sideSystemLeftPx), this.getUIContext().px2vp(this.sideSystemRightPx)]
+        .map(value => Number.isFinite(value) && value >= 0 ? Math.min(value, 1000) : 0);
     const gesture = isFree ? 0 : (this.gestureBottomPx >= 0 ? Math.min(values[1], this.getUIContext().px2vp(this.gestureBottomPx)) : values[1]);
     const gestureValue = Number.isFinite(gesture) && gesture >= 0 ? gesture : values[1];
     const keyboard = this.keyboardVisible ? 'shown' : 'hidden';
@@ -511,6 +515,7 @@ struct Index {
     if (!this.themeActive || this.entryOrigin === '' || this.entryUrl === '') { return; }
     // Fixed layout measurement: no text, DOM markup, URL, or user data crosses the bridge.
     const script = `(() => {
+      const px = value => { const n = parseFloat(value); return Number.isFinite(n) ? Math.round(n) : 0; };
       const box = selector => {
         const el = document.querySelector(selector);
         if (!el) return -1;
@@ -520,25 +525,51 @@ struct Index {
       const viewport = window.visualViewport;
       const root = getComputedStyle(document.documentElement);
       const seat = document.querySelector('[data-composer-seat]');
+      const frame = document.querySelector('.pI_x6G_frame, [data-mobile-nav="frame"], [data-slot="root"] > [class*="_frame"]');
+      const center = document.querySelector('[class*="_centerCol"]');
+      const frameRect = frame ? frame.getBoundingClientRect() : null;
+      const centerRect = center ? center.getBoundingClientRect() : null;
+      const width = document.documentElement.clientWidth || window.innerWidth;
+      let envLeft = 0, envRight = 0, envBottom = 0;
+      if (document.body) {
+        const probe = document.createElement('div');
+        probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px);padding-bottom:env(safe-area-inset-bottom,0px)';
+        document.body.appendChild(probe);
+        const style = getComputedStyle(probe);
+        envLeft = px(style.paddingLeft); envRight = px(style.paddingRight); envBottom = px(style.paddingBottom);
+        probe.remove();
+      }
+      const keyboard = document.documentElement.getAttribute('data-dsh-host-keyboard');
       return [
         Math.round(window.innerHeight), Math.round(viewport ? viewport.height + viewport.offsetTop : window.innerHeight),
-        Math.round(parseFloat(root.getPropertyValue('--dsh-host-gesture-bottom')) || 0),
+        px(root.getPropertyValue('--dsh-host-gesture-bottom')),
         box('.pI_x6G_frame, [data-slot="root"] > [class*="_frame"]'), box('[data-phase="active"]'), box('[data-conversation-scroll]'),
         box('[data-composer-seat]'), box('[data-composer-card]'), box('[data-composer-stats]'),
-        Math.round(parseFloat(root.getPropertyValue('--dsh-keyboard-inset')) || 0),
-        seat ? Math.round(parseFloat(getComputedStyle(seat).paddingBottom) || 0) : -1
+        px(root.getPropertyValue('--dsh-keyboard-inset')),
+        seat ? px(getComputedStyle(seat).paddingBottom) : -1,
+        frame ? px(getComputedStyle(frame).paddingBottom) : -1,
+        keyboard === 'shown' ? 1 : keyboard === 'hidden' ? 0 : -1,
+        Math.round(width), Math.round(viewport ? viewport.width + viewport.offsetLeft : width),
+        frameRect && frameRect.width > 0 ? Math.round(frameRect.left) : -1,
+        frameRect && frameRect.width > 0 ? Math.round(width - frameRect.right) : -1,
+        centerRect && centerRect.width > 0 ? Math.round(centerRect.left) : -1,
+        centerRect ? Math.round(centerRect.width) : -1,
+        px(root.getPropertyValue('--dsh-host-safe-left')), px(root.getPropertyValue('--dsh-host-safe-right')),
+        envLeft, envRight, envBottom
       ];
     })()`;
     try {
       const raw = await this.controller.runJavaScript(script);
       const values = JSON.parse(raw) as number[];
-      if (!Array.isArray(values) || values.length !== 11 ||
+      if (!Array.isArray(values) || values.length !== 24 ||
         !values.every(value => Number.isInteger(value) && value >= -1 && value <= 20000)) {
         this.bottomLayoutReport = '布局尚未就绪';
         return;
       }
-      this.bottomLayoutReport = '窗口／可视区／手势区／外框／对话／滚动区／底栏／输入框／统计栏：' + values.slice(0, 9).join(' / ')
-        + '；键盘垫高／底栏下边距：' + values.slice(9).join(' / ');
+      const keyboardText = values[12] === 1 ? 'shown' : values[12] === 0 ? 'hidden' : '?';
+      this.bottomLayoutReport = '底栏 窗口／可视区／手势区／外框／对话／滚动区／底栏／输入框／统计栏：' + values.slice(0, 9).join(' / ')
+        + '\n键盘垫高／底栏下边距／外框下边距／键盘：' + values.slice(9, 12).join(' / ') + ' / ' + keyboardText
+        + '\n横向 窗口宽／可视区宽／外框左／外框右／中心列左／中心列宽／宿主左／宿主右／环境左／环境右／环境底：' + values.slice(13).join(' / ');
     } catch (error) { this.bottomLayoutReport = '布局测量未完成'; }
   }
 

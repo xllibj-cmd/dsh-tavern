@@ -199,15 +199,32 @@ test('v3.6 鸿蒙引导层、清单、原生壳安全区与自由窗口/多格�
   // 只放行 accept 里声明过的后缀，不再多放行 .jsonl。
   assert.deepEqual(await pickWith('.json,.png'), ['角色卡或世界书|.json,.png']);
 
-  // 「测量对话底栏」多读出键盘垫高与底栏下边距，真机上据此判断底部留白的来源。
-  const dom = new JSDOM('<!doctype html><div data-composer-seat style="height: 40px; padding-bottom: 6px"></div>', { url: 'http://127.0.0.1:9230/', runScripts: 'outside-only' });
-  dom.window.document.documentElement.style.setProperty('--dsh-keyboard-inset', '12px');
+  // 「测量对话底栏」读出键盘态与横向留白，真机上据此判断空白来自手势区、挖孔还是别处。
+  const dom = new JSDOM(`<!doctype html><html data-dsh-host-keyboard="shown"><body>
+    <div class="pI_x6G_frame" style="width: 390px; padding-bottom: 28px"><div class="pI_x6G_centerCol" style="width: 370px"></div></div>
+    <div data-composer-seat style="height: 40px; padding-bottom: 6px"></div></body></html>`, { url: 'http://127.0.0.1:9230/', runScripts: 'outside-only' });
+  const pageRoot = dom.window.document.documentElement;
+  pageRoot.style.setProperty('--dsh-keyboard-inset', '12px');
+  pageRoot.style.setProperty('--dsh-host-safe-left', '12px');
   page.entryUrl = 'http://127.0.0.1:9230/';
   page.themeActive = true;
   page.controller = { runJavaScript: async script => JSON.stringify(dom.window.eval(script)) };
   await page.measureBottomLayout();
-  assert.match(page.bottomLayoutReport, /^窗口／可视区／手势区／外框／对话／滚动区／底栏／输入框／统计栏：-?\d+( \/ -?\d+){8}；键盘垫高／底栏下边距：12 \/ 6$/);
+  assert.match(page.bottomLayoutReport, /^底栏 窗口／可视区／手势区／外框／对话／滚动区／底栏／输入框／统计栏：-?\d+( \/ -?\d+){8}\n键盘垫高／底栏下边距／外框下边距／键盘：12 \/ 6 \/ 28 \/ shown\n横向 窗口宽／可视区宽／外框左／外框右／中心列左／中心列宽／宿主左／宿主右／环境左／环境右／环境底：-?\d+ \/ -?\d+ \/ -1 \/ -1 \/ -1 \/ 0 \/ 12 \/ 0 \/ 0 \/ 0 \/ 0$/);
   dom.window.close();
+
+  // 横屏时左右只下发系统栏与导航条：侧边挖孔不把整页往里推。
+  const insetScripts = [];
+  page.safeTop = 40;
+  page.safeBottom = 0;
+  page.safeLeft = 40;
+  page.safeRight = 40;
+  page.sideSystemLeftPx = 6;
+  page.sideSystemRightPx = 0;
+  page.lastInsetsSignature = '';
+  page.controller = { runJavaScript: async script => { insetScripts.push(script); return 'null'; } };
+  page.publishSafeInsets(true);
+  assert.match(insetScripts[0], /const values = \[40,0,6,0\];/);
 
   assert.equal(page.interceptHostNavigation('about:blank', true), true);
   assert.equal(page.interceptHostNavigation('about:blank', false), false);
@@ -392,4 +409,40 @@ test('v3.6 鸿蒙沉浸式底部安全区只垫一次；窄窗口输入卡片居
   // 窄窗口下宿主 InputBar 根节点被拍平成 display: contents，卡片靠 align-self 居中，否则贴到列的左缘。
   assert.match(tavernCss, /\[data-composer-seat\]:has\(\.dsh-tavern-dock-actions, \.dsh-tavern-mobile-dock-toggle\) \[data-slot="conversation\.composer\.bar"\] > :has\(> \[data-composer-card\]\) \{ display: contents; \}/);
   assert.match(tavernCss, /\[data-composer-seat\]:has\(\.dsh-tavern-dock-actions, \.dsh-tavern-mobile-dock-toggle\) \[data-composer-card\] \{ order: 4; align-self: center; \}/);
+});
+test('v3.6 鸿蒙横屏与键盘态：页面主体不为侧边挖孔整列让位，键盘弹出后外框不再垫手势区', () => {
+  const stored = new Map();
+  const areas = {
+    0: { topRect: { height: 112 }, bottomRect: { height: 0 }, leftRect: { width: 0 }, rightRect: { width: 0 } },
+    1: { topRect: { height: 0 }, bottomRect: { height: 0 }, leftRect: { width: 40 }, rightRect: { width: 0 } },
+    4: { topRect: { height: 0 }, bottomRect: { height: 28 }, leftRect: { width: 6 }, rightRect: { width: 0 } }
+  };
+  const Ability = loadArkTs(readHost('entry/src/main/ets/entryability/EntryAbility.ets'), 'EntryAbility', {
+    UIAbility: class {}, HostBackgroundTask: class {}, probe: {}, fs: {}, hilog: { warn() {}, error() {} },
+    window: { AvoidAreaType: { TYPE_SYSTEM: 0, TYPE_CUTOUT: 1, TYPE_KEYBOARD: 3, TYPE_NAVIGATION_INDICATOR: 4 } },
+    AppStorage: { setOrCreate: (key, value) => stored.set(key, value), get: key => stored.get(key) },
+    console
+  });
+  const ability = new Ability();
+  ability.mainWindow = { getWindowAvoidArea: type => areas[type] };
+  ability.freeWindowMode = false;
+  ability.updateSafeAreas();
+  assert.equal(stored.get('harmonySafeLeftPx'), 40);
+  assert.equal(stored.get('harmonySideSystemLeftPx'), 6);
+  assert.equal(stored.get('harmonySideSystemRightPx'), 0);
+  assert.equal(stored.get('harmonySafeTopPx'), 112);
+  assert.equal(stored.get('harmonyGestureBottomPx'), 28);
+  ability.freeWindowMode = true;
+  ability.updateSafeAreas();
+  assert.equal(stored.get('harmonySideSystemLeftPx'), 0);
+  assert.equal(stored.get('harmonySideSystemRightPx'), 0);
+
+  const tavernCss = disk.readFileSync(new URL('../tavern-plugin/lib/client-assets/tavern.css', import.meta.url), 'utf8');
+  const frameSelector = ':is\\(\\.pI_x6G_frame, \\[data-mobile-nav="frame"\\], \\[data-slot="root"\\] > \\[class\\*="_frame"\\]\\)';
+  const gestureRule = new RegExp(':root\\[data-dsh-host-edge-to-edge="true"\\] ' + frameSelector + ':has\\(\\[data-phase="active"\\] \\[data-composer-seat\\]\\) \\{[^}]*\\}').exec(tavernCss);
+  assert.ok(gestureRule, '缺少鸿蒙外框的手势区规则');
+  const keyboardRule = new RegExp(':root\\[data-dsh-host-edge-to-edge="true"\\]\\[data-dsh-host-keyboard="shown"\\] ' + frameSelector + ' \\{[^}]*\\}').exec(tavernCss);
+  assert.ok(keyboardRule, '缺少鸿蒙键盘弹出时的外框规则');
+  assert.match(keyboardRule[0], /padding-bottom: 0px !important;/);
+  assert.ok(tavernCss.indexOf(keyboardRule[0]) > tavernCss.indexOf(gestureRule[0]), '键盘规则必须排在手势区规则之后');
 });

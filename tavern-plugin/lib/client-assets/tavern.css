@@ -6964,3 +6964,9 @@ body :is(.ap-ui.dsh-card-detail, .dsh-tavern-resource-row) button.dsh-tavern-car
   padding-bottom: var(--dsh-keyboard-inset, 0px);
 }
 
+/* 输入法弹出后布局视口已缩到键盘上沿，手势区被键盘盖住：外框不再为它垫底，
+   否则输入卡片与键盘之间隔着整整一条手势区的高度。 */
+:root[data-dsh-host-edge-to-edge="true"][data-dsh-host-keyboard="shown"] :is(.pI_x6G_frame, [data-mobile-nav="frame"], [data-slot="root"] > [class*="_frame"]) {
+  padding-bottom: 0px !important;
+}
+
