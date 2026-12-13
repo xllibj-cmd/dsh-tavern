@@ -2,6 +2,52 @@ window.__ModuleLoader__.load({
   id: 'dsh-harmony-host-readiness',
   factory(require) {
     const React = require('react');
+    function openHarmonyExternalUrl(rawUrl) {
+      if (typeof rawUrl !== 'string') return false;
+      const trimmed = rawUrl.trim();
+      if (!/^https:\/\//i.test(trimmed) || trimmed.length > 4096) return false;
+      try {
+        window.location.assign('/__harmony_host__/open-external?url=' + encodeURIComponent(trimmed));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    function installHarmonyPopupBridge() {
+      if (typeof window === 'undefined' || !globalThis.__DSH_HARMONY_BOOT_ID__) return;
+      if (window.__dshHarmonyPopupBridgeInstalled) return;
+      window.__dshHarmonyPopupBridgeInstalled = true;
+      const originalOpen = typeof window.open === 'function' ? window.open.bind(window) : null;
+      window.open = function harmonyOpen(url, target, features) {
+        const text = url == null ? '' : String(url).trim();
+        if (text === '' || text === 'about:blank') {
+          const proxy = {
+            closed: false,
+            opener: null,
+            close() { proxy.closed = true; },
+            focus() {},
+            location: {
+              href: 'about:blank',
+              replace(nextUrl) {
+                if (proxy.closed) return;
+                proxy.location.href = String(nextUrl || '');
+                openHarmonyExternalUrl(proxy.location.href);
+              },
+              assign(nextUrl) {
+                proxy.location.replace(nextUrl);
+              }
+            }
+          };
+          return proxy;
+        }
+        if (/^https:\/\//i.test(text)) {
+          openHarmonyExternalUrl(text);
+          return null;
+        }
+        return originalOpen ? originalOpen(url, target, features) : null;
+      };
+    }
+    installHarmonyPopupBridge();
     return {
       inject: ['connection', 'layout', 'slots'],
       apply(ctx) {

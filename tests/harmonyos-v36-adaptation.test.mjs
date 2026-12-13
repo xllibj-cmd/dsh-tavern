@@ -145,6 +145,7 @@ test('v3.6 鸿蒙引导层、清单、原生壳安全区与自由窗口/多格�
   assert.equal(mod.module.abilities[0].minWindowHeight, 560);
 
   const pickerRequests = [];
+  const openedLinks = [];
   const Page = loadArkTs(readHost('entry/src/main/ets/pages/Index.ets'), 'Index', {
     MobileSaveWriter: class { cancel() {} async save() { return 'saved'; } },
     AppStorage: { get: () => '2in1', setOrCreate() {} },
@@ -154,7 +155,14 @@ test('v3.6 鸿蒙引导层、清单、原生壳安全区与自由窗口/多格�
     console
   });
   const page = new Page();
-  page.getUIContext = () => ({ getHostContext: () => ({ filesDir: tmpdir() }), px2vp: px => px });
+  page.getUIContext = () => ({
+    getHostContext: () => ({
+      filesDir: tmpdir(),
+      openLink: async (link, opts) => { openedLinks.push({ link, opts }); }
+    }),
+    px2vp: px => px
+  });
+  page.entryOrigin = 'http://127.0.0.1:9230';
   const received = [];
   await page.chooseImport({
     fileSelector: { getAcceptType: () => ['.txt', '.md', '.epub'], getMode: () => 1 },
@@ -163,6 +171,27 @@ test('v3.6 鸿蒙引导层、清单、原生壳安全区与自由窗口/多格�
   assert.deepEqual(Array.from(pickerRequests[0].fileSuffixFilters), ['剧本与文本素材|.txt,.md,.epub']);
   assert.equal(pickerRequests[0].maxSelectNumber, 20);
   assert.deepEqual(received[0], ['file://novel.epub']);
+
+  await page.chooseImport({
+    fileSelector: { getAcceptType: () => [], getMode: () => 1 },
+    result: { handleFileList: uris => received.push(uris) }
+  });
+  assert.equal(pickerRequests[1].fileSuffixFilters, undefined);
+  assert.equal(pickerRequests[1].maxSelectNumber, 20);
+  assert.deepEqual(received[1], ['file://novel.epub']);
+
+  assert.equal(page.interceptHostNavigation('about:blank', true), true);
+  assert.equal(page.interceptHostNavigation('about:blank', false), false);
+  assert.equal(
+    page.interceptHostNavigation('http://127.0.0.1:9230/__harmony_host__/open-external?url=' + encodeURIComponent('https://chat.deepseek.com/oauth'), true),
+    true
+  );
+  assert.equal(openedLinks[0]?.link, 'https://chat.deepseek.com/oauth');
+
+  const patchYml = disk.readFileSync(new URL('../tavern-plugin/cordis.patch.yml', import.meta.url), 'utf8');
+  assert.match(patchYml, /tool-bash[\s\S]{0,160}DSH_TAVERN_RUNTIME_HOST/);
+  const clientMain = disk.readFileSync(new URL('../tavern-plugin/src/client/main.js', import.meta.url), 'utf8');
+  assert.match(clientMain, /if\s*\(globalThis\.__DSH_HARMONY_BOOT_ID__\)\s*\{\s*props\.inputRef\.current\?\.click\(\);\s*return;\s*\}/);
 });
 test('v3.6 仓库外工作区 bundle 薄标记与虚拟符号链接重定向（含 CJS/ESM 与相对 patch 改写）', async () => {
   const boot = require('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs');

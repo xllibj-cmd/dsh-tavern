@@ -183,9 +183,11 @@
 
           # 卡片工作台需要可写的跨平台原语；0.2.0 把它们放在 preset plane，
           # 而不是在 host plane 重新启用。
+          # 鸿蒙宿主（DSH_TAVERN_RUNTIME_HOST）没有 shell：preset 内的行不受 host plane 的
+          # disabled patch 约束，留着会让整个酒馆预设被判为 waiting for shell, shellEnv。
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
+            disabled: !!js process.platform === 'win32' || Boolean(process.env.DSH_TAVERN_RUNTIME_HOST)
           - id: tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: !!js process.platform !== 'win32'

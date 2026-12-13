@@ -277,7 +277,9 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
       if (!context) { finish([]); return; }
-      const accepted = event.fileSelector.getAcceptType().map(value => value.toLowerCase());
+      const accepted = event.fileSelector.getAcceptType()
+        .map(value => value.trim().toLowerCase())
+        .filter(value => value !== '' && value !== '*/*');
       const wantsJson = accepted.some(value => value === '.json' || value === '.jsonl' || value === 'application/json');
       const wantsPng = accepted.some(value => value === '.png' || value === 'image/png');
       const wantsCommonImage = accepted.some(value => value === 'image/*' || value === '.jpg' || value === '.jpeg'
@@ -288,6 +290,7 @@ struct Index {
       const wantsVideo = accepted.some(value => value === 'video/*' || value === '.mp4' || value === '.webm' || value.startsWith('video/'));
       const wantsFont = accepted.some(value => value === '.ttf' || value === '.otf' || value === '.woff' || value === '.woff2');
       const wantsSave = accepted.some(value => value === '.dshsave');
+      const wantsTransfer = accepted.some(value => value === '.dshtransfer');
       const wantsZip = accepted.some(value => value === '.zip' || value === 'application/zip');
       const wantsCharx = accepted.some(value => value === '.charx');
       const wantsCardArchive = accepted.some(value => value === '.dshcard');
@@ -298,6 +301,8 @@ struct Index {
       const suffixFilters: Array<string> = [];
       if (wantsText) {
         suffixFilters.push(wantsEpub ? '剧本与文本素材|.txt,.md,.epub' : '文本与样式素材|.txt,.md,.css');
+      } else if (wantsTransfer) {
+        suffixFilters.push('数据迁移包|.dshtransfer,.zip,.bin');
       } else if (wantsSave && !wantsJson && !wantsPng) {
         suffixFilters.push(wantsZip ? 'DSH存档|.dshsave,.zip' : 'DSH可恢复存档|.dshsave');
       } else if ((wantsCardArchive || wantsCharx) && (wantsJson || wantsPng)) {
@@ -323,19 +328,13 @@ struct Index {
       } else if (wantsPng) {
         suffixFilters.push('PNG 图片|.png');
       }
-      if (suffixFilters.length === 0) {
-        finish([]);
-        this.append('文件选择取消或未完成：当前页面请求了不支持的导入类型');
-        return;
-      }
       let maxSelect = 1;
       try {
         if (event.fileSelector.getMode() === FileSelectorMode.FileOpenMultipleMode) { maxSelect = 20; }
       } catch (modeError) {}
-      const options: picker.DocumentSelectOptions = {
-        fileSuffixFilters: suffixFilters,
-        maxSelectNumber: maxSelect
-      };
+      const options: picker.DocumentSelectOptions = suffixFilters.length > 0
+        ? { fileSuffixFilters: suffixFilters, maxSelectNumber: maxSelect }
+        : { maxSelectNumber: maxSelect };
       const chooser = new picker.DocumentViewPicker(context);
       const uris = await chooser.select(options);
       finish(uris.slice(0, maxSelect));
@@ -544,7 +543,32 @@ struct Index {
     catch (error) { /* Focus release in the web composer remains the fallback. */ }
   }
 
+  private openExternalUrl(rawUrl: string): void {
+    const trimmed = rawUrl.trim();
+    if (!/^https:\/\//i.test(trimmed) || trimmed.length > 4096 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+      return;
+    }
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+      if (!context) { return; }
+      context.openLink(trimmed, { appLinkingOnly: false }).catch(() => {
+        this.append('无法拉起系统浏览器打开外部链接');
+      });
+    } catch (error) {
+      this.append('无法拉起系统浏览器打开外部链接');
+    }
+  }
+
   private interceptHostNavigation(url: string, mainFrame: boolean = true): boolean {
+    if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/open-external?url=')) {
+      if (mainFrame) {
+        try {
+          const encoded = url.slice((this.entryOrigin + '/__harmony_host__/open-external?url=').length);
+          this.openExternalUrl(decodeURIComponent(encoded));
+        } catch (error) {}
+      }
+      return true;
+    }
     if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/keyboard-hide')) {
       if (mainFrame && url === this.entryOrigin + '/__harmony_host__/keyboard-hide') { this.hideAcceptedKeyboard(); }
       return true;
@@ -577,12 +601,16 @@ struct Index {
       return true;
     }
     const websocketOrigin = this.entryOrigin.replace('http://', 'ws://');
-    const allowed = url === 'about:blank' || (this.entryOrigin !== '' &&
+    const allowed = (!mainFrame && url === 'about:blank') || (this.entryOrigin !== '' &&
       (url === this.entryOrigin || url.startsWith(this.entryOrigin + '/') ||
        url.startsWith(this.entryOrigin + '?') || url.startsWith(websocketOrigin + '/')));
     if (!allowed) {
-      const originMatch = url.match(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/i);
-      this.append('已阻止非本机导航：' + (originMatch ? originMatch[0] : 'external'));
+      if (mainFrame && /^https:\/\//i.test(url)) {
+        this.openExternalUrl(url);
+      } else {
+        const originMatch = url.match(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/i);
+        this.append('已阻止非本机导航：' + (originMatch ? originMatch[0] : 'external'));
+      }
     }
     return !allowed;
   }
@@ -901,6 +929,15 @@ struct Index {
             .fileAccess(false)
             .enableAutoFill(false)
             .zoomAccess(false)
+            .multiWindowAccess(true)
+            .allowWindowOpenMethod(true)
+            .onWindowNew((event: OnWindowNewEvent): void => {
+              const target = event.targetUrl || '';
+              if (/^https:\/\//i.test(target)) {
+                this.openExternalUrl(target);
+              }
+              event.handler.setWebController(null);
+            })
 
             .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
               this.chooseImport(event);

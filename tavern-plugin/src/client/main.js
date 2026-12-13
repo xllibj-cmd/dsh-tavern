@@ -424,6 +424,7 @@ window.__ModuleLoader__.load({
 			}
 			React.useEffect(function () { load(); }, []);
 			async function activate() {
+				if (globalThis.__DSH_HARMONY_BOOT_ID__) { props.inputRef.current?.click(); return; }
 				const current = catalog || await load();
 				if (current.available) { setSelecting(props.batch === true); setOpen(true); load(); }
 				else if (props.inputRef.current) props.inputRef.current.click();
