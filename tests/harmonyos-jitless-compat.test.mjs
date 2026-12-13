@@ -190,3 +190,30 @@ test('jitless global installation never inspects OHOS lazy global descriptors or
   assert.equal(report.replaced, true);
   assert.ok(Object.values(report.globals).every(status => status === 'installed'));
 });
+
+test('the Tavern runtime degrades without WebAssembly under node --jitless', async () => {
+  const { stdout, stderr } = await execFileAsync(process.execPath,
+    ['--jitless', join(fixtureDir, 'fixtures', 'harmonyos-jitless-tavern-child.cjs')],
+    { timeout: 90000, maxBuffer: 8 * 1024 * 1024 });
+  const report = JSON.parse(stdout.trim().split('\n').pop());
+  assert.equal(report.webAssembly, 'undefined');
+  assert.deepEqual(report.sandbox, {
+    arrow: 42,
+    body: 42,
+    template: 'undefined/undefined/undefined',
+    withContext: {
+      value: { named: '阿远', favor: 7, chat: 'chat-1', sub: '老板 & 阿远' },
+      scriptState: { chatMetadata: { tone: 'calm' }, currentInputExtra: { flag: 1 } }
+    },
+    timeout: 'script：脚本执行超时',
+    asyncScript: 'script：无 WASM 模式下暂不支持异步预设脚本',
+    hostEscape: 'script：process is not defined'
+  });
+  assert.deepEqual(report.undici, {
+    resolvedIsShim: true, sameFetch: true, kinds: true,
+    direct: 'ok-undici:/direct', viaCjs: 'ok-undici:/cjs', viaEsm: 'ok-undici:/esm',
+    lookupWired: true, lookups: 1, pinned: 'ok-undici:/pinned', globalSwapped: true
+  });
+  assert.deepEqual(report.templateWorker, { executor: 'worker', first: '42', second: '42' });
+  assert.doesNotMatch(stderr, /WebAssembly|xxhash-wasm|模板显示处理失败/);
+});

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { parentPort, workerData } from 'node:worker_threads'
 import { estimateWorldBookTokens } from './worldbook-activation.js'
-
+import { createJitlessXxhashWebAssembly } from './jitless-xxhash.js'
 const jsdomEntry = parentPort && workerData?.jsdomEntry ? workerData.jsdomEntry : process.argv[2]
 const { JSDOM, VirtualConsole } = await import(jsdomEntry)
 
@@ -36,7 +36,13 @@ async function initialize(sessionId, readOnly = false) {
     virtualConsole: new VirtualConsole()
   })
   const w = dom.window
-  Object.assign(w, { structuredClone, TextEncoder, TextDecoder, fetch, AbortController, AbortSignal })
+  const jitless = typeof WebAssembly === 'undefined'
+  if (jitless) {
+    w.WebAssembly = createJitlessXxhashWebAssembly()
+    Object.assign(w, { structuredClone, TextEncoder, TextDecoder, AbortController, AbortSignal })
+  } else {
+    Object.assign(w, { structuredClone, TextEncoder, TextDecoder, fetch, AbortController, AbortSignal })
+  }
   if (readOnly) {
     const blocked = () => { throw new Error('人物卡更新预览不允许网络请求') }
     w.fetch = blocked

@@ -11,6 +11,7 @@ import { isMobileRuntime } from '../tavern-plugin/lib/domain/mobile-runtime.js';
 import { coverImageAsPng } from '../tavern-plugin/lib/domain/card-cover-image.js';
 import { createTemplateHistoryWorkerChannel } from '../tavern-plugin/lib/domain/template-history-pipe.js';
 import { createServerTemplateRuntime } from '../tavern-plugin/lib/domain/server-template-runtime.js';
+import { createJitlessXxhashWebAssembly } from '../tavern-plugin/lib/domain/jitless-xxhash.js';
 
 const require = createRequire(import.meta.url);
 const hostRoot = new URL('../harmonyos/host/', import.meta.url);
@@ -297,5 +298,52 @@ test('v3.6 鸿蒙沙箱 HOME/TMPDIR/AGENTS_HOME 兜底与细粒度错误码分�
       else process.env[k] = v;
     }
     disk.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+test('v3.6 纯 JS xxHash 替身与引擎内置 xxhash-wasm 逐位一致：导出对齐、一次性、流式与内存增长', async () => {
+  const engine = disk.readFileSync(new URL('../tavern-plugin/lib/vendor/st-prompt-template/server-artifact/engine.js', import.meta.url), 'utf8');
+  const destructure = /async function K\(\)\{return function\(e\)\{const\{exports:\{([^}]+)\}/.exec(engine);
+  const embedded = /const D=new Uint8Array\(\[([\d,]+)\]\)/.exec(engine);
+  assert.ok(destructure && embedded, 'engine.js 的 xxhash 加载器或 wasm 模块已变化');
+  const names = destructure[1].split(',').map(part => part.split(':')[0].trim());
+  assert.deepEqual(names, ['mem', 'xxh32', 'xxh64', 'init32', 'update32', 'digest32', 'init64', 'update64', 'digest64']);
+
+  const reference = (await WebAssembly.instantiate(Uint8Array.from(embedded[1].split(',').map(Number)))).instance.exports;
+  const shim = (await createJitlessXxhashWebAssembly().instantiate()).instance.exports;
+  for (const name of names) assert.equal(typeof shim[name], name === 'mem' ? 'object' : 'function', name);
+
+  let state = 0x9E3779B9;
+  const random = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state & 0xff; };
+  const DATA = 4096, STATE = 256, SAVE = 256;
+  const prepare = (mem, length) => {
+    while (mem.buffer.byteLength < DATA + length + 64) mem.grow(1);
+  };
+  // 引擎把状态结构体读出保存，每次更新前再写回内存。
+  const streamed = (exports, bits, seed, chunks) => {
+    exports['init' + bits](STATE, seed);
+    let saved = new Uint8Array(exports.mem.buffer.slice(STATE, STATE + SAVE));
+    for (const chunk of chunks) {
+      new Uint8Array(exports.mem.buffer, STATE, SAVE).set(saved);
+      new Uint8Array(exports.mem.buffer, DATA, chunk.length).set(chunk);
+      exports['update' + bits](STATE, DATA, chunk.length);
+      saved = new Uint8Array(exports.mem.buffer.slice(STATE, STATE + SAVE));
+    }
+    new Uint8Array(exports.mem.buffer, STATE, SAVE).set(saved);
+    return exports['digest' + bits](STATE);
+  };
+  for (const length of [0, 1, 3, 4, 7, 8, 14, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 1000, 4097]) {
+    const bytes = Uint8Array.from({ length }, random);
+    prepare(reference.mem, length); prepare(shim.mem, length);
+    new Uint8Array(reference.mem.buffer, DATA, length).set(bytes);
+    new Uint8Array(shim.mem.buffer, DATA, length).set(bytes);
+    for (const seed of [0, 1, 4919, 0xFFFFFFFF]) {
+      assert.equal(shim.xxh32(DATA, length, seed), reference.xxh32(DATA, length, seed), `xxh32 len=${length} seed=${seed}`);
+      assert.equal(shim.xxh64(DATA, length, seed), reference.xxh64(DATA, length, BigInt(seed)), `xxh64 len=${length} seed=${seed}`);
+    }
+    assert.equal(shim.xxh64(DATA, length, 0xFFFFFFFFFFFFFFFFn), reference.xxh64(DATA, length, 0xFFFFFFFFFFFFFFFFn), `xxh64 max seed len=${length}`);
+    const chunks = [];
+    for (let offset = 0; offset < length; offset += 7) chunks.push(bytes.subarray(offset, Math.min(offset + 7, length)));
+    assert.equal(streamed(shim, 32, 4919, chunks), reference.xxh32(DATA, length, 4919), `streamed32 len=${length}`);
+    assert.equal(streamed(shim, 64, 4919n, chunks), reference.xxh64(DATA, length, 4919n), `streamed64 len=${length}`);
   }
 });

@@ -678,6 +678,9 @@ function onceFetch(url, init, headers, encoded, signal, redirectsLeft, redirecte
       method,
       headers: nodeHeaders,
     };
+    const lookup = init.dispatcher && init.dispatcher.connect && typeof init.dispatcher.connect.lookup === 'function'
+      ? init.dispatcher.connect.lookup : null;
+    if (lookup !== null) options.lookup = lookup;
     let req = null;
     /* 响应流的 controller：中止/对端提前断开时要靠它把错误送进读端（见下面的流定义）。 */
     let responseController = null;
@@ -997,7 +1000,7 @@ async function shimFetch(input, init = {}) {
    */
   const mode = init.redirect === undefined ? 'follow' : String(init.redirect);
   const redirectsLeft = mode === 'manual' || mode === 'error' ? 0 : MAX_REDIRECTS;
-  return await onceFetch(url, { method: init.method }, headers, encoded, init.signal, redirectsLeft, false, mode);
+  return await onceFetch(url, { method: init.method, dispatcher: init.dispatcher }, headers, encoded, init.signal, redirectsLeft, false, mode);
 }
 
 // ── 全局安装 ──────────────────────────────────────────────────────────────

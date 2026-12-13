@@ -1,7 +1,8 @@
+import vm from 'node:vm';
 import { createEngine } from './vendor/quickjs.mjs';
 import { scriptExpression } from './script-syntax.mjs';
 
-const engine = await createEngine();
+const engine = typeof WebAssembly !== 'undefined' ? await createEngine() : null;
 const MAX_JSON = 8 * 1024 * 1024;
 
 // Serialized into QuickJS. The "window" only exposes the frozen generation
@@ -37,10 +38,45 @@ function installRequestContext(data) {
 // Guest JavaScript runs in WASM QuickJS, never in Node's realm. No host function,
 // module loader, network, filesystem, timers, DOM, credentials or DSH API is bound.
 // A fresh runtime is used for every hook, so globals cannot leak between stages.
+function executeScriptInVm(expression, json, { stage, timeout, requestContext, template }) {
+  const budget = Math.min(Math.max(timeout, 1), 2000);
+  const sandbox = Object.create(null);
+  sandbox.__inputJSON = json;
+  const context = vm.createContext(sandbox, { codeGeneration: { strings: !template, wasm: false } });
+  const source = `(() => {
+    const stringify = JSON.stringify, parse = JSON.parse;
+    const payload = parse(globalThis.__inputJSON);
+    delete globalThis.__inputJSON;
+    globalThis.console = Object.freeze({ log() {}, warn() {}, error() {}, info() {}, debug() {} });
+    ${template ? `for (const fn of [function(){}, async function(){}, function*(){}, async function*(){}])
+      Object.defineProperty(Object.getPrototypeOf(fn), 'constructor', { value: undefined, configurable: false, writable: false });
+    globalThis.eval = globalThis.Function = undefined;` : ''}
+    const serialize = value => {
+      const text = stringify(value);
+      if (typeof text !== 'string' || text.length > ${MAX_JSON}) throw new Error('脚本结果不是 JSON 或超过限制');
+      return text;
+    };
+    ${requestContext ? `const snapshot = (${installRequestContext.toString()})(payload.requestContext);` : ''}
+    const finish = ${requestContext ? 'value => serialize({ value, scriptState: snapshot() })' : 'serialize'};
+    const value = (${expression})(${requestContext ? 'payload.input' : 'payload'});
+    if (value && typeof value.then === 'function') throw new Error('无 WASM 模式下暂不支持异步预设脚本');
+    return finish(value);
+  })()`;
+  try {
+    const output = vm.runInContext(source, context, { filename: 'preset-hook.js', timeout: budget, microtaskMode: 'afterEvaluate' });
+    if (typeof output !== 'string' || Buffer.byteLength(output) > MAX_JSON) throw new Error('脚本输出超过 8 MiB');
+    return JSON.parse(output);
+  } catch (error) {
+    const detail = error?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' ? '脚本执行超时' : String(error?.message || error).slice(0, 350);
+    throw new Error(stage + '：' + detail);
+  }
+}
+
 export function executeScript(source, input, { kind = 'function', stage = 'script', timeout = 500, requestContext, template = false } = {}) {
   const { expression } = scriptExpression(source, kind);
   const json = JSON.stringify(requestContext ? { input, requestContext } : input);
   if (json === undefined || Buffer.byteLength(json) > MAX_JSON) throw new Error(stage + '：脚本输入超过 8 MiB 或不是 JSON');
+  if (!engine) return executeScriptInVm(expression, json, { stage, timeout, requestContext, template });
   const runtime = engine.newRuntime();
   runtime.setMemoryLimit(64 * 1024 * 1024);
   runtime.setMaxStackSize(1024 * 1024);

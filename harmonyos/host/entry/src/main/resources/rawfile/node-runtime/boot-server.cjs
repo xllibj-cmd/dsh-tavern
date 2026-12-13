@@ -580,10 +580,12 @@ function installProfileModuleResolution(profileRoot, installAnchor, runtimeRoot,
   const roots = runtimeRoot ? workspacePackageRoots(runtimeRoot) : null;
   const runtimeUrl = runtimeRoot ? pathToFileURL(path.resolve(runtimeRoot) + path.sep).href : '';
   const redirects = markerRedirects instanceof Map && markerRedirects.size > 0 ? markerRedirects : null;
-  const patchCjs = Boolean(roots || redirects);
+  const jitlessUndiciPath = typeof WebAssembly === 'undefined' ? path.join(__dirname, 'jitless', 'undici-shim.cjs') : null;
+  const patchCjs = Boolean(roots || redirects || jitlessUndiciPath);
   const originalResolveFilename = Module && Module._resolveFilename;
   if (patchCjs && typeof originalResolveFilename === 'function') {
     Module._resolveFilename = function harmonyResolve(request, parent, isMain, options) {
+      if (jitlessUndiciPath && request === 'undici') return jitlessUndiciPath;
       const mapped = resolveWorkspaceSpecifier(request, roots);
       if (mapped) return mapped;
       let nextRequest = request;
@@ -611,6 +613,9 @@ function installProfileModuleResolution(profileRoot, installAnchor, runtimeRoot,
   }
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (jitlessUndiciPath && specifier === 'undici') {
+        return { url: pathToFileURL(jitlessUndiciPath).href, shortCircuit: true };
+      }
       const mapped = resolveWorkspaceSpecifier(specifier, roots);
       if (mapped) return { url: pathToFileURL(mapped).href, shortCircuit: true };
       let nextSpecifier = specifier;
