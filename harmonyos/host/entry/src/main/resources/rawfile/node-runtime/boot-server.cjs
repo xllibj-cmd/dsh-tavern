@@ -188,7 +188,7 @@ const PLATFORM_PATCHES = [
   { id: 'ui-permission', disabled: true },
   { id: 'open-in-app', disabled: true },
   { id: 'ui-open-in-app', disabled: true },
-  { id: 'directory-picker', disabled: true },
+
   { id: 'shell-env', disabled: true },
 
   {
@@ -303,6 +303,17 @@ function createHarmonyOverlayPatches(homeRoot) {
         'agentDefaultModel', 'sandboxPolicy', 'agentPresets', 'settings', 'tokenMeter', 'connection'
       ]
     }
+  ];
+}
+
+function createHostOverlayPatches({ tavern, homeRoot, readinessModule }) {
+  if (typeof readinessModule !== 'string' || !path.isAbsolute(readinessModule)) {
+    throw new Error('HOST_OVERLAY_READINESS_MODULE_INVALID');
+  }
+  return [
+    ...PLATFORM_PATCHES.map(patch => structuredClone(patch)),
+    { insert: [{ id: 'harmony-readiness', name: pathToFileURL(readinessModule).href }] },
+    ...(tavern ? createHarmonyOverlayPatches(homeRoot) : [])
   ];
 }
 
@@ -859,13 +870,16 @@ async function startHost(options) {
     stage('plugins');
     writeStatus(statusPath, report);
     const homePatches = appBoot.loadOptionalPatches('dsh', path.join(homeRoot, 'cordis.patch.yml')) || [];
+    // One source for both the boot patch list and profileContext.overlays: dsh-hmr and
+    // dsh-config-editor recompose the root Include from readProfilePatches(), which keeps
+    // only bundle layers, the user patch, the home patch and context.overlays. Overlays
+    // passed to boot() alone are silently dropped by that first recompose.
+    const hostOverlays = createHostOverlayPatches({ tavern, homeRoot, readinessModule: path.join(__dirname, 'host-readiness/index.mjs') });
     const patches = [
       ...profile.layers.flatMap(layer => layer.patches),
       ...profile.patches,
       ...homePatches,
-      ...PLATFORM_PATCHES.map(patch => structuredClone(patch)),
-      { insert: [{ id: 'harmony-readiness', name: path.join(__dirname, 'host-readiness/index.mjs') }] },
-      ...(tavern ? createHarmonyOverlayPatches(homeRoot) : [])
+      ...hostOverlays
     ];
     const requestExit = async exitCode => {
       clearTimeout(startupTimer);
@@ -924,7 +938,7 @@ async function startHost(options) {
       startedBundles: profile.layers.map(layer => layer.packageName),
       cwd: process.cwd(),
       home: homeRoot,
-      overlays: [],
+      overlays: structuredClone(hostOverlays),
       telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED
     };
     const context = await appBoot.boot(
@@ -972,6 +986,9 @@ async function startHost(options) {
         || !graph.entries.some(entry => entry.id === '@deepseek-ai/dsh-client-connection')) {
       throw new Error('CLIENT_GRAPH_EMPTY');
     }
+    if (!graph.entries.some(entry => entry.id === 'dsh-harmony-host-readiness')) {
+      throw new Error('HOST_READINESS_CLIENT_MISSING');
+    }
     const bootstrapUrls = graph.batches.filter(batch => batch.phase === 'bootstrap').map(batch => batch.url);
     if (!bootstrapUrls.length) throw new Error('CLIENT_BOOTSTRAP_MISSING');
     stage('authentication');
@@ -1018,6 +1035,7 @@ module.exports = {
   normalizeBootError,
   classifyBootErrorCode,
   ensureSandboxEnvironment,
+  createHostOverlayPatches,
   createHarmonyOverlayPatches,
   createHarmonyDesktopPatches: createHarmonyOverlayPatches,
   isIsolatedStartupBlock,

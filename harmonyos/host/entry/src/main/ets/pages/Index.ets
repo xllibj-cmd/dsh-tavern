@@ -192,6 +192,12 @@ struct Index {
     if (code === 'PROFILE_BUNDLES_SKIPPED') {
       return '酒馆核心组件未完整加载，请点击“下次启动重试”或重新安装安装包。';
     }
+    if (code === 'RUNTIME_INSTALL_BLOCKED_AFTER_FAILURE') {
+      return '上次启动未完成初始化，请点击“下次启动重试”或覆盖安装新版安装包。';
+    }
+    if (code === 'HOST_READINESS_CLIENT_MISSING') {
+      return '宿主前端就绪插件未加载，请重新安装对应版本的安装包。';
+    }
     return '';
   }
 

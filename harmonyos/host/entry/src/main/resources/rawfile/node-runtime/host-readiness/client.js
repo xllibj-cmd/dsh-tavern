@@ -45,9 +45,11 @@ window.__ModuleLoader__.load({
                       ? ['getMobileCapabilities', 'listCards', 'listSessions']
                       : ['listCards', 'listSessions'];
                     for (const method of methods) {
+                      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+                        ? AbortSignal.timeout(8000) : undefined;
                       const response = await fetch('/api/dsh-tavern/' + method, {
-                        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
-                        signal: AbortSignal.timeout(8000)
+                        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}',
+                        ...(signal ? { signal } : {})
                       });
                       const result = await response.json();
                       if (!response.ok || result.ok !== true) throw Error('TAVERN_BUSINESS_NOT_READY');

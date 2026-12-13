@@ -105,6 +105,20 @@ test('v3.6 鸿蒙引导层、清单、原生壳安全区与自由窗口/多格�
   assert.ok(boot.TAVERN_V36_BUNDLES.includes('dsh-tavern-tts'));
   assert.equal(boot.resolveDeviceType({ deviceType: '2in1' }, {}), '2in1');
   assert.equal(boot.normalizeBootError({ code: 'EADDRINUSE' }, 9230).message, 'WEB_ORIGIN_PORT_9230_IN_USE');
+  assert.equal(boot.PLATFORM_PATCHES.some(patch => patch.id === 'directory-picker' && patch.disabled === true), false);
+  const readinessPkg = JSON.parse(readHost('entry/src/main/resources/rawfile/node-runtime/host-readiness/package.json'));
+  assert.ok(readinessPkg.dsh?.client?.external?.includes('react'));
+  const hostOverlays = boot.createHostOverlayPatches({
+    tavern: true,
+    homeRoot: '/tmp/dsh-home-harmony-v3',
+    readinessModule: '/tmp/host/host-readiness/index.mjs'
+  });
+  const readinessRow = hostOverlays.flatMap(p => Array.isArray(p.insert) ? p.insert : []).find(r => r.id === 'harmony-readiness');
+  assert.equal(readinessRow?.name, 'file:///tmp/host/host-readiness/index.mjs');
+  assert.ok(hostOverlays.some(p => p.id === 'dsh-tavern' && Array.isArray(p.inject)));
+  const bootSrc = readHost('entry/src/main/resources/rawfile/node-runtime/boot-server.cjs');
+  assert.match(bootSrc, /overlays:\s*structuredClone\(hostOverlays\)/);
+  assert.ok(bootSrc.includes('HOST_READINESS_CLIENT_MISSING'));
 
   const v36Payload = {
     schema: 1,
