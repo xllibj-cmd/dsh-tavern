@@ -7,6 +7,7 @@ import { createRequire, stripTypeScriptTypes } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import vm from 'node:vm';
+import { JSDOM } from 'jsdom';
 import { isMobileRuntime } from '../tavern-plugin/lib/domain/mobile-runtime.js';
 import { coverImageAsPng } from '../tavern-plugin/lib/domain/card-cover-image.js';
 import { createTemplateHistoryWorkerChannel } from '../tavern-plugin/lib/domain/template-history-pipe.js';
@@ -198,6 +199,16 @@ test('v3.6 鸿蒙引导层、清单、原生壳安全区与自由窗口/多格�
   // 只放行 accept 里声明过的后缀，不再多放行 .jsonl。
   assert.deepEqual(await pickWith('.json,.png'), ['角色卡或世界书|.json,.png']);
 
+  // 「测量对话底栏」多读出键盘垫高与底栏下边距，真机上据此判断底部留白的来源。
+  const dom = new JSDOM('<!doctype html><div data-composer-seat style="height: 40px; padding-bottom: 6px"></div>', { url: 'http://127.0.0.1:9230/', runScripts: 'outside-only' });
+  dom.window.document.documentElement.style.setProperty('--dsh-keyboard-inset', '12px');
+  page.entryUrl = 'http://127.0.0.1:9230/';
+  page.themeActive = true;
+  page.controller = { runJavaScript: async script => JSON.stringify(dom.window.eval(script)) };
+  await page.measureBottomLayout();
+  assert.match(page.bottomLayoutReport, /^窗口／可视区／手势区／外框／对话／滚动区／底栏／输入框／统计栏：-?\d+( \/ -?\d+){8}；键盘垫高／底栏下边距：12 \/ 6$/);
+  dom.window.close();
+
   assert.equal(page.interceptHostNavigation('about:blank', true), true);
   assert.equal(page.interceptHostNavigation('about:blank', false), false);
   assert.equal(
@@ -363,4 +374,22 @@ test('v3.6 纯 JS xxHash 替身与引擎内置 xxhash-wasm 逐位一致：导出
     assert.equal(streamed(shim, 32, 4919, chunks), reference.xxh32(DATA, length, 4919), `streamed32 len=${length}`);
     assert.equal(streamed(shim, 64, 4919n, chunks), reference.xxh64(DATA, length, 4919n), `streamed64 len=${length}`);
   }
+});
+
+test('v3.6 鸿蒙沉浸式底部安全区只垫一次；窄窗口输入卡片居中', () => {
+  const tavernCss = disk.readFileSync(new URL('../tavern-plugin/lib/client-assets/tavern.css', import.meta.url), 'utf8');
+  // 外框的底部内边距取宿主下发的手势区高度，并盖过移动端布局包按 env() 加的 !important 声明。
+  const frameRule = /:root\[data-dsh-host-edge-to-edge="true"\] :is\(\.pI_x6G_frame, \[data-mobile-nav="frame"\], \[data-slot="root"\] > \[class\*="_frame"\]\):has\(\[data-phase="active"\] \[data-composer-seat\]\) \{[^}]*\}/.exec(tavernCss);
+  assert.ok(frameRule, '缺少鸿蒙外框的底部安全区规则');
+  assert.match(frameRule[0], /padding-bottom: var\(--dsh-host-gesture-bottom, var\(--dsh-host-safe-bottom, 0px\)\) !important;/);
+  // 输入座只保留键盘垫高：规则排在两条带 env() 的旧规则之后，特异性 (0,4,0) 也高于它们的 (0,2,1)。
+  const seatRule = ':root[data-dsh-host-edge-to-edge="true"].dsh-tavern-viewport-pinned [data-composer-seat],\n:root[data-dsh-host-edge-to-edge="true"].dsh-tavern-coarse-play [data-composer-seat] {\n  padding-bottom: var(--dsh-keyboard-inset, 0px);\n}';
+  assert.ok(tavernCss.includes(seatRule), '缺少鸿蒙输入座的底部规则');
+  const envSeatRules = [...tavernCss.matchAll(/html\.dsh-tavern-(?:viewport-pinned|coarse-play) \[data-composer-seat\] \{[^}]*env\(safe-area-inset-bottom[^}]*\}/g)];
+  assert.equal(envSeatRules.length, 2);
+  for (const rule of envSeatRules) assert.ok(tavernCss.indexOf(rule[0]) < tavernCss.indexOf(seatRule), '鸿蒙规则必须排在带 env() 的输入座规则之后');
+  assert.doesNotMatch(seatRule, /safe-area-inset-bottom/);
+  // 窄窗口下宿主 InputBar 根节点被拍平成 display: contents，卡片靠 align-self 居中，否则贴到列的左缘。
+  assert.match(tavernCss, /\[data-composer-seat\]:has\(\.dsh-tavern-dock-actions, \.dsh-tavern-mobile-dock-toggle\) \[data-slot="conversation\.composer\.bar"\] > :has\(> \[data-composer-card\]\) \{ display: contents; \}/);
+  assert.match(tavernCss, /\[data-composer-seat\]:has\(\.dsh-tavern-dock-actions, \.dsh-tavern-mobile-dock-toggle\) \[data-composer-card\] \{ order: 4; align-self: center; \}/);
 });

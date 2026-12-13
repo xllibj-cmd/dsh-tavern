@@ -519,22 +519,26 @@ struct Index {
       };
       const viewport = window.visualViewport;
       const root = getComputedStyle(document.documentElement);
+      const seat = document.querySelector('[data-composer-seat]');
       return [
         Math.round(window.innerHeight), Math.round(viewport ? viewport.height + viewport.offsetTop : window.innerHeight),
         Math.round(parseFloat(root.getPropertyValue('--dsh-host-gesture-bottom')) || 0),
         box('.pI_x6G_frame, [data-slot="root"] > [class*="_frame"]'), box('[data-phase="active"]'), box('[data-conversation-scroll]'),
-        box('[data-composer-seat]'), box('[data-composer-card]'), box('[data-composer-stats]')
+        box('[data-composer-seat]'), box('[data-composer-card]'), box('[data-composer-stats]'),
+        Math.round(parseFloat(root.getPropertyValue('--dsh-keyboard-inset')) || 0),
+        seat ? Math.round(parseFloat(getComputedStyle(seat).paddingBottom) || 0) : -1
       ];
     })()`;
     try {
       const raw = await this.controller.runJavaScript(script);
       const values = JSON.parse(raw) as number[];
-      if (!Array.isArray(values) || values.length !== 9 ||
+      if (!Array.isArray(values) || values.length !== 11 ||
         !values.every(value => Number.isInteger(value) && value >= -1 && value <= 20000)) {
         this.bottomLayoutReport = '布局尚未就绪';
         return;
       }
-      this.bottomLayoutReport = '窗口／可视区／手势区／外框／对话／滚动区／底栏／输入框／统计栏：' + values.join(' / ');
+      this.bottomLayoutReport = '窗口／可视区／手势区／外框／对话／滚动区／底栏／输入框／统计栏：' + values.slice(0, 9).join(' / ')
+        + '；键盘垫高／底栏下边距：' + values.slice(9).join(' / ');
     } catch (error) { this.bottomLayoutReport = '布局测量未完成'; }
   }
 

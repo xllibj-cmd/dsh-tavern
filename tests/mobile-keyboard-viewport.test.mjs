@@ -101,12 +101,13 @@ function makeView(doc, { height = 800, visual, keyboardRect } = {}) {
 
 const header = { getBoundingClientRect: () => ({ bottom: 44 }) }
 
-function installPin(options) {
+function installPin(options, beforeInstall) {
   const doc = makeDocument()
   const harness = makeView(doc, options)
   doc.view = harness.view
   doc.defaultView = harness.view
   doc.querySelector = selector => selector === '[data-composer-seat]' ? doc.seat : selector === '[data-composer-card]' ? doc.card : selector.includes('header') ? header : null
+  beforeInstall?.(harness.view)
   const clock = { now: 1000 }
   const sandbox = {
     Date: { now: () => clock.now },
@@ -214,6 +215,51 @@ test('刷新窗口只在输入法动画期间持续', () => {
     assert.ok(++frames < 100, '刷新必须自己停下来')
   }
   assert.ok(clock.now - 1000 >= factory.TAVERN_KEYBOARD_SETTLE_MS, '至少覆盖一次输入法动画')
+})
+
+// 宿主写在 <html> 上的状态（鸿蒙 Index.ets 的 publishSafeInsets）。
+function hostAttributes(doc, entries) {
+  const attributes = new Map(entries)
+  doc.documentElement.getAttribute = name => attributes.get(name) ?? null
+  return attributes
+}
+
+test('鸿蒙沉浸式下宿主报告键盘收起时，外壳跟随布局视口贴到窗口底边', () => {
+  // 可视区比布局视口短 28px（不含手势区）：没有宿主状态时沿用可视区像素锁。
+  const { doc, harness, style } = installPin({ height: 800, visual: 772 })
+  assert.equal(style.getPropertyValue('--dsh-shell-height'), '772px')
+  const attributes = hostAttributes(doc, [])
+  const settle = () => harness.view.dispatch('pageshow')
+  // 宿主声明沉浸式且没有键盘：外壳取布局视口高度，输入条回到屏幕底部。
+  attributes.set('data-dsh-host-edge-to-edge', 'true')
+  attributes.set('data-dsh-host-keyboard', 'hidden')
+  settle()
+  assert.equal(style.getPropertyValue('--dsh-shell-height'), '100%')
+  assert.equal(style.getPropertyValue('--dsh-vv-top'), '0px')
+  assert.equal(style.getPropertyValue('--dsh-vv-height'), '800px')
+  // 宿主报告键盘弹出：回到可视区像素锁，输入条不被键盘盖住。
+  attributes.set('data-dsh-host-keyboard', 'shown')
+  settle()
+  assert.equal(style.getPropertyValue('--dsh-shell-height'), '772px')
+  // 鸿蒙 PC 自由窗口不是沉浸式：维持原有逻辑。
+  attributes.set('data-dsh-host-edge-to-edge', 'false')
+  attributes.set('data-dsh-host-keyboard', 'hidden')
+  settle()
+  assert.equal(style.getPropertyValue('--dsh-shell-height'), '772px')
+})
+
+test('宿主只改写键盘状态、不带窗口事件时也会重算外壳高度', () => {
+  let changed = null
+  const { doc, harness, style } = installPin({ height: 800, visual: 772 }, view => {
+    view.MutationObserver = class { constructor(fn) { changed = fn } observe() {} disconnect() {} }
+  })
+  const attributes = hostAttributes(doc, [['data-dsh-host-edge-to-edge', 'true'], ['data-dsh-host-keyboard', 'shown']])
+  harness.view.dispatch('pageshow')
+  assert.equal(style.getPropertyValue('--dsh-shell-height'), '772px')
+  attributes.set('data-dsh-host-keyboard', 'hidden')
+  changed()
+  harness.flush()
+  assert.equal(style.getPropertyValue('--dsh-shell-height'), '100%')
 })
 
 test('内嵌酒馆的 iframe 外壳同样跟随布局视口', () => {

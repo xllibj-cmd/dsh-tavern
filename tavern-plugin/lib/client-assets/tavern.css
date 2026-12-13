@@ -4657,7 +4657,9 @@ body.dsh-tavern-shell-active [class*="_tabs"] [class*="_viewsMoreAnchor"] [class
   /* 让宿主 InputBar 的卡片与操作栏参与同一纵向布局，折叠舌头排在操作行与输入卡之间。 */
   [data-composer-seat]:has(.dsh-tavern-dock-actions, .dsh-tavern-mobile-dock-toggle) [class*="_composerStack"] { display: flex; flex-direction: column; }
   [data-composer-seat]:has(.dsh-tavern-dock-actions, .dsh-tavern-mobile-dock-toggle) [data-slot="conversation.composer.bar"] > :has(> [data-composer-card]) { display: contents; }
-  [data-composer-seat]:has(.dsh-tavern-dock-actions, .dsh-tavern-mobile-dock-toggle) [data-composer-card] { order: 4; }
+  /* 上一行把宿主 InputBar 的根节点拍平了，它的 align-items: center 随之失效：卡片受 max-width 限制后会贴到列的左缘，
+     右侧留出整块空白（窄桌面窗口最明显）。卡片自己居中，与上方的操作行和正文对齐。 */
+  [data-composer-seat]:has(.dsh-tavern-dock-actions, .dsh-tavern-mobile-dock-toggle) [data-composer-card] { order: 4; align-self: center; }
   /* 移动端折叠整条宿主状态栏（移入模型菜单末行）；只藏插槽会留下原生上下文计量，等于没省高度。 */
   body.dsh-tavern-shell-active [data-composer-seat] [data-composer-dock] { display: none !important; }
   /* 面板窄于屏幕时也允许内容收缩，长名称、代码和下拉选项不能撑开整个页面。 */
@@ -6951,6 +6953,14 @@ body :is(.ap-ui.dsh-card-detail, .dsh-tavern-resource-row) button.dsh-tavern-car
 }
 
 :root[data-dsh-host-edge-to-edge="true"] :is(.pI_x6G_frame, [data-mobile-nav="frame"], [data-slot="root"] > [class*="_frame"]):has([data-phase="active"] [data-composer-seat]) {
-  padding-bottom: var(--dsh-host-gesture-bottom, var(--dsh-host-safe-bottom, 0px));
+  /* 鸿蒙宿主下发的手势区高度是唯一来源，要盖过移动端布局包按 env() 给外框垫的底部内边距。 */
+  padding-bottom: var(--dsh-host-gesture-bottom, var(--dsh-host-safe-bottom, 0px)) !important;
+}
+
+/* 有输入座的页面，底部安全区已由上面的外框规则垫过一次：输入座只保留输入法压住的那一截，
+   否则同一个安全区会垫两遍，输入卡片下方多出一整条空白。 */
+:root[data-dsh-host-edge-to-edge="true"].dsh-tavern-viewport-pinned [data-composer-seat],
+:root[data-dsh-host-edge-to-edge="true"].dsh-tavern-coarse-play [data-composer-seat] {
+  padding-bottom: var(--dsh-keyboard-inset, 0px);
 }
 

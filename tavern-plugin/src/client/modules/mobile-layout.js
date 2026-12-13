@@ -366,6 +366,9 @@ function installVisualViewportPin(doc) {
     const previous = properties.map(name => [name, html.style.getPropertyValue(name), html.style.getPropertyPriority(name)]);
     let frame = 0, chaseFrame = 0, chaseUntil = 0, disposed = false, seat = null, card = null, header = null, boxDirty = true;
     let lastInnerH = -1, lastInnerW = -1, lastVvH = -1, lastVvTop = -1, lastKbTop = -1, lastKbH = -1;
+    let lastHostKeyboard = null;
+    // 鸿蒙宿主写在 <html> 上的沉浸式与键盘状态（Index.ets 的 publishSafeInsets）；其它宿主没有这些属性。
+    const hostAttribute = name => (typeof html.getAttribute === "function" ? html.getAttribute(name) : null);
     // Anything wider than the screen lets a phone browser zoom the page out to fit it: the layout viewport grows past
     // 100vw, so every overlay sized to the screen (stage CONFIG art, the phone, sheets) leaves a strip on the right.
     // A phone layout never wants that zoom-out; pinch zoom in stays.
@@ -422,7 +425,8 @@ function installVisualViewportPin(doc) {
         const rect = keyboard && keyboard.boundingRect;
         const kbTop = rect && Number.isFinite(Number(rect.top)) ? Number(rect.top) : -1;
         const kbH = rect && Number.isFinite(Number(rect.height)) ? Number(rect.height) : 0;
-        return boxDirty || innerH !== lastInnerH || innerW !== lastInnerW || vvH !== lastVvH || vvTop !== lastVvTop || kbTop !== lastKbTop || kbH !== lastKbH;
+        return boxDirty || innerH !== lastInnerH || innerW !== lastInnerW || vvH !== lastVvH || vvTop !== lastVvTop || kbTop !== lastKbTop || kbH !== lastKbH
+            || hostAttribute("data-dsh-host-keyboard") !== lastHostKeyboard;
     }
     function recordSnapshot() {
         const innerH = Number(view.innerHeight) || 0;
@@ -433,6 +437,7 @@ function installVisualViewportPin(doc) {
         const rect = keyboard && keyboard.boundingRect;
         lastKbTop = rect && Number.isFinite(Number(rect.top)) ? Number(rect.top) : -1;
         lastKbH = rect && Number.isFinite(Number(rect.height)) ? Number(rect.height) : 0;
+        lastHostKeyboard = hostAttribute("data-dsh-host-keyboard");
         boxDirty = false;
     }
     function sync() {
@@ -452,8 +457,11 @@ function installVisualViewportPin(doc) {
         if (vv && Math.abs(vv.scale - 1) > 0.02) return;
         rebind();
         composerMultiline.setActive(narrow.matches);
-        const height = vv ? vv.height : view.innerHeight;
-        const top = vv ? vv.offsetTop : 0;
+        // 鸿蒙沉浸式下宿主自己报告键盘状态：没有键盘时外壳跟随布局视口，贴到窗口底边。
+        // 否则布局视口与可视区只要差出一截（例如可视区不含手势区），外壳就被钉短，输入条离开屏幕底部。
+        const followLayout = hostAttribute("data-dsh-host-edge-to-edge") === "true" && hostAttribute("data-dsh-host-keyboard") === "hidden";
+        const height = followLayout ? view.innerHeight : (vv ? vv.height : view.innerHeight);
+        const top = followLayout ? 0 : (vv ? vv.offsetTop : 0);
         if (!(height > 0)) return;
         // 先一次性批量读完所有几何属性，再统一写 CSS 变量与类名：
         // 若先写 <html> 自定义属性再读 getBoundingClientRect()，会触发整棵 DOM 树的强制同步布局。
@@ -597,6 +605,9 @@ function installVisualViewportPin(doc) {
         if ((seat && !seat.isConnected) || (card && !card.isConnected) || (header && !header.isConnected) || anchorsIntroduced(records)) markDirtyAndSchedule();
     }) : null;
     mutations?.observe(doc.body, { childList: true, subtree: true });
+    // 宿主改写键盘状态时不会带窗口 resize：跟着重算一次外壳高度。
+    const hostState = typeof view.MutationObserver === "function" ? new view.MutationObserver(markDirtyAndSchedule) : null;
+    hostState?.observe(html, { attributes: true, attributeFilter: ["data-dsh-host-keyboard", "data-dsh-host-edge-to-edge"] });
     view.addEventListener("resize", onViewportChange);
     for (const name of ["orientationchange", "pageshow"]) view.addEventListener(name, immediate);
     for (const name of ["focusin", "focusout"]) doc.addEventListener(name, onFocusChange);
@@ -617,6 +628,7 @@ function installVisualViewportPin(doc) {
         composerMultiline.dispose();
         observer?.disconnect();
         mutations?.disconnect();
+        hostState?.disconnect();
         view.removeEventListener("resize", onViewportChange);
         for (const name of ["orientationchange", "pageshow"]) view.removeEventListener(name, immediate);
         for (const name of ["focusin", "focusout"]) doc.removeEventListener(name, onFocusChange);
