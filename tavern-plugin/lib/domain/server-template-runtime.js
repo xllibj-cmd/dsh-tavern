@@ -105,6 +105,7 @@ export function createServerTemplateRuntime({ rpc, store, timeoutMs = 120000, id
       }
       const historyChannel = createTemplateHistoryWorkerChannel(readHistory)
       const thread = new Worker(worker, {
+        env: { NODE_ENV: 'production' },
         workerData: { historyPort: historyChannel.workerPort, historySignal: historyChannel.signalBuffer },
         transferList: [historyChannel.workerPort],
         stderr: true,
