@@ -16,6 +16,7 @@ test-results/
 
 # 本地临时输出（截图、手动验证产物等）
 output/
+harmonyos/host/entry/src/main/resources/rawfile/runtime-payload/runtime-payload.tar.gz
 /website/dist/
 /.tmp/
 /.preview/

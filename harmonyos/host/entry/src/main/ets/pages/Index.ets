@@ -1,0 +1,968 @@
+import { common } from '@kit.AbilityKit';
+import { fileIo as fs, picker, hash } from '@kit.CoreFileKit';
+import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
+import { inputMethod } from '@kit.IMEKit';
+import { util } from '@kit.ArkTS';
+import { webview } from '@kit.ArkWeb';
+import { window } from '@kit.ArkUI';
+import probe from 'libdsh_probe.so';
+import BuildProfile from 'BuildProfile';
+import { MobileSaveWriter } from '../backup/MobileSaveWriter';
+
+interface PreparationFailure {
+  code?: number;
+  message?: string;
+}
+
+interface BridgeStatus {
+  state: string;
+  nodeStatus: string;
+  versions?: NativeVersions;
+}
+
+interface HostReport {
+  status?: string;
+  entryUrl?: string;
+  entryOrigin?: string;
+}
+
+interface HostTiming {
+  bootId?: string;
+  frontendReady?: boolean;
+  frontendReadyMs?: number;
+}
+
+interface NativeVersions {
+  node?: string;
+  v8?: string;
+  uv?: string;
+}
+
+interface RuntimeInstallSummary {
+  phase?: string;
+  currentRuntimeDirectory?: string;
+  previousRuntimeDirectory?: string;
+  candidateRuntimeDirectory?: string;
+  errorCode?: string;
+  files?: number;
+  bytes?: number;
+  totalFiles?: number;
+  totalBytes?: number;
+  verifyMs?: number;
+}
+
+interface BootMetrics {
+  runtimeInstall?: RuntimeInstallSummary;
+  timing?: HostTiming;
+}
+
+interface RuntimePayloadArchive {
+  bytes?: number;
+  sha256?: string;
+}
+
+interface RuntimePayloadManifest {
+  archive?: RuntimePayloadArchive;
+}
+
+@Entry
+@Component
+struct Index {
+  private controller: webview.WebviewController = new webview.WebviewController();
+  private backupWriter: MobileSaveWriter = new MobileSaveWriter();
+  @State backupStatus: string = '';
+  @State backupActive: boolean = false;
+  private backupOperation: number = 0;
+  private finishImport: ((uris: string[]) => void) | undefined;
+  @State rootPath: string = '';
+  @State hostReport: string = '未运行';
+  @State bottomLayoutReport: string = '';
+  @State nodeState: string = '未启动';
+  @State uiLog: string = '';
+  @State entryUrl: string = '';
+  @State entryOrigin: string = '';
+  @State running: boolean = false;
+  @State copyStatus: string = '';
+  @State showNativeStatus: boolean = true;
+  @State hostBackground: string = '#17191f';
+  @State systemIconColor: string = '#ffffff';
+  private themeReadPending: boolean = false;
+  private lastThemeRead: number = 0;
+  private themeActive: boolean = false;
+  private themeGeneration: number = 0;
+  private hostThemeApplied: boolean = false;
+  @State safeTop: number = 0;
+  @State safeBottom: number = 0;
+  @State safeLeft: number = 0;
+  @State safeRight: number = 0;
+  @StorageLink('probeForeground') @Watch('onForegroundChanged') isForeground: boolean = true;
+  @StorageLink('harmonyDeviceType') @Watch('refreshSafeInsets') deviceType: string = 'phone';
+  @StorageLink('harmonyFreeWindowMode') @Watch('refreshSafeInsets') freeWindowMode: boolean = false;
+  @StorageLink('harmonyCloseGuardNotice') @Watch('onCloseGuardNotice') closeGuardNotice: string = '';
+  @StorageLink('harmonySafeTopPx') @Watch('refreshSafeInsets') safeTopPx: number = 0;
+  @StorageLink('harmonyKeyboardVisible') @Watch('refreshSafeInsets') keyboardVisible: boolean = false;
+  @StorageLink('harmonyGestureBottomPx') @Watch('refreshSafeInsets') gestureBottomPx: number = -1;
+  @StorageLink('harmonySafeBottomPx') @Watch('refreshSafeInsets') safeBottomPx: number = 0;
+  @StorageLink('harmonySafeLeftPx') @Watch('refreshSafeInsets') safeLeftPx: number = 0;
+  @StorageLink('harmonySafeRightPx') @Watch('refreshSafeInsets') safeRightPx: number = 0;
+  private nativeStatusAutoCollapsed: boolean = false;
+  @State nativeVersions: NativeVersions = {};
+  @State runtimeInstall: RuntimeInstallSummary = {};
+  private pollTimer: number = -1;
+  private pollIntervalMs: number = 0;
+  private lastInsetsSignature: string = '';
+  private payloadCopyActive: boolean = false;
+  private copyBytes: number = 0;
+  private lastProgressBytes: number = 0;
+  private copyFiles: number = 0;
+  private copyTotalBytes: number = 0;
+
+  aboutToAppear(): void {
+    this.themeActive = true;
+    this.themeGeneration++;
+    const previous = AppStorage.get<string>('harmonyHostRoot') || '';
+    if (previous !== '' && AppStorage.get<boolean>('harmonyHostAttempted')) {
+      this.rootPath = previous;
+      this.refreshNodeStatus();
+      this.schedulePolling(this.desiredPollInterval());
+    } else {
+      this.startHost();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.finishImport?.([]);
+    this.backupWriter.cancel();
+    this.themeActive = false;
+    this.themeGeneration++;
+    this.themeReadPending = false;
+    this.lastInsetsSignature = '';
+    this.clearPolling();
+  }
+
+  private clearPolling(): void {
+    if (this.pollTimer !== -1) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = -1;
+    }
+    this.pollIntervalMs = 0;
+  }
+
+  private desiredPollInterval(): number {
+    if (this.entryUrl === '') { return 500; }
+    return this.showNativeStatus ? 1000 : 5000;
+  }
+
+  private schedulePolling(intervalMs: number): void {
+    if (!this.isForeground || this.nodeState === 'stopped' || this.nodeState === 'failed') {
+      this.clearPolling();
+      return;
+    }
+    if (this.pollTimer !== -1 && this.pollIntervalMs === intervalMs) { return; }
+    this.clearPolling();
+    this.pollIntervalMs = intervalMs;
+    this.pollTimer = setInterval(() => this.refreshNodeStatus(), intervalMs);
+  }
+
+  private onCloseGuardNotice(): void {
+    const notice = AppStorage.get<string>('harmonyCloseGuardNotice') || this.closeGuardNotice;
+    if (notice !== '') {
+      this.backupStatus = notice;
+      AppStorage.setOrCreate<string>('harmonyCloseGuardNotice', '');
+    }
+  }
+
+  private describeRuntimeError(code: string): string {
+    if (code === '') { return ''; }
+    if (code === 'WEB_ORIGIN_PORT_IN_USE' || code.startsWith('WEB_ORIGIN_PORT_')) {
+      return '本地回环端口被占用，请关闭冲突程序后重新打开应用。';
+    }
+    if (code === 'STARTUP_TIMEOUT') {
+      return '启动超时（360 秒），请重新打开应用或点击“下次启动重试”。';
+    }
+    if (code === 'RUNTIME_HOST_INCOMPATIBLE') {
+      return '内置运行时版本与当前宿主不匹配，请重新安装对应版本的安装包。';
+    }
+    if (code === 'RUNTIME_INSTALL_SPACE_INSUFFICIENT') {
+      return '设备可用存储空间不足，请清理空间后重新打开应用。';
+    }
+    if (code === 'RUNTIME_PAYLOAD_CACHE_INVALID' || code === 'RUNTIME_PAYLOAD_MANIFEST_INVALID') {
+      return '内置运行时校验未通过，请重新安装安装包后重试。';
+    }
+    if (code === 'PROFILE_BUNDLES_SKIPPED') {
+      return '酒馆核心组件未完整加载，请点击“下次启动重试”或重新安装安装包。';
+    }
+    return '';
+  }
+
+  private onForegroundChanged(): void {
+    if (!this.isForeground) {
+      this.clearPolling();
+      return;
+    }
+    if (this.rootPath !== '' && this.nodeState !== 'stopped' && this.nodeState !== 'failed') {
+      this.refreshNodeStatus();
+      this.schedulePolling(this.desiredPollInterval());
+    }
+  }
+
+  private append(text: string): void {
+    this.uiLog = (this.uiLog + '\n[' + new Date().toISOString() + '] ' + this.redacted(text)).trim().slice(-16000);
+    if (this.rootPath !== '') {
+      try {
+        const file = fs.openSync(this.rootPath + '/ui.log', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        try { fs.writeSync(file.fd, this.uiLog); } finally { fs.closeSync(file); }
+      } catch (error) {
+        // Diagnostics never interrupt the host.
+      }
+    }
+  }
+
+  private redacted(text: string): string {
+    return text.replace(/token=[^&\s]+/g, 'token=<redacted>');
+  }
+
+  private async copyReport(): Promise<void> {
+    // Clipboard contract: no bridge blob, authenticated URL, arbitrary error or log.
+    const text = JSON.stringify({ versions: this.nativeVersions, runtimeInstall: this.runtimeInstall }, null, 2);
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.copyStatus = '已复制安全版本与安装摘要';
+    } catch (error) {
+      this.copyStatus = '复制失败';
+    }
+  }
+
+  private requestOperation(action: 'retry' | 'rollback'): void {
+    const parent = AppStorage.get<string>('harmonyFilesRoot') || '';
+    if (parent === '') { this.copyStatus = '安装目录尚未就绪'; return; }
+    const temporary = parent + '/.dsh-runtime-operation-' + util.generateRandomUUID() + '.tmp';
+    try {
+      const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, JSON.stringify({ schema: 1, action: action, id: util.generateRandomUUID() }));
+        fs.fsyncSync(file.fd);
+      } finally { fs.closeSync(file); }
+      fs.renameSync(temporary, parent + '/dsh-runtime-operation.json');
+      this.copyStatus = '请求已保存，将在下次冷启动执行；请关闭后重新打开应用';
+    } catch (error) {
+      this.copyStatus = '操作请求保存失败';
+    } finally {
+      try { if (fs.accessSync(temporary)) { fs.unlinkSync(temporary); } } catch (cleanupError) {}
+    }
+  }
+
+  private async chooseImport(event: OnShowFileSelectorEvent): Promise<void> {
+    const deliver = (uris: string[]): void => {
+      try { event.result.handleFileList(uris); }
+      catch (error) { /* ArkWeb may already have destroyed the requesting page. */ }
+    };
+    if (this.finishImport !== undefined) {
+      deliver([]);
+      return;
+    }
+    const finish = (uris: string[]): void => {
+      if (this.finishImport !== finish) { return; }
+      this.finishImport = undefined;
+      deliver(uris);
+    };
+    this.finishImport = finish;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+      if (!context) { finish([]); return; }
+      const accepted = event.fileSelector.getAcceptType().map(value => value.toLowerCase());
+      const wantsJson = accepted.some(value => value === '.json' || value === '.jsonl' || value === 'application/json');
+      const wantsPng = accepted.some(value => value === '.png' || value === 'image/png');
+      const wantsCommonImage = accepted.some(value => value === 'image/*' || value === '.jpg' || value === '.jpeg'
+        || value === '.webp' || value === '.gif' || value === '.bmp' || value === 'image/jpeg'
+        || value === 'image/webp' || value === 'image/gif' || value === 'image/bmp');
+      const wantsAudio = accepted.some(value => value === 'audio/*' || value === '.mp3' || value === '.wav'
+        || value === '.ogg' || value === '.m4a' || value === '.flac' || value === '.opus' || value.startsWith('audio/'));
+      const wantsVideo = accepted.some(value => value === 'video/*' || value === '.mp4' || value === '.webm' || value.startsWith('video/'));
+      const wantsFont = accepted.some(value => value === '.ttf' || value === '.otf' || value === '.woff' || value === '.woff2');
+      const wantsSave = accepted.some(value => value === '.dshsave');
+      const wantsZip = accepted.some(value => value === '.zip' || value === 'application/zip');
+      const wantsCharx = accepted.some(value => value === '.charx');
+      const wantsCardArchive = accepted.some(value => value === '.dshcard');
+      const wantsEpub = accepted.some(value => value === '.epub' || value === 'application/epub+zip');
+      const wantsText = accepted.length > 0 && accepted.every(value =>
+        value === '.txt' || value === '.md' || value === '.epub' || value === '.css'
+        || value === 'text/plain' || value === 'text/markdown' || value === 'text/css' || value === 'application/epub+zip');
+      const suffixFilters: Array<string> = [];
+      if (wantsText) {
+        suffixFilters.push(wantsEpub ? '剧本与文本素材|.txt,.md,.epub' : '文本与样式素材|.txt,.md,.css');
+      } else if (wantsSave && !wantsJson && !wantsPng) {
+        suffixFilters.push(wantsZip ? 'DSH存档|.dshsave,.zip' : 'DSH可恢复存档|.dshsave');
+      } else if ((wantsCardArchive || wantsCharx) && (wantsJson || wantsPng)) {
+        suffixFilters.push('人物卡|.json,.png,.charx,.dshcard');
+      } else if (wantsCardArchive && !wantsJson && !wantsPng) {
+        suffixFilters.push('DSH人物卡包|.dshcard');
+      } else if (wantsCharx && !wantsJson && !wantsPng) {
+        suffixFilters.push('CHARX 人物卡|.charx');
+      } else if (wantsJson && wantsPng) {
+        suffixFilters.push('角色卡或世界书|.json,.jsonl,.png');
+      } else if (wantsJson) {
+        suffixFilters.push('JSON 数据或记录|.json,.jsonl');
+      } else if (wantsZip) {
+        suffixFilters.push('压缩包或扩展|.zip,.dshcard,.dshsave');
+      } else if (wantsAudio) {
+        suffixFilters.push('音频素材|.mp3,.wav,.ogg,.m4a,.flac,.opus');
+      } else if (wantsVideo) {
+        suffixFilters.push('视频素材|.mp4,.webm');
+      } else if (wantsFont) {
+        suffixFilters.push('字体文件|.ttf,.otf,.woff,.woff2');
+      } else if (wantsCommonImage) {
+        suffixFilters.push('图片|.png,.jpg,.jpeg,.webp,.gif,.bmp');
+      } else if (wantsPng) {
+        suffixFilters.push('PNG 图片|.png');
+      }
+      if (suffixFilters.length === 0) {
+        finish([]);
+        this.append('文件选择取消或未完成：当前页面请求了不支持的导入类型');
+        return;
+      }
+      let maxSelect = 1;
+      try {
+        if (event.fileSelector.getMode() === FileSelectorMode.FileOpenMultipleMode) { maxSelect = 20; }
+      } catch (modeError) {}
+      const options: picker.DocumentSelectOptions = {
+        fileSuffixFilters: suffixFilters,
+        maxSelectNumber: maxSelect
+      };
+      const chooser = new picker.DocumentViewPicker(context);
+      const uris = await chooser.select(options);
+      finish(uris.slice(0, maxSelect));
+    } catch (error) {
+      if (this.finishImport === finish) {
+        finish([]);
+        this.append('文件选择取消或未完成');
+      }
+    }
+  }
+
+  private safeCode(value: string | undefined): string {
+    return value !== undefined && /^[A-Z0-9_]{0,80}$/.test(value) ? value : '';
+  }
+
+  private safeDirectory(value: string | undefined): string {
+    return value !== undefined && /^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?(?:-repair-[a-f0-9]{8})?))$/.test(value) ? value : '';
+  }
+
+  private safeNumber(value: number | undefined): number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  }
+
+  private refreshInstallMetrics(): void {
+    // Native timeout is authoritative even if a blocked/stopped Node thread
+    // leaves an older, syntactically valid boot-metrics receipt behind.
+    if (AppStorage.get<boolean>('harmonyStartupTimedOut')) {
+      this.showNativeStatus = true;
+      AppStorage.setOrCreate<boolean>('harmonyFrontendReady', false);
+      this.entryUrl = '';
+      this.entryOrigin = '';
+      const previous = this.runtimeInstall;
+      this.runtimeInstall = {
+        phase: 'failed', errorCode: 'STARTUP_TIMEOUT',
+        currentRuntimeDirectory: previous.currentRuntimeDirectory,
+        previousRuntimeDirectory: previous.previousRuntimeDirectory,
+        candidateRuntimeDirectory: previous.candidateRuntimeDirectory,
+        files: previous.files, bytes: previous.bytes,
+        totalFiles: previous.totalFiles, totalBytes: previous.totalBytes,
+        verifyMs: previous.verifyMs
+      };
+      this.hostReport = JSON.stringify(this.runtimeInstall, null, 2);
+      return;
+    }
+    if (this.payloadCopyActive) { return; }
+    try {
+      const metrics = JSON.parse(fs.readTextSync(this.rootPath + '/boot-metrics.json')) as BootMetrics;
+      const value = metrics.runtimeInstall;
+      this.runtimeInstall = {
+        phase: value?.phase !== undefined && /^[a-z-]{1,48}$/.test(value.phase) ? value.phase : 'pending',
+        currentRuntimeDirectory: this.safeDirectory(value?.currentRuntimeDirectory),
+        previousRuntimeDirectory: this.safeDirectory(value?.previousRuntimeDirectory),
+        candidateRuntimeDirectory: this.safeDirectory(value?.candidateRuntimeDirectory),
+        errorCode: this.safeCode(value?.errorCode),
+        files: this.safeNumber(value?.files), bytes: this.safeNumber(value?.bytes),
+        totalFiles: this.safeNumber(value?.totalFiles), totalBytes: this.safeNumber(value?.totalBytes),
+        verifyMs: this.safeNumber(value?.verifyMs)
+      };
+      if (metrics.timing?.frontendReady === true) {
+        AppStorage.setOrCreate<boolean>('harmonyFrontendReady', true);
+      }
+    } catch (error) {
+      const code = AppStorage.get<boolean>('harmonyStartupTimedOut') ? 'STARTUP_TIMEOUT' :
+        (AppStorage.get<string>('harmonyPreparationError') || '');
+      this.runtimeInstall = { phase: code === '' ? 'pending' : 'failed', errorCode: code };
+    }
+    this.hostReport = JSON.stringify(this.runtimeInstall, null, 2);
+  }
+
+  private safeVersion(value: string | undefined): string {
+    return value !== undefined && /^[a-zA-Z0-9.+_-]{1,80}$/.test(value) ? value : 'unknown';
+  }
+
+  private async applyHostTheme(value: string, generation: number = this.themeGeneration): Promise<void> {
+    if (!this.themeActive || generation !== this.themeGeneration) { return; }
+    const color = value.replace(/^"|"$/g, '').toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(color)) { return; }
+    if (this.hostThemeApplied && color === this.hostBackground) { return; }
+    const luminance = 0.299 * parseInt(color.slice(1, 3), 16) +
+      0.587 * parseInt(color.slice(3, 5), 16) + 0.114 * parseInt(color.slice(5, 7), 16);
+    this.hostBackground = color;
+    this.systemIconColor = luminance >= 150 ? '#000000' : '#ffffff';
+    this.hostThemeApplied = true;
+    try {
+      const main = await window.getLastWindow(this.getUIContext().getHostContext() as common.UIAbilityContext);
+      if (!this.themeActive || generation !== this.themeGeneration) { return; }
+      main.setWindowBackgroundColor(color);
+      if (this.freeWindowMode) {
+        try { main.setWindowContainerColor(color, color); } catch (containerError) {}
+      } else {
+        await main.setWindowSystemBarProperties({ statusBarColor: '#00000000', navigationBarColor: '#00000000',
+          statusBarContentColor: this.systemIconColor, navigationBarContentColor: this.systemIconColor });
+      }
+    } catch (error) {}
+  }
+
+  private refreshPageTheme(): void {
+    const throttleMs = this.hostThemeApplied ? 5000 : 2000;
+    if (!this.themeActive || !this.isForeground || this.entryUrl === '' || this.themeReadPending || Date.now() - this.lastThemeRead < throttleMs) { return; }
+    const generation = this.themeGeneration;
+    this.lastThemeRead = Date.now();
+    this.themeReadPending = true;
+    const script = `(() => {
+      if (!document.body) return '';
+      const root = getComputedStyle(document.documentElement);
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none';
+      probe.style.color = root.getPropertyValue('--dsw-alias-bg-base').trim() || getComputedStyle(document.body).backgroundColor;
+      document.body.appendChild(probe);
+      const rgb = getComputedStyle(probe).color.match(/[0-9.]+/g);
+      probe.remove();
+      if (!rgb || rgb.length < 3 || (rgb.length > 3 && Number(rgb[3]) === 0)) return '';
+      return '#' + rgb.slice(0, 3).map(n => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, '0')).join('');
+    })()`;
+    try {
+      this.controller.runJavaScript(script).then(value => this.applyHostTheme(value, generation))
+        .catch(() => {}).finally(() => { if (generation === this.themeGeneration) { this.themeReadPending = false; } });
+    } catch (error) { this.themeReadPending = false; }
+  }
+
+  private refreshSafeInsets(force: boolean = false): void {
+    try {
+      const convert = (key: string): number => {
+        const pixels = AppStorage.get<number>(key) || 0;
+        return Number.isFinite(pixels) && pixels >= 0 ? this.getUIContext().px2vp(pixels) : 0;
+      };
+      this.safeTop = convert('harmonySafeTopPx');
+      this.safeBottom = convert('harmonySafeBottomPx');
+      this.safeLeft = convert('harmonySafeLeftPx');
+      this.safeRight = convert('harmonySafeRightPx');
+      this.publishSafeInsets(force);
+    } catch (error) { /* Keep the last known insets until the window is available. */ }
+  }
+
+  private publishSafeInsets(force: boolean = false): void {
+    if (!this.themeActive || this.entryOrigin === '' || this.entryUrl === '') { return; }
+    const device = AppStorage.get<string>('harmonyDeviceType') || this.deviceType;
+    const normalizedDevice = device === '2in1' || device === 'tablet' ? device : 'phone';
+    const isFree = AppStorage.get<boolean>('harmonyFreeWindowMode') === true || this.freeWindowMode;
+    const edgeToEdge = !isFree ? 'true' : 'false';
+    const values = isFree ? [0, 0, 0, 0] : [this.safeTop, this.safeBottom, this.safeLeft, this.safeRight]
+      .map(value => Number.isFinite(value) && value >= 0 ? Math.min(value, 1000) : 0);
+    const gesture = isFree ? 0 : (this.gestureBottomPx >= 0 ? Math.min(values[1], this.getUIContext().px2vp(this.gestureBottomPx)) : values[1]);
+    const gestureValue = Number.isFinite(gesture) && gesture >= 0 ? gesture : values[1];
+    const keyboard = this.keyboardVisible ? 'shown' : 'hidden';
+    const signature = values.join(',') + '|' + gestureValue + '|' + keyboard + '|' + normalizedDevice + '|' + edgeToEdge;
+    if (!force && signature === this.lastInsetsSignature) { return; }
+    this.lastInsetsSignature = signature;
+    const script = `(() => {
+      const values = [${values.join(',')}];
+      const root = document.documentElement;
+      ['top','bottom','left','right'].forEach((edge,index) => {
+        const next = values[index] + 'px';
+        if (root.style.getPropertyValue('--dsh-host-safe-' + edge) !== next)
+          root.style.setProperty('--dsh-host-safe-' + edge, next);
+      });
+      const nextGesture = '${gestureValue}px';
+      if (root.style.getPropertyValue('--dsh-host-gesture-bottom') !== nextGesture)
+        root.style.setProperty('--dsh-host-gesture-bottom', nextGesture);
+      if (root.getAttribute('data-dsh-host-keyboard') !== '${keyboard}')
+        root.setAttribute('data-dsh-host-keyboard', '${keyboard}');
+      if (root.getAttribute('data-dsh-host-device') !== '${normalizedDevice}')
+        root.setAttribute('data-dsh-host-device', '${normalizedDevice}');
+      if (root.getAttribute('data-dsh-host-edge-to-edge') !== '${edgeToEdge}')
+        root.setAttribute('data-dsh-host-edge-to-edge', '${edgeToEdge}');
+    })()`;
+    try { this.controller.runJavaScript(script).catch(() => {}); }
+    catch (error) { /* A not-yet-mounted page retries at page end / inset update. */ }
+  }
+
+  private async measureBottomLayout(): Promise<void> {
+    if (!this.themeActive || this.entryOrigin === '' || this.entryUrl === '') { return; }
+    // Fixed layout measurement: no text, DOM markup, URL, or user data crosses the bridge.
+    const script = `(() => {
+      const box = selector => {
+        const el = document.querySelector(selector);
+        if (!el) return -1;
+        const rect = el.getBoundingClientRect();
+        return rect.height > 0 ? Math.round(rect.bottom) : -1;
+      };
+      const viewport = window.visualViewport;
+      const root = getComputedStyle(document.documentElement);
+      return [
+        Math.round(window.innerHeight), Math.round(viewport ? viewport.height + viewport.offsetTop : window.innerHeight),
+        Math.round(parseFloat(root.getPropertyValue('--dsh-host-gesture-bottom')) || 0),
+        box('.pI_x6G_frame, [data-slot="root"] > [class*="_frame"]'), box('[data-phase="active"]'), box('[data-conversation-scroll]'),
+        box('[data-composer-seat]'), box('[data-composer-card]'), box('[data-composer-stats]')
+      ];
+    })()`;
+    try {
+      const raw = await this.controller.runJavaScript(script);
+      const values = JSON.parse(raw) as number[];
+      if (!Array.isArray(values) || values.length !== 9 ||
+        !values.every(value => Number.isInteger(value) && value >= -1 && value <= 20000)) {
+        this.bottomLayoutReport = '布局尚未就绪';
+        return;
+      }
+      this.bottomLayoutReport = '窗口／可视区／手势区／外框／对话／滚动区／底栏／输入框／统计栏：' + values.join(' / ');
+    } catch (error) { this.bottomLayoutReport = '布局测量未完成'; }
+  }
+
+  private hideAcceptedKeyboard(): void {
+    // The authenticated foreground client owns send acceptance; this path
+    // has no payload, request replay, model call or arbitrary JS bridge.
+    try { inputMethod.getController().hideTextInput().catch(() => {}); }
+    catch (error) { /* Focus release in the web composer remains the fallback. */ }
+  }
+
+  private interceptHostNavigation(url: string, mainFrame: boolean = true): boolean {
+    if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/keyboard-hide')) {
+      if (mainFrame && url === this.entryOrigin + '/__harmony_host__/keyboard-hide') { this.hideAcceptedKeyboard(); }
+      return true;
+    }
+    if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/system-prompts-save/')) {
+      const ticket = url.slice((this.entryOrigin + '/__harmony_host__/system-prompts-save/').length);
+      if (mainFrame && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket)) {
+        void this.saveStaticDocument(ticket, 'system-prompts');
+      }
+      return true;
+    }
+    if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/card-archive-save/')) {
+      const ticket = url.slice((this.entryOrigin + '/__harmony_host__/card-archive-save/').length);
+      if (mainFrame && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket)) {
+        void this.saveStaticDocument(ticket, 'card-archive');
+      }
+      return true;
+    }
+    if (this.entryOrigin !== '' && url.startsWith(this.entryOrigin + '/__harmony_host__/backup-save/')) {
+      const ticket = url.slice((this.entryOrigin + '/__harmony_host__/backup-save/').length);
+      if (mainFrame && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ticket)) {
+        void this.saveGameBackup(ticket);
+      }
+      return true;
+    }
+    if (this.entryOrigin !== '' && url === this.entryOrigin + '/__harmony_host__/diagnostics') {
+      this.showNativeStatus = true;
+      this.refreshNodeStatus();
+      this.schedulePolling(this.desiredPollInterval());
+      return true;
+    }
+    const websocketOrigin = this.entryOrigin.replace('http://', 'ws://');
+    const allowed = url === 'about:blank' || (this.entryOrigin !== '' &&
+      (url === this.entryOrigin || url.startsWith(this.entryOrigin + '/') ||
+       url.startsWith(this.entryOrigin + '?') || url.startsWith(websocketOrigin + '/')));
+    if (!allowed) {
+      const originMatch = url.match(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/i);
+      this.append('已阻止非本机导航：' + (originMatch ? originMatch[0] : 'external'));
+    }
+    return !allowed;
+  }
+
+  private async saveGameBackup(ticket: string): Promise<void> {
+    if (this.backupActive) { return; }
+    const generation = this.themeGeneration;
+    this.backupActive = true;
+    AppStorage.setOrCreate<boolean>('harmonyBackupActive', true);
+    const operation = ++this.backupOperation;
+    try {
+      const outcome = await this.backupWriter.save(this.entryOrigin, ticket,
+        this.getUIContext().getHostContext() as common.UIAbilityContext,
+        message => { if (generation === this.themeGeneration) { this.backupStatus = message; } });
+      if (generation === this.themeGeneration && outcome === 'cancelled') { this.backupStatus = '已取消保存，原存档未改变'; }
+    } catch (error) {
+      if (generation === this.themeGeneration) { this.backupStatus = '备份保存未完成；请重新导出，不要把空文件或部分文件当成备份'; }
+    } finally {
+      this.backupActive = false;
+      AppStorage.setOrCreate<boolean>('harmonyBackupActive', false);
+      setTimeout(() => { if (generation === this.themeGeneration && operation === this.backupOperation) { this.backupStatus = ''; } }, 6000);
+    }
+  }
+
+  private async saveStaticDocument(ticket: string, mode: string): Promise<void> {
+    if (this.backupActive) { return; }
+    const generation = this.themeGeneration;
+    this.backupActive = true;
+    AppStorage.setOrCreate<boolean>('harmonyBackupActive', true);
+    const operation = ++this.backupOperation;
+    const title = mode === 'card-archive' ? '静态人物卡包' : '系统提示词';
+    try {
+      const outcome = await this.backupWriter.save(this.entryOrigin, ticket,
+        this.getUIContext().getHostContext() as common.UIAbilityContext,
+        message => { if (generation === this.themeGeneration) { this.backupStatus = message; } }, mode);
+      if (generation === this.themeGeneration && outcome === 'cancelled') { this.backupStatus = '已取消保存' + title; }
+    } catch (error) {
+      if (generation === this.themeGeneration) { this.backupStatus = title + '保存未完成；请重新导出，不要使用部分文件'; }
+    } finally {
+      this.backupActive = false;
+      AppStorage.setOrCreate<boolean>('harmonyBackupActive', false);
+      setTimeout(() => { if (generation === this.themeGeneration && operation === this.backupOperation) { this.backupStatus = ''; } }, 6000);
+    }
+  }
+
+  onBackPress(): boolean {
+    if (this.entryUrl !== '' && this.showNativeStatus) {
+      this.showNativeStatus = false;
+      this.schedulePolling(this.desiredPollInterval());
+      return true;
+    }
+    return false;
+  }
+
+  private refreshNodeStatus(): void {
+    this.refreshSafeInsets();
+    this.refreshPageTheme();
+    this.refreshInstallMetrics();
+    try {
+      const status = JSON.parse(probe.getStatus()) as BridgeStatus;
+      this.nativeVersions = { node: this.safeVersion(status.versions?.node),
+        v8: this.safeVersion(status.versions?.v8), uv: this.safeVersion(status.versions?.uv) };
+      this.nodeState = ['not-started', 'starting', 'running', 'stopping', 'stopped', 'failed'].includes(status.state) ? status.state : 'unknown';
+      if (status.state === 'failed' || status.state === 'stopped') {
+        AppStorage.setOrCreate<boolean>('harmonyHostRunning', false);
+        this.clearPolling();
+        this.entryUrl = '';
+        this.entryOrigin = '';
+        this.lastInsetsSignature = '';
+        this.showNativeStatus = true;
+        this.nativeStatusAutoCollapsed = false;
+        this.append('Node 宿主已停止；请重新打开应用');
+        return;
+      }
+      AppStorage.setOrCreate<boolean>('harmonyHostRunning', status.state === 'running' || status.state === 'starting');
+      if (status.nodeStatus !== '') {
+        const report = JSON.parse(status.nodeStatus) as HostReport;
+        if (status.state === 'stopped' || report.status === 'stopped') {
+          AppStorage.setOrCreate<boolean>('harmonyHostRunning', false);
+          this.clearPolling();
+          this.entryUrl = '';
+          this.entryOrigin = '';
+          this.lastInsetsSignature = '';
+          this.showNativeStatus = true;
+          this.nativeStatusAutoCollapsed = false;
+          this.append('Node 宿主已停止；请重新打开应用');
+        }
+        else if (status.state === 'running' && !AppStorage.get<boolean>('harmonyStartupTimedOut') &&
+            report.status === 'passed' && report.entryUrl !== undefined && report.entryUrl !== '' &&
+            report.entryOrigin !== undefined && report.entryOrigin !== '' && this.entryUrl === '') {
+          this.entryUrl = report.entryUrl;
+          this.entryOrigin = report.entryOrigin;
+          if (!this.nativeStatusAutoCollapsed) {
+            this.nativeStatusAutoCollapsed = true;
+            this.showNativeStatus = false;
+          }
+          this.append('authenticated DSH entry is ready');
+        }
+      }
+      if (this.pollTimer !== -1) { this.schedulePolling(this.desiredPollInterval()); }
+    } catch (error) {
+      this.nodeState = '状态读取失败';
+    }
+  }
+
+  private updateCopyProgress(phase: string = 'copying'): void {
+    this.runtimeInstall = {
+      phase: phase, currentRuntimeDirectory: '', previousRuntimeDirectory: '', candidateRuntimeDirectory: '',
+      errorCode: '', files: this.copyFiles, bytes: this.copyBytes, totalFiles: 2,
+      totalBytes: this.copyTotalBytes, verifyMs: 0
+    };
+    this.hostReport = JSON.stringify(this.runtimeInstall, null, 2);
+  }
+
+  // getRawFd returns an HAP slice, not a standalone file: seek to its offset,
+  // bound every read by remaining length, and release through ResourceManager.
+  private async extractRawFile(context: common.UIAbilityContext, rawPath: string, destination: string): Promise<void> {
+    const raw = await context.resourceManager.getRawFd(rawPath);
+    const temporary = destination + '.tmp';
+    try {
+      if (!Number.isSafeInteger(raw.length) || raw.length <= 0) {
+        throw new Error('RAWFILE_EMPTY');
+      }
+      const directory = destination.substring(0, destination.lastIndexOf('/'));
+      if (!fs.accessSync(directory)) { fs.mkdirSync(directory, true); }
+      const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.lseek(raw.fd, raw.offset, fs.WhenceType.SEEK_SET);
+        const buffer = new ArrayBuffer(65536);
+        let remaining = raw.length;
+        while (remaining > 0) {
+          this.assertStartupActive();
+          const count = await fs.read(raw.fd, buffer, { length: Math.min(buffer.byteLength, remaining) });
+          if (count <= 0 || count > remaining) { throw new Error('RAWFILE_TRUNCATED'); }
+          let written = 0;
+          while (written < count) {
+            const slice = written === 0 && count === buffer.byteLength ? buffer : buffer.slice(written, count);
+            const size = await fs.write(file.fd, slice);
+            if (size <= 0 || size > count - written) { throw new Error('RAWFILE_WRITE_FAILED'); }
+            written += size;
+            if (this.payloadCopyActive && rawPath.startsWith('runtime-payload/')) {
+              this.copyBytes += size;
+              const step = this.copyTotalBytes > 524288 ? 524288 : 0;
+              if (this.copyBytes - this.lastProgressBytes >= step || this.copyBytes >= this.copyTotalBytes) {
+                this.lastProgressBytes = this.copyBytes;
+                this.updateCopyProgress();
+              }
+            }
+          }
+          remaining -= count;
+        }
+        fs.fsyncSync(file.fd);
+      } finally { fs.closeSync(file); }
+      fs.renameSync(temporary, destination);
+      if (this.payloadCopyActive && rawPath.startsWith('runtime-payload/')) {
+        this.copyFiles++;
+        this.updateCopyProgress();
+      }
+    } finally {
+      try {
+        if (fs.accessSync(temporary)) { fs.unlinkSync(temporary); }
+      } finally { await context.resourceManager.closeRawFd(rawPath); }
+    }
+  }
+
+  private assertStartupActive(): void {
+    if (AppStorage.get<boolean>('harmonyStartupTimedOut')) { throw new Error('STARTUP_TIMEOUT'); }
+  }
+
+  private async payloadValid(directory: string, manifestText: string, sha256: string, bytes: number): Promise<boolean> {
+    try {
+      const archive = directory + '/runtime-payload.tar.gz';
+      return fs.readTextSync(directory + '/runtime-payload.json') === manifestText &&
+        fs.statSync(archive).size === bytes && (await hash.hash(archive, 'sha256')).toLowerCase() === sha256;
+    } catch (error) { return false; }
+  }
+
+  private async prepareRuntimePayload(context: common.UIAbilityContext): Promise<string> {
+    const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
+    const payloadDirectory = parent + '/runtime-payload';
+    const rawManifest = await context.resourceManager.getRawFileContent('runtime-payload/runtime-payload.json');
+    const manifestText = util.TextDecoder.create('utf-8').decodeToString(rawManifest);
+    const incoming = JSON.parse(manifestText) as RuntimePayloadManifest;
+    const sha256 = incoming.archive?.sha256 || '';
+    const bytes = incoming.archive?.bytes || 0;
+    if (!/^[a-f0-9]{64}$/.test(sha256) || !Number.isSafeInteger(bytes) || bytes <= 0) {
+      throw new Error('RUNTIME_PAYLOAD_MANIFEST_INVALID');
+    }
+    const destination = payloadDirectory + '/' + sha256;
+    if (await this.payloadValid(destination, manifestText, sha256, bytes)) { return destination; }
+    if (!fs.accessSync(payloadDirectory)) { fs.mkdirSync(payloadDirectory, true); }
+    // A failed/corrupted cache is never trusted just because its manifest matches.
+    // Keep both files invisible until the complete pair has passed verification.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const staging = payloadDirectory + '/.' + sha256 + '-' + util.generateRandomUUID() + '.tmp';
+      fs.mkdirSync(staging);
+      try {
+        this.payloadCopyActive = true;
+        this.copyBytes = 0;
+        this.lastProgressBytes = 0;
+        this.copyFiles = 0;
+        this.copyTotalBytes = bytes + rawManifest.byteLength;
+        this.updateCopyProgress();
+        await this.extractRawFile(context, 'runtime-payload/runtime-payload.tar.gz', staging + '/runtime-payload.tar.gz');
+        await this.extractRawFile(context, 'runtime-payload/runtime-payload.json', staging + '/runtime-payload.json');
+        this.updateCopyProgress('verifying-cache');
+        if (!await this.payloadValid(staging, manifestText, sha256, bytes)) { throw new Error('RUNTIME_PAYLOAD_CACHE_INVALID'); }
+        this.assertStartupActive();
+        if (fs.accessSync(destination)) { fs.rmdirSync(destination); }
+        fs.renameSync(staging, destination);
+        return destination;
+      } catch (error) {
+        if (attempt === 1) { throw new Error('RUNTIME_PAYLOAD_CACHE_INVALID'); }
+      } finally {
+        this.payloadCopyActive = false;
+        if (fs.accessSync(staging)) { fs.rmdirSync(staging); }
+      }
+    }
+    throw new Error('RUNTIME_PAYLOAD_CACHE_INVALID');
+  }
+
+  private async startHost(): Promise<void> {
+    if (this.running || AppStorage.get<boolean>('harmonyHostAttempted')) {
+      return;
+    }
+    this.running = true;
+    AppStorage.setOrCreate<boolean>('harmonyHostAttempted', true);
+    this.clearPolling();
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
+      const root = AppStorage.get<string>('harmonyHostRoot') || parent + '/host-' + Date.now();
+      this.rootPath = root;
+      if (!fs.accessSync(root)) { fs.mkdirSync(root, true); }
+      AppStorage.setOrCreate<string>('harmonyHostRoot', root);
+      this.refreshNodeStatus();
+      const files: Array<[string, string]> = [
+        ['node-runtime/boot-server.cjs', root + '/boot-server.cjs'],
+        ['node-runtime/web-origin.cjs', root + '/web-origin.cjs'],
+        ['node-runtime/runtime-installer.cjs', root + '/runtime-installer.cjs'],
+        ['node-runtime/runtime-transactions.cjs', root + '/runtime-transactions.cjs'],
+        ['node-runtime/runtime-integrity.cjs', root + '/runtime-integrity.cjs'],
+        ['node-runtime/host-readiness.cjs', root + '/host-readiness.cjs'],
+        ['node-runtime/host-readiness/package.json', root + '/host-readiness/package.json'],
+        ['node-runtime/host-readiness/index.mjs', root + '/host-readiness/index.mjs'],
+        ['node-runtime/host-readiness/client.js', root + '/host-readiness/client.js'],
+        ['node-runtime/jitless/index.js', root + '/jitless/index.js'],
+        ['node-runtime/jitless/http-lazy-undici.js', root + '/jitless/http-lazy-undici.js'],
+        ['node-runtime/jitless/fetch-shim.js', root + '/jitless/fetch-shim.js'],
+        ['node-runtime/jitless/selfcheck.js', root + '/jitless/selfcheck.js']
+      ];
+      for (const entry of files) {
+        await this.extractRawFile(context, entry[0], entry[1]);
+      }
+      const payloadDirectory = await this.prepareRuntimePayload(context);
+      this.assertStartupActive();
+      // Defense in depth: only the fixed DEBUG isolation root may carry this
+      // fixed fault. No Want script, path or arbitrary storage string is forwarded.
+      const verificationFault = BuildProfile.DEBUG &&
+        parent === context.filesDir + '/reliability-verification-v1' &&
+        AppStorage.get<string>('harmonyVerificationFault') === 'block-startup-js' ? 'block-startup-js' : '';
+      const rawDevice = AppStorage.get<string>('harmonyDeviceType') || this.deviceType;
+      const launchDeviceType = rawDevice === '2in1' || rawDevice === 'tablet' ? rawDevice : 'phone';
+      const launchFile = fs.openSync(root + '/launch.json', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(launchFile.fd, JSON.stringify({
+          coldStartId: AppStorage.get<string>('harmonyColdStartId') || '',
+          deviceType: launchDeviceType,
+          harmonyVerificationFault: verificationFault,
+          preNodeElapsedMs: Math.max(0, systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) -
+            (AppStorage.get<number>('harmonyAbilityStartedAt') || 0)),
+          runtimePayload: payloadDirectory + '/runtime-payload.tar.gz',
+          runtimePayloadManifest: payloadDirectory + '/runtime-payload.json'
+        }));
+      }
+      finally { fs.closeSync(launchFile); }
+      this.assertStartupActive();
+      probe.startNode(root, root + '/boot-server.cjs');
+      this.refreshNodeStatus();
+      this.schedulePolling(this.desiredPollInterval());
+      this.append('Node host boot requested');
+    } catch (error) {
+      const failure = error as PreparationFailure;
+      const osCode = failure.code;
+      const fallback = typeof osCode === 'number' && Number.isSafeInteger(osCode) && osCode >= 0 ?
+        'HOST_PREPARATION_FS_' + osCode : 'HOST_PREPARATION_FAILED';
+      const code = AppStorage.get<boolean>('harmonyStartupTimedOut') ? 'STARTUP_TIMEOUT' :
+        (this.safeCode(failure.message) || fallback);
+      AppStorage.setOrCreate<string>('harmonyPreparationError', code);
+      AppStorage.setOrCreate<boolean>('harmonyHostRunning', false);
+      this.nodeState = 'failed';
+      this.refreshInstallMetrics();
+      this.append('host failed: ' + code);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Top }) {
+      Column() {
+        if (this.entryUrl === '') {
+          Column({ space: 10 }) {
+            Text('DSH Tavern').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.systemIconColor)
+            Text('正在准备运行环境；修复操作将在下次冷启动执行。').fontSize(13).fontColor(this.systemIconColor)
+            Text(this.nodeState).fontSize(12).fontColor(this.systemIconColor)
+            if (this.describeRuntimeError(this.runtimeInstall.errorCode || '') !== '') {
+              Text(this.describeRuntimeError(this.runtimeInstall.errorCode || '')).fontSize(13).fontColor(this.systemIconColor)
+            }
+          }.padding({ top: 16 + this.safeTop, bottom: 16 + this.safeBottom, left: 16 + this.safeLeft, right: 16 + this.safeRight }).width('100%')
+        } else {
+          Web({ src: this.entryUrl, controller: this.controller, renderMode: RenderMode.SYNC_RENDER })
+            .javaScriptAccess(true)
+            .domStorageAccess(true)
+            .databaseAccess(true)
+            .fileAccess(false)
+            .enableAutoFill(false)
+            .zoomAccess(false)
+
+            .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {
+              this.chooseImport(event);
+              return true;
+            })
+            .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
+              return this.interceptHostNavigation(event.data.getRequestUrl(), event.data.isMainFrame());
+            })
+            .onConsole((event: OnConsoleEvent): boolean => {
+              const message = event.message.getMessage();
+              if (event.message.getMessageLevel() === MessageLevel.Error || message.includes('[connection]') || message.includes('transport failure') || message.includes('api gateway')) {
+                this.append('web-console: ' + message.slice(0, 2000));
+              }
+              return false;
+            })
+            .onErrorReceive((event: OnErrorReceiveEvent): void => {
+              this.append('网页资源失败：' + event.request.getRequestUrl() + ' ' + event.error.getErrorInfo());
+            })
+            .onPageEnd((): void => {
+              this.lastThemeRead = 0;
+              this.hostThemeApplied = false;
+              this.refreshSafeInsets(true);
+              this.refreshPageTheme();
+              try {
+                this.controller.clearHistory();
+              } catch (error) {
+                // History may not exist yet during startup.
+              }
+            })
+            .width('100%').height('100%')
+        }
+      }.width('100%').height('100%')
+      if (this.showNativeStatus) {
+        Scroll() {
+          Column({ space: 8 }) {
+            Text('原生版本与安装状态').fontSize(18).fontColor(this.systemIconColor).fontWeight(FontWeight.Bold)
+            if (this.entryUrl !== '') {
+              Button('返回酒馆').onClick(() => {
+                this.showNativeStatus = false;
+                this.schedulePolling(this.desiredPollInterval());
+              })
+            }
+            Text('Node ' + (this.nativeVersions.node || 'unknown') + ' / V8 ' +
+              (this.nativeVersions.v8 || 'unknown') + ' / libuv ' + (this.nativeVersions.uv || 'unknown')).fontSize(12).fontColor(this.systemIconColor)
+            Text('Node：' + this.nodeState).fontSize(12).fontColor(this.systemIconColor)
+            if (this.describeRuntimeError(this.runtimeInstall.errorCode || '') !== '') {
+              Text(this.describeRuntimeError(this.runtimeInstall.errorCode || '')).fontSize(13).fontColor(this.systemIconColor)
+            }
+            Text(this.hostReport).fontSize(12).fontColor(this.systemIconColor)
+            Button('复制安全摘要').onClick(() => { this.copyReport(); })
+            Button('测量对话底栏').onClick(() => { this.measureBottomLayout(); })
+            if (this.bottomLayoutReport !== '') { Text(this.bottomLayoutReport).fontSize(12).fontColor(this.systemIconColor) }
+            Row({ space: 8 }) {
+              Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })
+              Button('下次启动回退').onClick(() => { this.requestOperation('rollback'); })
+            }
+            Text(this.copyStatus).fontSize(12).fontColor(this.systemIconColor)
+          }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
+        }.height('100%').width('100%').padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight }).backgroundColor(this.hostBackground)
+      }
+      if (this.backupStatus !== '') {
+        Column({ space: 6 }) {
+          Text(this.backupStatus).fontSize(13).fontColor(this.systemIconColor)
+          if (this.backupActive) { Button('取消保存').onClick(() => { this.backupWriter.cancel(); }) }
+        }.padding({ top: 12, bottom: 12 + this.safeBottom, left: 12 + this.safeLeft, right: 12 + this.safeRight }).backgroundColor(this.hostBackground).align(Alignment.Bottom)
+      }
+    }.width('100%').height('100%')
+      .backgroundColor(this.hostBackground)
+      .expandSafeArea(this.freeWindowMode ? [] : [SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
+  }
+}

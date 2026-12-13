@@ -1,0 +1,17 @@
+{
+  "nodeVersion": "24.2.0",
+  "library": {
+    "filename": "libnode.so.137",
+    "url": "https://github.com/Linnnkkk/Vitreus-harmony/releases/download/v1.0.0/libnode.so.137",
+    "sha256": "4e54acc71660486c9fe55cba2d378de97ec696e11b527f773c6b4bfb1ac29fef",
+    "platform": "openharmony",
+    "architecture": "aarch64",
+    "publisher": "Linnnkkk/Vitreus-harmony",
+    "note": "Community build, not an official Node.js binary; io_uring/uv OHOS patches per upstream v1.0.0 release"
+  },
+  "headers": {
+    "filename": "node-v24.2.0-headers.tar.gz",
+    "url": "https://nodejs.org/dist/v24.2.0/node-v24.2.0-headers.tar.gz",
+    "sha256": "aa5506d209cd9da6e3480ffca5ce9a54ed0ae4e169993d9bd14db18548d801b0"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "hostCompatibility": "harmony-v36-v1",
+  "sourceRevision": "0bf2c32fa6b2f38a30ffd0d3b470bc4573c356fc",
+  "cliRuntimeLockSha256": "598a720203d1cff77d863c8c7ae1ba7353a5961e63cb9222ab999957c506bece",
+  "tavernLockSha256": "dd11001bfd064c4b84c7ea741dc7a455f2a2cf3a2c6bf9ee7838d3d1d7857026",
+  "kind": "harmony-tavern-runtime-payload",
+  "runtimeSequence": 62,
+  "runtimeDirectory": "dsh-tavern-runtime-v62-d1784e53",
+  "dshVersion": "0.2.2-rc.5",
+  "tavernVersion": "3.6.0",
+  "archive": {
+    "name": "runtime-payload.tar.gz",
+    "format": "ustar-gzip",
+    "sha256": "d1784e5389c8be4ba724668264a4abcca0671713994c4c5acaefd5f9a8b482b8",
+    "bytes": 182058002
+  },
+  "runtime": {
+    "files": 52258,
+    "bytes": 630803900,
+    "treeSha256": "dcc6c0b6acd8e3f15ed546df6a5cdf9bc2eff39cc1303484c1bce7dd9bbb8dc6",
+    "manifestSha256": "f80489d46a55ff9f9fcc1cb1b19bdceb8e401149558379a1762010f1e03c15cc"
+  },
+  "profile": {
+    "schema": 2,
+    "name": "harmony-tavern",
+    "dshVersion": "0.2.2-rc.5",
+    "dataProfile": "tavern",
+    "profileDirectory": "profiles/harmony-tavern",
+    "bundles": [
+      "@deepseek-ai/dsh-base",
+      "@deepseek-ai/dsh-web-app",
+      "dsh-web-mobile",
+      "dsh-better-sidebar",
+      "dsh-dream-skin",
+      "dsh-tavern-plugin",
+      "dsh-tavern-remote",
+      "dsh-asset-library",
+      "dsh-tavern-stage",
+      "dsh-tavern-tts"
+    ]
+  }
+}

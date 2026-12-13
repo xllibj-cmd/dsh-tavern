@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "io.github.flizzywine.dshtavern.host",
+    "vendor": "DSH Tavern",
+    "versionCode": 1,
+    "versionName": "0.1.0",
+    "icon": "$media:layered_image",
+    "label": "$string:app_name"
+  }
+}
