@@ -1,4 +1,5 @@
 import {readSync,writeSync} from 'node:fs'
+import {MessageChannel,receiveMessageOnPort} from 'node:worker_threads'
 const maxRequest=8192,maxResponse=256*1024*1024
 const pause=new Int32Array(new SharedArrayBuffer(4))
 function frame(value){const body=Buffer.from(JSON.stringify(value));const head=Buffer.alloc(4);head.writeUInt32BE(body.length);return Buffer.concat([head,body])}
@@ -41,4 +42,45 @@ export function serveTemplateHistoryPipe(stream,read){
    }).catch(()=>stream.destroy())
   }
  })
+}
+export function createTemplateHistoryWorkerChannel(read){
+ const {port1,port2}=new MessageChannel()
+ const signalBuffer=new SharedArrayBuffer(4)
+ const signal=new Int32Array(signalBuffer)
+ let closed=false
+ port1.on('message',async args=>{
+  if(closed)return
+  let response
+  try{response={result:await read(args)}}catch(error){response={error:String(error?.message||error)}}
+  if(closed)return
+  try{port1.postMessage(response)}catch{return}
+  Atomics.store(signal,0,1)
+  Atomics.notify(signal,0,1)
+ })
+ return {
+  workerPort:port2,
+  signalBuffer,
+  close(){
+   if(closed)return
+   closed=true
+   Atomics.store(signal,0,-1)
+   Atomics.notify(signal,0)
+   try{port1.close()}catch{}
+  }
+ }
+}
+export function createTemplateHistoryWorkerClient(port,signalBuffer){
+ const signal=new Int32Array(signalBuffer)
+ return args=>{
+  if(Atomics.load(signal,0)===-1)throw Error('Template history pipe closed')
+  Atomics.store(signal,0,0)
+  port.postMessage(args)
+  const wait=Atomics.wait(signal,0,0,120000)
+  if(wait==='timed-out')throw Error('Template history read timed out')
+  if(Atomics.load(signal,0)!==1)throw Error('Template history pipe closed')
+  const envelope=receiveMessageOnPort(port)
+  if(!envelope)throw Error('Template history pipe closed')
+  if(envelope.message?.error)throw Error(envelope.message.error)
+  return envelope.message?.result
+ }
 }

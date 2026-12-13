@@ -445,7 +445,7 @@ export function createApplicationUpdater(options) {
   }
 
   async function host() {
-    if (runtimeHost === 'cli' || runtimeHost === 'desktop' || runtimeHost === 'next' || runtimeHost === 'android') return runtimeHost
+    if (runtimeHost === 'cli' || runtimeHost === 'desktop' || runtimeHost === 'next' || runtimeHost === 'android' || runtimeHost === 'harmonyos' || runtimeHost === 'harmonyos-desktop') return runtimeHost
     try {
       return installHostOf(JSON.parse(await readFile(profileManifest, 'utf8')))
     } catch (error) {

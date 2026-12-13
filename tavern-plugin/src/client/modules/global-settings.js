@@ -239,7 +239,17 @@ function createGlobalSettingsModule({ React, rpc, notifySettingsChanged, TavernD
                         note: state.antigravityDiagnostics.warnings.map(item => item.message).join("；"),
                         noteTone: "warn"
                     },
-                        h("button", { type: "button", className: "dsh-tavern-btn", disabled, onClick: applyAntigravityFix }, "一键同步推荐配置")) : null))
+                        h("button", { type: "button", className: "dsh-tavern-btn", disabled, onClick: applyAntigravityFix }, "一键同步推荐配置")) : null,
+                    globalThis.__DSH_HARMONY_BOOT_ID__ ? h(TavernSettingRow, {
+                        key: "harmonyDiagnostics",
+                        title: "鸿蒙宿主诊断",
+                        help: "打开原生宿主状态、版本与安装摘要面板，便于排查端口、运行环境与安全区布局。"
+                    },
+                        h("button", {
+                            type: "button",
+                            className: "dsh-tavern-btn",
+                            onClick: () => { try { window.location.assign("/__harmony_host__/diagnostics"); } catch {} }
+                        }, "打开原生诊断")) : null))
         );
     }
 

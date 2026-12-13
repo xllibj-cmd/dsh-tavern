@@ -1,5 +1,6 @@
-import {serveTemplateHistoryPipe} from './template-history-pipe.js'
+import {serveTemplateHistoryPipe,createTemplateHistoryWorkerChannel} from './template-history-pipe.js'
 import { fork } from 'node:child_process'
+import { Worker } from 'node:worker_threads'
 import { randomUUID, createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
@@ -78,7 +79,8 @@ function snapshotNeedsColdRequestWorker(snapshot) {
 }
 
 /** Service-owned sessions. No browser leases, heartbeat, or replay of started work. */
-export function createServerTemplateRuntime({ rpc, store, timeoutMs = 120000, idleMs, maxSessions, maxConcurrentStarts, readOnly = false, maxOldSpaceMb, spawn = fork, onDiagnostic }) {
+export function createServerTemplateRuntime({ rpc, store, timeoutMs = 120000, idleMs, maxSessions, maxConcurrentStarts, readOnly = false, maxOldSpaceMb, spawn = fork, onDiagnostic, transport }) {
+  const useWorker = spawn === fork && (transport === 'worker' || (transport !== 'fork' && (process.platform === 'openharmony' || process.env.DSH_TAVERN_TEMPLATE_TRANSPORT === 'worker')))
   const defaultHeapMb = isMobileRuntime() ? 384 : 1024
   const heapMb = Number(maxOldSpaceMb ?? process.env.DSH_TAVERN_TEMPLATE_HEAP_MB ?? defaultHeapMb)
   if (!Number.isInteger(heapMb) || heapMb < 128 || heapMb > 4096) throw new RangeError('DSH_TAVERN_TEMPLATE_HEAP_MB 必须是 128 到 4096 之间的整数（MB）')
@@ -136,9 +138,10 @@ export function createServerTemplateRuntime({ rpc, store, timeoutMs = 120000, id
     record.closed = true
     finishStart(record)
     clearTimeout(record.idle)
+    record.closeHistory?.()
     for (const item of record.pending.values()) { clearTimeout(item.timer); item.reject(error) }
     record.pending.clear()
-    record.child.kill('SIGKILL')
+    record.kill()
     wakeCapacity()
   }
   function request(record, message) {
@@ -147,7 +150,7 @@ export function createServerTemplateRuntime({ rpc, store, timeoutMs = 120000, id
       const id = randomUUID()
       const timer = setTimeout(() => stop(record, Object.assign(new Error('服务端提示词模板执行超时，已停止执行；已开始的模板不会自动重试'), { code: 'FULL_TEMPLATE_EXECUTION_TIMEOUT' })), timeoutMs)
       record.pending.set(id, { resolve, reject, timer })
-      record.child.send({ ...message, id }, error => { if (error) stop(record, error) })
+      record.send({ ...message, id }, error => { if (error) stop(record, error) })
     })
   }
   async function start(sessionId, generation, priority = 1) {
@@ -177,31 +180,57 @@ export function createServerTemplateRuntime({ rpc, store, timeoutMs = 120000, id
       break
     }
     if (disposed || generation !== generations.get(sessionId)) throw new Error('提示词模板任务已取消')
-    // Do not inherit API keys, NODE_OPTIONS or arbitrary launch flags. File access
-    // is limited to executable dependencies and plugin code, never profile data.
     const modules = dirname(dirname(require.resolve('jsdom/package.json')))
     const jsdomEntry = pathToFileURL(require.resolve('jsdom')).href
     const plugin = fileURLToPath(new URL('../../', import.meta.url))
-    // Node 24 removed the experimental alias; older hosts still need it.
-    const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission'
-    const child = spawn(worker, [jsdomEntry], { env: { NODE_ENV: 'production', ...(process.platform === 'darwin' ? { MallocSpaceEfficient: '1' } : process.platform === 'linux' ? { MALLOC_ARENA_MAX: '2', MALLOC_TRIM_THRESHOLD_: '131072' } : {}), ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) },
-      execArgv: [permissionFlag, '--allow-fs-read=' + plugin, '--allow-fs-read=' + modules, '--optimize-for-size', '--max-semi-space-size=1', '--max-old-space-size=' + heapMb],
-      stdio: ['ignore', 'ignore', 'pipe', 'ipc', 'pipe'], serialization: 'advanced', windowsHide: true })
-    const record = { child, sessionId, pending: new Map(), busy: true, ready: false, closed: false, startSettled: false, stderr: '', usedAt: Date.now(), writes: Promise.resolve() }
+    let record, runner
+    if (useWorker) {
+      const readHistory = async args => {
+        if (record.closed || !record.busy) throw Error('Expired template history read')
+        return rpc('getPromptTemplateHistory', { sessionId, token: args.token, messageId: args.messageId })
+      }
+      const historyChannel = createTemplateHistoryWorkerChannel(readHistory)
+      const thread = new Worker(worker, {
+        env: { NODE_ENV: 'production' },
+        execArgv: [],
+        workerData: { jsdomEntry, historyPort: historyChannel.workerPort, historySignal: historyChannel.signalBuffer },
+        transferList: [historyChannel.workerPort],
+        stderr: true,
+        resourceLimits: { maxOldGenerationSizeMb: heapMb }
+      })
+      runner = thread
+      record = {
+        child: thread, sessionId, pending: new Map(), busy: true, ready: false, closed: false, startSettled: false, stderr: '', usedAt: Date.now(), writes: Promise.resolve(),
+        closeHistory: () => historyChannel.close(),
+        send(payload, cb) { try { thread.postMessage(payload); cb?.(null) } catch (err) { cb?.(err) } },
+        kill() { void thread.terminate().catch(() => {}) }
+      }
+    } else {
+      const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission'
+      const child = spawn(worker, [jsdomEntry], { env: { NODE_ENV: 'production', ...(process.platform === 'darwin' ? { MallocSpaceEfficient: '1' } : process.platform === 'linux' ? { MALLOC_ARENA_MAX: '2', MALLOC_TRIM_THRESHOLD_: '131072' } : {}), ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) },
+        execArgv: [permissionFlag, '--allow-fs-read=' + plugin, '--allow-fs-read=' + modules, '--optimize-for-size', '--max-semi-space-size=1', '--max-old-space-size=' + heapMb],
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc', 'pipe'], serialization: 'advanced', windowsHide: true })
+      runner = child
+      record = {
+        child, sessionId, pending: new Map(), busy: true, ready: false, closed: false, startSettled: false, stderr: '', usedAt: Date.now(), writes: Promise.resolve(),
+        send(payload, cb) { child.send(payload, cb) },
+        kill() { child.kill('SIGKILL') }
+      }
+      if (child.stdio?.[4]) {
+        serveTemplateHistoryPipe(child.stdio[4], async args => {
+          if (record.closed || !record.busy) throw Error('Expired template history read')
+          return rpc('getPromptTemplateHistory', { sessionId, token: args.token, messageId: args.messageId })
+        })
+      }
+    }
     startingCount++
     sessions.set(sessionId, record)
-    if (child.stdio?.[4]) {
-      serveTemplateHistoryPipe(child.stdio[4], async args => {
-        if(record.closed || !record.busy)throw Error('Expired template history read')
-        return rpc('getPromptTemplateHistory',{sessionId,token:args.token,messageId:args.messageId})
-      })
+    runner.on('error', error => stop(record, error))
+    if (runner.stderr) {
+      runner.stderr.setEncoding('utf8')
+      runner.stderr.on('data', chunk => { record.stderr = (record.stderr + chunk).slice(-16384) })
     }
-    child.on('error', error => stop(record, error))
-    // Retain only a bounded stderr tail. Wait for stdio to close so V8's fatal
-    // message is available; SIGABRT alone does not establish an OOM diagnosis.
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', chunk => { record.stderr = (record.stderr + chunk).slice(-16384) })
-    child.on('close', (code, signal) => {
+    runner.on(useWorker ? 'exit' : 'close', (code, signal) => {
       if (record.closed) return
       const outOfMemory = /FATAL ERROR:[^\r\n]*(?:heap out of memory|Reached heap limit|Ineffective mark-compacts near heap limit)/i.test(record.stderr)
       const diagnostic = { phase: record.ready ? 'execution' : 'initialization', exitCode: code, signal,
@@ -212,21 +241,19 @@ export function createServerTemplateRuntime({ rpc, store, timeoutMs = 120000, id
       const error = Object.assign(new Error(message), {
         code: outOfMemory ? 'FULL_TEMPLATE_OUT_OF_MEMORY' : 'FULL_TEMPLATE_WORKER_EXIT', workerDiagnostic: diagnostic
       })
-      try { onDiagnostic?.(diagnostic) } catch { /* Logging cannot prevent task rejection. */ }
+      try { onDiagnostic?.(diagnostic) } catch {}
       stop(record, error)
     })
-    child.on('message', async message => {
+    runner.on('message', async message => {
       if (record.closed) return
       if (message.type === 'result') {
         const item = record.pending.get(message.id)
         if (!item) return
         record.pending.delete(message.id); clearTimeout(item.timer)
-        // The template engine rethrows a failed RPC by its message alone: restore the code that RPC carried.
         const code = message.code || record.rpcErrorCodes?.get(message.error)
         record.rpcErrorCodes?.clear()
         message.error ? item.reject(Object.assign(new Error(message.error), code ? { code } : {})) : item.resolve(message.result)
       } else if (message.type === 'rpc') {
-        // Bind ownership here, not to the arguments supplied by template code.
         const operation = record.writes.then(async () => {
           if (record.closed || !record.busy || !rpcMethods.has(message.method)) throw new Error('Unsupported or expired template RPC')
           return rpc(message.method, { ...message.args, sessionId })
@@ -234,10 +261,10 @@ export function createServerTemplateRuntime({ rpc, store, timeoutMs = 120000, id
         record.writes = operation.catch(() => {})
         try {
           const result = await operation
-          if (!record.closed) child.send({ type: 'rpc-result', id: message.id, result }, () => {})
+          if (!record.closed) record.send({ type: 'rpc-result', id: message.id, result }, () => {})
         } catch (error) {
           if (error?.code) (record.rpcErrorCodes ||= new Map()).set(String(error.message || error), String(error.code))
-          if (!record.closed) child.send({ type: 'rpc-result', id: message.id, error: String(error.message || error), ...(error?.code ? { code: String(error.code) } : {}) }, () => {})
+          if (!record.closed) record.send({ type: 'rpc-result', id: message.id, error: String(error.message || error), ...(error?.code ? { code: String(error.code) } : {}) }, () => {})
         }
       }
     })
@@ -329,7 +356,7 @@ export function createServerTemplateRuntime({ rpc, store, timeoutMs = 120000, id
     synchronize: sessionId => invoke(sessionId, 'synchronize', {}, true),
     inspect: async sessionId => {
       const record = sessions.get(sessionId)
-      return { executor: 'node', heapMb, present: Boolean(record), ready: Boolean(record?.ready), busy: Boolean(record?.busy),
+      return { executor: useWorker ? 'worker' : 'node', heapMb, present: Boolean(record), ready: Boolean(record?.ready), busy: Boolean(record?.busy),
         phase: record?.busy ? 'executing' : 'idle', heartbeat: null, task: jobs.get(sessionId) || (store && await store.readJson(journalPath(sessionId))) || null }
     },
     cancel(sessionId) { generations.set(sessionId, randomUUID()); const record = sessions.get(sessionId); if (record) stop(record, new Error('提示词模板任务已手动取消')); wakeStart(sessionId); wakeCapacity() },

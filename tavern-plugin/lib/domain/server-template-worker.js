@@ -1,25 +1,21 @@
-import {createTemplateHistoryPipeClient} from './template-history-pipe.js'
+import {createTemplateHistoryPipeClient,createTemplateHistoryWorkerClient} from './template-history-pipe.js'
 import { readFile } from 'node:fs/promises'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { parentPort, workerData } from 'node:worker_threads'
 import { estimateWorldBookTokens } from './worldbook-activation.js'
 
-// The service resolves jsdom and passes its entry URL: this process has no NODE_OPTIONS, so it cannot rely on its own resolution.
-const { JSDOM, VirtualConsole } = await import(process.argv[2])
+const jsdomEntry = parentPort && workerData?.jsdomEntry ? workerData.jsdomEntry : process.argv[2]
+const { JSDOM, VirtualConsole } = await import(jsdomEntry)
 
-// Templates live in this disposable process, never in the service's JS realm.
-// jsdom supplies browser APIs; it is not the process isolation boundary.
 let session, dom, sequence = 0
 const pending = new Map()
 const readOnlyProjection = new AsyncLocalStorage()
-const send = message => { if (process.connected) process.send(message) }
+const send = parentPort
+  ? message => { parentPort.postMessage(message) }
+  : message => { if (process.connected) process.send(message) }
 const rpc = (method, args) => {
-  // Upstream schedules token statistics after returning its operation receipt.
-  // This pure estimate needs no session lease: calculate it here, using the
-  // same estimator as the host, without admitting expired state-changing RPCs.
   if (method === 'countFullTemplateTokens') return Promise.resolve({ tokens: estimateWorldBookTokens(args.text), estimator: 'unicode-estimate' })
   if (readOnlyProjection.getStore() && method !== 'getFullPromptTemplateState' && method !== 'getFullTemplateWorldbook') {
-    // Acknowledge changes within the worker so setvar/autosave can feed the
-    // next controller. Only the projection's text and local scopes are returned.
     if (method === 'saveFullPromptTemplateGlobals') return Promise.resolve({ updated: true, variables: args.variables })
     if (method === 'saveFullPromptTemplateSettings') return Promise.resolve({ updated: true, settings: args.settings })
     if (method === 'saveFullPromptTemplateState') return Promise.resolve({ updated: true, statePatch: [] })
@@ -31,7 +27,9 @@ const rpc = (method, args) => {
     send({ type: 'rpc', id, method, args })
   })
 }
-rpc.readHistory = createTemplateHistoryPipeClient()
+rpc.readHistory = parentPort && workerData?.historyPort && workerData?.historySignal
+  ? createTemplateHistoryWorkerClient(workerData.historyPort, workerData.historySignal)
+  : createTemplateHistoryPipeClient()
 async function initialize(sessionId, readOnly = false) {
   dom = new JSDOM('<!doctype html><div id="extensions_settings"></div>', {
     url: 'https://template.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
@@ -65,12 +63,11 @@ async function initialize(sessionId, readOnly = false) {
   session = await w.DSHTemplate.createServerTemplateSession({ sessionId, rpc,
     settingsHtml: await readFile(new URL('../vendor/st-prompt-template/upstream/settings.html', import.meta.url), 'utf8') })
 }
-process.on('message', async message => {
+async function handleMessage(message) {
   if (message.type === 'rpc-result') {
     const item = pending.get(message.id)
     if (!item) return
     pending.delete(message.id)
-    // An error crosses the process boundary as its message and code (a code decides retry vs failure upstream).
     message.error ? item.reject(Object.assign(new Error(message.error), message.code ? { code: message.code } : {})) : item.resolve(message.result)
     return
   }
@@ -82,5 +79,10 @@ process.on('message', async message => {
     else throw new Error('Unknown server template operation')
     send({ type: 'result', id: message.id, result })
   } catch (error) { send({ type: 'result', id: message.id, error: String(error.message || error), ...(error?.code ? { code: String(error.code) } : {}) }) }
-})
-process.on('disconnect', () => process.exit(0))
+}
+if (parentPort) {
+  parentPort.on('message', handleMessage)
+} else {
+  process.on('message', handleMessage)
+  process.on('disconnect', () => process.exit(0))
+}

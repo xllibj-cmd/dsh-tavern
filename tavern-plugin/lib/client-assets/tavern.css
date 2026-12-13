@@ -6939,3 +6939,18 @@ body :is(.ap-ui.dsh-card-detail, .dsh-tavern-resource-row) button.dsh-tavern-car
 .dsh-sg-summary-pill { font-size: 11.5px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); }
 .dsh-sg-summary-pill.is-current { border-color: var(--dsh-tavern-accent); color: var(--dsh-tavern-accent-active, var(--dsh-tavern-accent)); font-weight: 600; }
 
+:root[data-dsh-host-edge-to-edge="true"] :is(.pI_x6G_frame, [data-mobile-nav="frame"], [data-slot="root"] > [class*="_frame"]) {
+  box-sizing: border-box;
+  padding: var(--dsh-host-safe-top, 0px) var(--dsh-host-safe-right, 0px)
+           var(--dsh-host-safe-bottom, 0px) var(--dsh-host-safe-left, 0px);
+  padding-top: var(--dsh-host-safe-top, 0px) !important;
+}
+
+:root[data-dsh-host-edge-to-edge="true"] body.dsh-tavern-shell-active [data-mobile-nav="frame"] > :first-child {
+  padding-top: 0 !important;
+}
+
+:root[data-dsh-host-edge-to-edge="true"] :is(.pI_x6G_frame, [data-mobile-nav="frame"], [data-slot="root"] > [class*="_frame"]):has([data-phase="active"] [data-composer-seat]) {
+  padding-bottom: var(--dsh-host-gesture-bottom, var(--dsh-host-safe-bottom, 0px));
+}
+

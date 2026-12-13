@@ -58,6 +58,9 @@ export async function coverImageAsPng(data) {
   const type = coverImageType(data)
   if (!type) throw new Error('封面只支持 PNG、JPG、WebP 图片')
   if (type === 'image/png') return data
+  if (typeof WebAssembly === 'undefined') {
+    throw new Error('当前离线运行环境不支持服务端转码 JPG/WebP 封面，请上传 PNG 格式图片')
+  }
   const [decode, encode] = await Promise.all([decoderFor(type), encoderFor()])
   const pixels = await decode(data)
   return Buffer.from(await encode(pixels))

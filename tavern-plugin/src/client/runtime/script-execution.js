@@ -13,7 +13,9 @@
 			let lease = null;
 			// A visible desktop page executes card scripts itself; a hidden page
 			// or a phone lets the server run them (the page keeps its card UI).
-			const mobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(String(hostWindow.navigator && hostWindow.navigator.userAgent || ""));
+			const userAgent = String(hostWindow.navigator && hostWindow.navigator.userAgent || "");
+			const harmonyDesktop = hostWindow.__DSH_HARMONY_CAPABILITIES__?.deviceType === "2in1" || /\bPC;\s*OpenHarmony\b/i.test(userAgent);
+			const mobileDevice = !harmonyDesktop && (/Android|iPhone|iPad|iPod|Mobile/i.test(userAgent) || /\b(?:Phone|Tablet);\s*OpenHarmony\b/i.test(userAgent));
 			function pageVisible() {
 				const documentState = hostWindow.document && hostWindow.document.visibilityState;
 				return documentState !== "hidden";
