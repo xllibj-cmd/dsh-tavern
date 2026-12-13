@@ -116,6 +116,24 @@ void RunNodeBody() {
     setenv("DSH_HOST_ROOT", root.c_str(), 1);
     // A fresh run directory prevents an old status from appearing as success.
     setenv("DSH_HOST_STATUS_PATH", (root + "/node-status.json").c_str(), 1);
+    const auto parentSlash = root.find_last_of('/');
+    if (parentSlash != std::string::npos && parentSlash > 0) {
+        const std::string homeRoot = root.substr(0, parentSlash) + "/dsh-home-harmony-v3";
+        const std::string tmpRoot = homeRoot + "/tmp";
+        const std::string wsRoot = homeRoot + "/workspace";
+        const std::string agentsRoot = homeRoot + "/.agents";
+        mkdir(homeRoot.c_str(), 0700);
+        mkdir(tmpRoot.c_str(), 0700);
+        mkdir(wsRoot.c_str(), 0700);
+        mkdir(agentsRoot.c_str(), 0700);
+        setenv("HOME", homeRoot.c_str(), 1);
+        setenv("AGENTS_HOME", agentsRoot.c_str(), 1);
+        setenv("TMPDIR", tmpRoot.c_str(), 1);
+        setenv("TEMP", tmpRoot.c_str(), 1);
+        setenv("TMP", tmpRoot.c_str(), 1);
+        setenv("USER", "harmony", 0);
+        chdir(wsRoot.c_str());
+    }
     // Capture stderr diagnostics, not SIGABRT. Node/V8 fatal assertions may
     // still terminate this independent probe application; C++ catch and the
     // process.exit handler below do not isolate native aborts.

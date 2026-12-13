@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as disk from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire, stripTypeScriptTypes } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -212,6 +212,47 @@ test('v3.6 仓库外工作区 bundle 薄标记与虚拟符号链接重定向（�
       hooks.deregister();
     }
   } finally {
+    disk.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+test('v3.6 鸿蒙沙箱 HOME/TMPDIR/AGENTS_HOME 兜底与细粒度错误码分类', () => {
+  const boot = require('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs');
+  const saved = {
+    HOME: process.env.HOME,
+    AGENTS_HOME: process.env.AGENTS_HOME,
+    TMPDIR: process.env.TMPDIR,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+    USER: process.env.USER
+  };
+  const sandbox = disk.mkdtempSync(join(tmpdir(), 'dsh-v36-env-'));
+  try {
+    const homeDir = join(sandbox, 'dsh-home-harmony-v3');
+    delete process.env.HOME;
+    delete process.env.TMPDIR;
+    const envInfo = boot.ensureSandboxEnvironment(homeDir);
+    assert.equal(process.env.HOME, homeDir);
+    assert.equal(process.env.AGENTS_HOME, join(homeDir, '.agents'));
+    assert.equal(process.env.TMPDIR, join(homeDir, 'tmp'));
+    assert.equal(homedir(), homeDir);
+    assert.equal(disk.existsSync(envInfo.workspaceRoot), true);
+
+    assert.equal(boot.classifyBootErrorCode(new Error('PROFILE_BUNDLES_SKIPPED'), 'profile'), 'PROFILE_BUNDLES_SKIPPED');
+    assert.equal(boot.classifyBootErrorCode(new Error('SESSION_LIST_HTTP:404'), 'authentication'), 'SESSION_LIST_HTTP_404');
+    assert.equal(
+      boot.classifyBootErrorCode(Object.assign(new Error('uv_os_homedir returned ENOENT'), { code: 'ERR_SYSTEM_ERROR' }), 'plugins'),
+      'HOST_PLUGINS_ERR_SYSTEM_ERROR'
+    );
+    assert.equal(
+      boot.classifyBootErrorCode(new TypeError('cannot read /secret/path?token=abc'), 'client-graph'),
+      'HOST_CLIENT_GRAPH_TYPE_ERROR'
+    );
+    assert.match(boot.classifyBootErrorCode(new Error('raw /path?token=123'), 'plugins'), /^[A-Z][A-Z0-9_]{0,80}$/);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     disk.rmSync(sandbox, { recursive: true, force: true });
   }
 });

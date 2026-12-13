@@ -212,6 +212,80 @@ function normalizeBootError(error, port) {
   return error;
 }
 
+function classifyBootErrorCode(error, stageName) {
+  const rawMessage = String((error && error.message) || error || '');
+  if (/^[A-Z][A-Z0-9_]{0,80}$/.test(rawMessage)) return rawMessage;
+  const colonMatch = /^([A-Z][A-Z0-9_]{2,48}):([A-Za-z0-9._-]{1,24})$/.exec(rawMessage);
+  if (colonMatch) {
+    const prefix = colonMatch[1];
+    const detail = colonMatch[2].toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    return (detail ? prefix + '_' + detail : prefix).slice(0, 80);
+  }
+  const stageTag = String(stageName || 'STARTUP').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'STARTUP';
+  const rawCode = error?.code || error?.cause?.code;
+  const codeTag = typeof rawCode === 'string' && /^[A-Za-z][A-Za-z0-9_]{1,36}$/.test(rawCode)
+    ? rawCode.toUpperCase()
+    : '';
+  const nameTag = !codeTag && typeof error?.name === 'string' && error.name !== 'Error' && /^[A-Za-z][A-Za-z0-9]{1,30}$/.test(error.name)
+    ? error.name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase()
+    : '';
+  const suffix = codeTag || nameTag;
+  return (suffix ? 'HOST_' + stageTag + '_' + suffix : 'HOST_STARTUP_FAILED_' + stageTag).slice(0, 80);
+}
+
+let sandboxOsOriginals = null;
+function ensureSandboxEnvironment(homeRoot) {
+  const resolvedHome = path.resolve(homeRoot);
+  const tmpRoot = path.join(resolvedHome, 'tmp');
+  const workspaceRoot = path.join(resolvedHome, 'workspace');
+  const agentsRoot = path.join(resolvedHome, '.agents');
+  fs.mkdirSync(resolvedHome, { recursive: true });
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  fs.mkdirSync(agentsRoot, { recursive: true });
+  process.env.HOME = resolvedHome;
+  process.env.AGENTS_HOME = agentsRoot;
+  process.env.TMPDIR = tmpRoot;
+  process.env.TEMP = tmpRoot;
+  process.env.TMP = tmpRoot;
+  if (!process.env.USER) process.env.USER = 'harmony';
+  if (!sandboxOsOriginals) {
+    sandboxOsOriginals = { homedir: os.homedir, userInfo: os.userInfo };
+  }
+  os.homedir = function harmonyHomedir() {
+    try {
+      const value = sandboxOsOriginals.homedir.call(os);
+      if (typeof value === 'string' && value.length > 0) return value;
+    } catch {}
+    return process.env.HOME || resolvedHome;
+  };
+  os.userInfo = function harmonyUserInfo(options) {
+    try {
+      return sandboxOsOriginals.userInfo.call(os, options);
+    } catch {
+      const username = process.env.USER || 'harmony';
+      const homedir = process.env.HOME || resolvedHome;
+      const encoding = options && options.encoding;
+      if (encoding === 'buffer') {
+        return { uid: -1, gid: -1, username: Buffer.from(username), homedir: Buffer.from(homedir), shell: null };
+      }
+      return { uid: -1, gid: -1, username, homedir, shell: null };
+    }
+  };
+  let needsChdir = false;
+  try {
+    const currentCwd = process.cwd();
+    if (!currentCwd || currentCwd === '/') needsChdir = true;
+    else fs.accessSync(currentCwd, fs.constants.W_OK);
+  } catch {
+    needsChdir = true;
+  }
+  if (needsChdir) {
+    try { process.chdir(workspaceRoot); } catch {}
+  }
+  return { homeRoot: resolvedHome, tmpRoot, workspaceRoot, agentsRoot };
+}
+
 function createHarmonyOverlayPatches(homeRoot) {
   return [
     {
@@ -627,10 +701,10 @@ async function startHost(options) {
     report.timing = trace.snapshot();
     report.status = 'failed';
     report.error = String((normalized && normalized.message) || normalized);
-    const fixedCode = /^[A-Z][A-Z0-9_]{0,80}$/.test(report.error) ? report.error : 'HOST_STARTUP_FAILED';
+    const fixedCode = classifyBootErrorCode(normalized, report.stage);
     report.runtimeInstall = { ...report.runtimeInstall, phase: 'failed', errorCode: fixedCode };
     writeStatus(statusPath, report);
-    throw Object.assign(new Error(report.error), { stage: report.stage });
+    throw Object.assign(new Error(report.error), { stage: report.stage, code: fixedCode });
   };
 
   let profileHooks = null;
@@ -677,6 +751,8 @@ async function startHost(options) {
     startupTimer.unref();
     installNoSymlinkFallback();
     installNoHardLinkFallback();
+    const homeRoot = path.join(path.dirname(root), 'dsh-home-harmony-v3');
+    const sandboxEnv = ensureSandboxEnvironment(homeRoot);
 
     const compat = installIfNeeded(line => process.stderr.write(line + '\n'));
     report.compat = summarizeCompat(compat);
@@ -736,7 +812,7 @@ async function startHost(options) {
     }
 
     stage('home');
-    const homeRoot = path.join(path.dirname(root), 'dsh-home-harmony-v3');
+
     report.homeRoot = homeRoot;
     fs.mkdirSync(homeRoot, { recursive: true });
     process.env.DSH_HOME = homeRoot;
@@ -807,7 +883,14 @@ async function startHost(options) {
       }
     };
     const environment = launchEnvironment.createLaunchEnvironmentSnapshot([{
-      source: 'process', values: { DSH_HOME: homeRoot, DSH_TELEMETRY_DISABLED: '1' }
+      source: 'process',
+      values: {
+        DSH_HOME: homeRoot,
+        HOME: sandboxEnv.homeRoot,
+        AGENTS_HOME: sandboxEnv.agentsRoot,
+        TMPDIR: sandboxEnv.tmpRoot,
+        DSH_TELEMETRY_DISABLED: '1'
+      }
     }]);
     const webPortArg = Number.isInteger(configuration.port) && configuration.port >= 0
       ? String(configuration.port)
@@ -917,11 +1000,15 @@ async function startHost(options) {
     return { report, context, stop };
   } catch (error) {
     clearTimeout(startupTimer);
-    markRuntimeInstallFailed(root, error);
+    let port = 0;
+    try { port = resolveHostWebPort(root); } catch {}
+    const normalized = normalizeBootError(error, port);
+    const classified = classifyBootErrorCode(normalized, report.stage);
+    markRuntimeInstallFailed(root, Object.assign(new Error(classified), { cause: normalized }));
     try { if (stopReadiness) await stopReadiness(); } catch {}
     try { if (bootedContext !== null) await bootedContext.fiber.dispose(); } catch {}
     if (profileHooks) { profileHooks.deregister(); profileHooks = null; }
-    settleFailure(error);
+    settleFailure(normalized);
   }
 }
 
@@ -929,6 +1016,8 @@ module.exports = {
   startHost,
   resolveDeviceType,
   normalizeBootError,
+  classifyBootErrorCode,
+  ensureSandboxEnvironment,
   createHarmonyOverlayPatches,
   createHarmonyDesktopPatches: createHarmonyOverlayPatches,
   isIsolatedStartupBlock,

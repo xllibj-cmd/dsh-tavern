@@ -158,8 +158,9 @@ async function resolveRuntime(options={}) {
   if(state.unverifiableLegacyRuntimeDirectory && !state.current && !retry) throw Error('LEGACY_RUNTIME_UNVERIFIABLE');
   const payload=launch.runtimePayloadManifest ? require('./runtime-installer.cjs').validatePayloadManifest(read(launch.runtimePayloadManifest)) : null;
   const same=payload && state.current?.payloadSha256 === payload.archive.sha256;
+  const currentCompatible=Boolean(state.current && (!payload || state.current.dshVersion === payload.dshVersion));
   if (!retry && (same || !payload || state.blocked.includes(payload.archive.sha256) || state.current?.mode === 'web')) {
-    if(!state.current) throw Error('RUNTIME_INSTALL_BLOCKED_AFTER_FAILURE');
+    if(!currentCompatible) throw Error('RUNTIME_INSTALL_BLOCKED_AFTER_FAILURE');
     try {
       const verifyMs=await verify(parent,state.current,onProgress);
       mirror(parent,state.current);emit({verifyMs});

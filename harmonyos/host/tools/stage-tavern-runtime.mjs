@@ -298,7 +298,8 @@ export async function stageTavernRuntime(options = {}) {
       ...tree,
       profile: description,
       patches,
-      shims: ['sharp-header-only', 'node-addon-system-flock-single-process', 'node-addon-require-builtin-internals']
+      shims: ['sharp-header-only', 'node-addon-system-flock-single-process', 'node-addon-require-builtin-internals'],
+      hostSandboxDefaults: ['HOME', 'AGENTS_HOME', 'TMPDIR', 'workspace']
     }
     writeJson(path.join(staging, 'runtime-manifest.json'), manifest)
     if (existsSync(destination)) throw new Error('Candidate destination already exists: ' + destination)
