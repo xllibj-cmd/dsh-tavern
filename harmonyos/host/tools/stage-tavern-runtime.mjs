@@ -94,6 +94,127 @@ function pruneUnneededNativeAndHeavy(modules) {
   pruneWalk(modules, 0)
 }
 
+const LICENSE_PREFIX = /^(?:license|licence|notice|copying|patents|third[-_]party|authors)/i
+const KEEP_MD_PATHS = new Set(['bowser/README.md'])
+const ST_PROMPT_UPSTREAM_KEEP = new Set(['settings.html', 'LICENSE'])
+
+function isEmptyDir(directory) {
+  try { return readdirSync(directory).length === 0 } catch { return false }
+}
+
+export function hoistScopedDuplicatePackages(modules) {
+  const scopeDir = path.join(modules, '@deepseek-ai')
+  if (!existsSync(scopeDir)) return { hoisted: 0, removedCopies: 0 }
+  const groups = new Map()
+  for (const entry of readdirSync(scopeDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === 'node_modules') continue
+    const nestedNm = path.join(scopeDir, entry.name, 'node_modules')
+    if (!existsSync(nestedNm)) continue
+    for (const item of readdirSync(nestedNm, { withFileTypes: true })) {
+      if (!item.isDirectory() || item.name.startsWith('.')) continue
+      const candidates = item.name.startsWith('@')
+        ? readdirSync(path.join(nestedNm, item.name), { withFileTypes: true })
+            .filter(sub => sub.isDirectory())
+            .map(sub => ({ name: item.name + '/' + sub.name, dir: path.join(nestedNm, item.name, sub.name), nestedNm }))
+        : [{ name: item.name, dir: path.join(nestedNm, item.name), nestedNm }]
+      for (const candidate of candidates) {
+        const pkgPath = path.join(candidate.dir, 'package.json')
+        if (!existsSync(pkgPath)) continue
+        let version = ''
+        try { version = json(pkgPath).version || '' } catch { continue }
+        if (!version) continue
+        const list = groups.get(candidate.name) || []
+        list.push({ ...candidate, version })
+        groups.set(candidate.name, list)
+      }
+    }
+  }
+  const sharedNm = path.join(scopeDir, 'node_modules')
+  let hoisted = 0, removedCopies = 0
+  for (const [pkgName, list] of groups.entries()) {
+    const counts = new Map()
+    for (const item of list) counts.set(item.version, (counts.get(item.version) || 0) + 1)
+    let bestVersion = '', bestCount = 0
+    for (const [ver, count] of counts.entries()) {
+      if (count > bestCount) { bestVersion = ver; bestCount = count }
+    }
+    if (bestCount < 2) continue
+    const matching = list.filter(item => item.version === bestVersion)
+    const canonicalDest = path.join(sharedNm, pkgName)
+    if (!existsSync(canonicalDest)) {
+      mkdirSync(path.dirname(canonicalDest), { recursive: true })
+      renameSync(matching[0].dir, canonicalDest)
+      hoisted++
+      matching.shift()
+    }
+    for (const duplicate of matching) {
+      rmSync(duplicate.dir, { recursive: true, force: true })
+      removedCopies++
+    }
+    for (const item of list) {
+      const scopeParent = pkgName.includes('/') ? path.join(item.nestedNm, pkgName.split('/')[0]) : null
+      if (scopeParent && isEmptyDir(scopeParent)) rmSync(scopeParent, { recursive: true, force: true })
+      if (isEmptyDir(item.nestedNm)) rmSync(item.nestedNm, { recursive: true, force: true })
+    }
+  }
+  return { hoisted, removedCopies }
+}
+
+export function pruneRuntimeBloat(staging) {
+  const modules = path.join(staging, 'node_modules')
+  let removedFiles = 0
+  if (existsSync(modules)) {
+    function walkModules(directory, inSrc) {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const full = path.join(directory, entry.name)
+        const rel = path.relative(modules, full).split(path.sep).join('/')
+        if (entry.isDirectory()) {
+          if (rel === '@mixmark-io/domino/.yarn' || rel === 'dsh-better-sidebar/src') {
+            rmSync(full, { recursive: true, force: true })
+            continue
+          }
+          walkModules(full, inSrc || entry.name === 'src')
+          if (isEmptyDir(full)) rmSync(full, { recursive: true, force: true })
+          continue
+        }
+        if (rel === 'dsh-web-mobile/assets/banner.png') {
+          rmSync(full, { force: true })
+          removedFiles++
+          continue
+        }
+        if (rel.startsWith('react-dom/cjs/') && /(?:profiling|\.bun\.|\.edge\.)/i.test(entry.name)) {
+          rmSync(full, { force: true })
+          removedFiles++
+          continue
+        }
+        if (inSrc && /\.(?:ts|tsx|mts|cts)$/i.test(entry.name)) {
+          rmSync(full, { force: true })
+          removedFiles++
+          continue
+        }
+        if (/\.md$/i.test(entry.name)) {
+          if (LICENSE_PREFIX.test(entry.name)) continue
+          const tail = rel.includes('node_modules/') ? rel.slice(rel.lastIndexOf('node_modules/') + 'node_modules/'.length) : rel
+          if (KEEP_MD_PATHS.has(rel) || KEEP_MD_PATHS.has(tail)) continue
+          if (/(?:^|\/)(?:assets|devtools|skills)\//.test(rel)) continue
+          rmSync(full, { force: true })
+          removedFiles++
+        }
+      }
+    }
+    walkModules(modules, false)
+  }
+  const stUpstream = path.join(staging, 'tavern-plugin/lib/vendor/st-prompt-template/upstream')
+  if (existsSync(stUpstream)) {
+    for (const entry of readdirSync(stUpstream, { withFileTypes: true })) {
+      if (ST_PROMPT_UPSTREAM_KEEP.has(entry.name)) continue
+      rmSync(path.join(stUpstream, entry.name), { recursive: true, force: true })
+      removedFiles++
+    }
+  }
+  return { removedFiles }
+}
+
 function applyDshPatches(modules) {
   const results = []
   const run = (name, fn) => {
@@ -279,6 +400,8 @@ export async function stageTavernRuntime(options = {}) {
     cpSync(path.join(payload, 'shims/sharp'), path.join(modules, 'sharp'), { recursive: true })
     // Apply official DSH 0.2.2 runtime patches
     const patches = applyDshPatches(modules)
+    const dedup = hoistScopedDuplicatePackages(modules)
+    const pruned = pruneRuntimeBloat(staging)
 
     mkdirSync(path.join(staging, 'locks'), { recursive: true })
     writeFileSync(path.join(staging, 'locks/cli-runtime.package-lock.json'), cliLockBytes)
@@ -298,6 +421,7 @@ export async function stageTavernRuntime(options = {}) {
       ...tree,
       profile: description,
       patches,
+      optimization: { dedup, pruned },
       shims: ['sharp-header-only', 'node-addon-system-flock-single-process', 'node-addon-require-builtin-internals'],
       hostSandboxDefaults: ['HOME', 'AGENTS_HOME', 'TMPDIR', 'workspace'],
       directoryPicker: 'browse'

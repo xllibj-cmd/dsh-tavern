@@ -120,3 +120,31 @@ test('progress is throttled rather than emitted per file and ends with full veri
   for (let index = 1; index < events.length - 1; index++) assert.ok(events[index].time - events[index - 1].time >= 190);
   assert.deepEqual(events.at(-1).event, { phase: 'verifying', files: 256, bytes: 256, totalFiles: 256, totalBytes: 256 });
 });
+test('fast verifier validates pinned manifest hash and tavern-v36 sentinels without full tree read', async t => {
+  const { root, expected } = await fixture(t);
+  const { verifyRuntimeFast } = load();
+  const manifestSha256 = sha(await readFile(path.join(root, 'runtime-manifest.json')));
+  const fast = verifyRuntimeFast(root, { ...expected, manifestSha256 });
+  assert.equal(fast.mode, 'fast');
+  assert.equal(fast.manifestSha256, manifestSha256);
+
+  const v36Manifest = { ...expected, kind: 'harmony-tavern-v36' };
+  const v36Bytes = JSON.stringify(v36Manifest);
+  await writeFile(path.join(root, 'runtime-manifest.json'), v36Bytes);
+  const v36Sha = sha(v36Bytes);
+  assert.throws(() => verifyRuntimeFast(root, { ...expected, manifestSha256: v36Sha }), /RUNTIME_SENTINEL_MISSING/);
+
+  for (const rel of [
+    'node_modules/@deepseek-ai/dsh/package.json',
+    'node_modules/@deepseek-ai/dsh-app-boot/lib/index.js',
+    'tavern-plugin/package.json',
+    'tavern-plugin/lib/index.js',
+    'tavern-plugin/lib/client.js'
+  ]) {
+    await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+    await writeFile(path.join(root, rel), '{}');
+  }
+  assert.equal(verifyRuntimeFast(root, { ...expected, manifestSha256: v36Sha }).mode, 'fast');
+  await writeFile(path.join(root, 'runtime-manifest.json'), '{}');
+  assert.throws(() => verifyRuntimeFast(root, { ...expected, manifestSha256: v36Sha }), /RUNTIME_MANIFEST_MISMATCH/);
+});

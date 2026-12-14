@@ -389,6 +389,8 @@ module.exports = {
   resolveRuntime: (...args) => require('./runtime-transactions.cjs').resolveRuntime(...args),
   commitRuntimeSelection: (...args) => require('./runtime-transactions.cjs').commitRuntimeSelection(...args),
   markRuntimeInstallFailed: (...args) => require('./runtime-transactions.cjs').markRuntimeInstallFailed(...args),
+  evictionCandidates: (...args) => require('./runtime-transactions.cjs').evictionCandidates(...args),
+  pruneRetiredArtifacts: (...args) => require('./runtime-transactions.cjs').pruneRetiredArtifacts(...args),
   extractRuntimeArchive,
   validatePayloadManifest,
   validateRuntimeManifest,

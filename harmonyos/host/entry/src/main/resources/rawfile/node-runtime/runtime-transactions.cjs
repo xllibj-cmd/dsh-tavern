@@ -49,12 +49,17 @@ function descriptor(parent, name, mode, payload) {
     runtime:{files:manifest.files,bytes:manifest.bytes,treeSha256:manifest.treeSha256,
       manifestSha256:crypto.createHash('sha256').update(bytes).digest('hex')}};
 }
-async function verify(parent, value, progress) {
+async function verify(parent, value, progress, mode = 'full') {
   validDescriptor(value);
-  const {verifyRuntimeTree} = require('./runtime-integrity.cjs');
+  const integrity = require('./runtime-integrity.cjs');
   const start = performance.now();
-  await verifyRuntimeTree(path.join(parent,value.runtimeDirectory),value.runtime,{onProgress:progress});
-  return Math.round(performance.now()-start);
+  const target = path.join(parent, value.runtimeDirectory);
+  if (mode === 'fast') {
+    integrity.verifyRuntimeFast(target, value.runtime, { onProgress: progress });
+  } else {
+    await integrity.verifyRuntimeTree(target, value.runtime, { onProgress: progress });
+  }
+  return Math.round(performance.now() - start);
 }
 function save(parent,state, checkpoint) {
   atomic(path.join(parent,STATE),state);
@@ -117,14 +122,18 @@ async function load(parent, progress) {
   return migrated;
 }
 async function resolveRuntime(options={}) {
-  const {root, launch={}, configuration={}, onProgress=()=>{}, checkpoint} = options;
+  const {root, launch={}, configuration={}, onProgress=()=>{}, checkpoint, verifyMode='full'} = options;
   const parent=path.dirname(root);
+  const confirmedVerifyMode = verifyMode === 'fast' ? 'fast' : 'full';
   if(configuration.runtimeRoot) {
     const bytes=fs.readFileSync(path.join(configuration.runtimeRoot,'runtime-manifest.json'));
     const manifest=JSON.parse(bytes);
     const mode=configuration.mode || ((manifest.kind === 'harmony-tavern-v36' || manifest.kind === 'harmony-tavern-candidate')?'tavern':'web');
-    await require('./runtime-integrity.cjs').verifyRuntimeTree(configuration.runtimeRoot,{...manifest,manifestSha256:crypto.createHash('sha256').update(bytes).digest('hex')},{onProgress});
-    return {runtimeRoot:configuration.runtimeRoot,mode,source:'configuration',candidate:false};
+    const expected = {...manifest,manifestSha256:crypto.createHash('sha256').update(bytes).digest('hex')};
+    const integrity = require('./runtime-integrity.cjs');
+    if (confirmedVerifyMode === 'fast') integrity.verifyRuntimeFast(configuration.runtimeRoot, expected, {onProgress});
+    else await integrity.verifyRuntimeTree(configuration.runtimeRoot, expected, {onProgress});
+    return {runtimeRoot:configuration.runtimeRoot,mode,source:'configuration',candidate:false,verifyMode:confirmedVerifyMode};
   }
   require('./runtime-integrity.cjs').assertManagedParent(parent);
   const state=await load(parent,onProgress);
@@ -159,12 +168,14 @@ async function resolveRuntime(options={}) {
   const payload=launch.runtimePayloadManifest ? require('./runtime-installer.cjs').validatePayloadManifest(read(launch.runtimePayloadManifest)) : null;
   const same=payload && state.current?.payloadSha256 === payload.archive.sha256;
   const currentCompatible=Boolean(state.current && (!payload || state.current.dshVersion === payload.dshVersion));
+  const recovered = state.phase === 'failed';
   if (!retry && (same || !payload || state.blocked.includes(payload.archive.sha256) || state.current?.mode === 'web')) {
     if(!currentCompatible) throw Error('RUNTIME_INSTALL_BLOCKED_AFTER_FAILURE');
+    const activeVerifyMode = (confirmedVerifyMode === 'fast' && state.phase === 'confirmed' && !recovered && !priorTimeout) ? 'fast' : 'full';
     try {
-      const verifyMs=await verify(parent,state.current,onProgress);
-      mirror(parent,state.current);emit({verifyMs});
-      return {runtimeRoot:path.join(parent,state.current.runtimeDirectory),mode:state.current.mode,source:'confirmed',candidate:false,installState:summary(state,{verifyMs})};
+      const verifyMs=await verify(parent,state.current,onProgress,activeVerifyMode);
+      mirror(parent,state.current);emit({verifyMs,verifyMode:activeVerifyMode});
+      return {runtimeRoot:path.join(parent,state.current.runtimeDirectory),mode:state.current.mode,source:'confirmed',candidate:false,verifyMode:activeVerifyMode,installState:summary(state,{verifyMs,verifyMode:activeVerifyMode})};
     } catch(error) {
       if(state.current.payloadSha256 && !state.blocked.includes(state.current.payloadSha256)) state.blocked.push(state.current.payloadSha256);
       state.errorCode='RUNTIME_INTEGRITY_FAILED';state.phase='failed';
@@ -229,4 +240,99 @@ function markRuntimeInstallFailed(root,error) {
   if(state.candidate?.payloadSha256 && !state.blocked.includes(state.candidate.payloadSha256)) state.blocked.push(state.candidate.payloadSha256);
   save(parent,state);
 }
-module.exports={resolveRuntime,commitRuntimeSelection,markRuntimeInstallFailed};
+const STAGING_DIRECTORY = /^\.runtime-install-[a-f0-9]+$/;
+const PAYLOAD_DIRECTORY = /^(?:[a-f0-9]{64}|\.[a-f0-9]{64}-[a-zA-Z0-9-]+\.tmp)$/;
+const HOST_DIRECTORY = /^host-(\d+)$/;
+
+function evictionCandidates(parent, state, options = {}) {
+  const activeHostDirectory = typeof options.activeHostDirectory === 'string' ? options.activeHostDirectory : '';
+  const activePayloadSha256 = typeof options.activePayloadSha256 === 'string' ? options.activePayloadSha256 : '';
+  const keepHostDirectories = Number.isInteger(options.keepHostDirectories) && options.keepHostDirectories >= 0
+    ? options.keepHostDirectories : 5;
+  const keepRuntimes = new Set([
+    state?.current?.runtimeDirectory,
+    state?.previous?.runtimeDirectory,
+    state?.candidate?.runtimeDirectory,
+    state?.unverifiableLegacyRuntimeDirectory,
+    state?.unverifiablePreviousRuntimeDirectory
+  ].filter(Boolean));
+  const keepPayloads = new Set([
+    state?.current?.payloadSha256,
+    state?.previous?.payloadSha256,
+    state?.candidate?.payloadSha256,
+    activePayloadSha256
+  ].filter(Boolean));
+  const keepHosts = new Set([activeHostDirectory, state?.hostDirectory].filter(Boolean));
+  const runtimes = [];
+  const hostsAll = [];
+  if (fs.existsSync(parent)) {
+    for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      const name = entry.name;
+      if ((DIRECTORY.test(name) || STAGING_DIRECTORY.test(name)) && !keepRuntimes.has(name)) {
+        runtimes.push(name);
+        continue;
+      }
+      const hostMatch = HOST_DIRECTORY.exec(name);
+      if (hostMatch && !keepHosts.has(name)) {
+        hostsAll.push({ name, ts: Number(hostMatch[1]) || 0 });
+      }
+    }
+  }
+  hostsAll.sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name));
+  const hosts = hostsAll.slice(keepHostDirectories).map(item => item.name);
+  const payloads = [];
+  const payloadRoot = path.join(parent, 'runtime-payload');
+  if (fs.existsSync(payloadRoot)) {
+    const info = fs.lstatSync(payloadRoot);
+    if (!info.isSymbolicLink() && info.isDirectory()) {
+      for (const entry of fs.readdirSync(payloadRoot, { withFileTypes: true })) {
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+        if (PAYLOAD_DIRECTORY.test(entry.name) && !keepPayloads.has(entry.name)) {
+          payloads.push(entry.name);
+        }
+      }
+    }
+  }
+  runtimes.sort();
+  payloads.sort();
+  hosts.sort();
+  return { runtimes, payloads, hosts };
+}
+
+function pruneRetiredArtifacts(parent, options = {}) {
+  const integrity = require('./runtime-integrity.cjs');
+  const managed = integrity.assertManagedParent(parent);
+  const state = options.state || read(path.join(managed, STATE));
+  if (!state || state.schema !== 2 || state.phase !== 'confirmed') {
+    return { skipped: true, removedRuntimes: 0, removedPayloads: 0, removedHosts: 0, errors: [] };
+  }
+  const candidates = evictionCandidates(managed, state, options);
+  const errors = [];
+  const removeSafe = (target) => {
+    try {
+      const info = fs.lstatSync(target);
+      if (info.isSymbolicLink() || !info.isDirectory()) return false;
+      integrity.assertManagedParent(target);
+      fs.rmSync(target, { recursive: true, force: true });
+      return true;
+    } catch (error) {
+      errors.push(path.basename(target) + ':' + String(error?.code || error?.message || error));
+      return false;
+    }
+  };
+  let removedRuntimes = 0, removedPayloads = 0, removedHosts = 0;
+  for (const name of candidates.runtimes) {
+    if (removeSafe(path.join(managed, name))) removedRuntimes++;
+  }
+  const payloadRoot = path.join(managed, 'runtime-payload');
+  for (const name of candidates.payloads) {
+    if (removeSafe(path.join(payloadRoot, name))) removedPayloads++;
+  }
+  for (const name of candidates.hosts) {
+    if (removeSafe(path.join(managed, name))) removedHosts++;
+  }
+  return { skipped: false, removedRuntimes, removedPayloads, removedHosts, errors };
+}
+
+module.exports={resolveRuntime,commitRuntimeSelection,markRuntimeInstallFailed,evictionCandidates,pruneRetiredArtifacts};

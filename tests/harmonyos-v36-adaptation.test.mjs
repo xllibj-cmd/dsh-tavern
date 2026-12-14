@@ -446,3 +446,111 @@ test('v3.6 鸿蒙横屏与键盘态：页面主体不为侧边挖孔整列让位
   assert.match(keyboardRule[0], /padding-bottom: 0px !important;/);
   assert.ok(tavernCss.indexOf(keyboardRule[0]) > tavernCss.indexOf(gestureRule[0]), '键盘规则必须排在手势区规则之后');
 });
+test('v3.6 鸿蒙构建期去重与白名单裁剪：扁平提升重复 zod 且保留许可证与运行期必需资源', async () => {
+  const { hoistScopedDuplicatePackages, pruneRuntimeBloat } = await import('../harmonyos/host/tools/stage-tavern-runtime.mjs');
+  const sandbox = disk.mkdtempSync(join(tmpdir(), 'dsh-v36-prune-'));
+  try {
+    const nm = join(sandbox, 'node_modules');
+    const writeFileAt = (rel, content = 'x') => {
+      const full = join(sandbox, rel);
+      disk.mkdirSync(join(full, '..'), { recursive: true });
+      disk.writeFileSync(full, content);
+    };
+    writeFileAt('node_modules/zod/package.json', JSON.stringify({ name: 'zod', version: '4.6.5' }));
+    for (const pkg of ['dsh-a', 'dsh-b', 'dsh-c']) {
+      writeFileAt(`node_modules/@deepseek-ai/${pkg}/node_modules/zod/package.json`, JSON.stringify({ name: 'zod', version: '4.6.6' }));
+      writeFileAt(`node_modules/@deepseek-ai/${pkg}/node_modules/zod/index.js`, 'export const v = "4.6.6";');
+    }
+    writeFileAt('node_modules/@deepseek-ai/dsh-a/src/index.ts', 'export const a: number = 1;');
+    writeFileAt('node_modules/@deepseek-ai/dsh-a/lib/index.js', 'export const a = 1;');
+    writeFileAt('node_modules/@deepseek-ai/dsh-a/README.md', '# readme');
+    writeFileAt('node_modules/@deepseek-ai/dsh-a/LICENSE.md', 'MIT');
+    writeFileAt('node_modules/@deepseek-ai/dsh-skill-badge/assets/dsh-badge.md', '# badge');
+    writeFileAt('node_modules/@deepseek-ai/dsh-experimental-inspector/lib/devtools/issues/x.md', '# issue');
+    writeFileAt('node_modules/bowser/README.md', '# bowser');
+    writeFileAt('node_modules/dsh-web-mobile/assets/banner.png', 'png');
+    writeFileAt('node_modules/react-dom/cjs/react-dom-profiling.profiling.js', 'prof');
+    writeFileAt('node_modules/react-dom/cjs/react-dom.development.js', 'dev');
+    writeFileAt('tavern-plugin/lib/vendor/st-prompt-template/upstream/settings.html', '<div/>');
+    writeFileAt('tavern-plugin/lib/vendor/st-prompt-template/upstream/LICENSE', 'MIT');
+    writeFileAt('tavern-plugin/lib/vendor/st-prompt-template/upstream/libs/faker.mjs', 'faker');
+
+    const dedup = hoistScopedDuplicatePackages(nm);
+    assert.deepEqual(dedup, { hoisted: 1, removedCopies: 2 });
+    assert.equal(JSON.parse(disk.readFileSync(join(nm, 'zod/package.json'), 'utf8')).version, '4.6.5');
+    assert.equal(JSON.parse(disk.readFileSync(join(nm, '@deepseek-ai/node_modules/zod/package.json'), 'utf8')).version, '4.6.6');
+    assert.equal(disk.existsSync(join(nm, '@deepseek-ai/dsh-b/node_modules/zod')), false);
+
+    pruneRuntimeBloat(sandbox);
+    assert.equal(disk.existsSync(join(nm, '@deepseek-ai/dsh-a/src/index.ts')), false);
+    assert.equal(disk.existsSync(join(nm, '@deepseek-ai/dsh-a/lib/index.js')), true);
+    assert.equal(disk.existsSync(join(nm, '@deepseek-ai/dsh-a/README.md')), false);
+    assert.equal(disk.existsSync(join(nm, '@deepseek-ai/dsh-a/LICENSE.md')), true);
+    assert.equal(disk.existsSync(join(nm, '@deepseek-ai/dsh-skill-badge/assets/dsh-badge.md')), true);
+    assert.equal(disk.existsSync(join(nm, '@deepseek-ai/dsh-experimental-inspector/lib/devtools/issues/x.md')), true);
+    assert.equal(disk.existsSync(join(nm, 'bowser/README.md')), true);
+    assert.equal(disk.existsSync(join(nm, 'dsh-web-mobile/assets/banner.png')), false);
+    assert.equal(disk.existsSync(join(nm, 'react-dom/cjs/react-dom-profiling.profiling.js')), false);
+    assert.equal(disk.existsSync(join(nm, 'react-dom/cjs/react-dom.development.js')), true);
+    assert.equal(disk.existsSync(join(sandbox, 'tavern-plugin/lib/vendor/st-prompt-template/upstream/settings.html')), true);
+    assert.equal(disk.existsSync(join(sandbox, 'tavern-plugin/lib/vendor/st-prompt-template/upstream/LICENSE')), true);
+    assert.equal(disk.existsSync(join(sandbox, 'tavern-plugin/lib/vendor/st-prompt-template/upstream/libs/faker.mjs')), false);
+  } finally {
+    disk.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳过重复哈希、存储占用统计', async () => {
+  const sandbox = disk.mkdtempSync(join(tmpdir(), 'dsh-v36-index-p0-'));
+  try {
+    const archiveDir = join(sandbox, 'runtime-payload', 'a'.repeat(64));
+    disk.mkdirSync(archiveDir, { recursive: true });
+    disk.writeFileSync(join(archiveDir, 'runtime-payload.json'), '{"ok":1}');
+    disk.writeFileSync(join(archiveDir, 'runtime-payload.tar.gz'), 'payload-bytes');
+    disk.mkdirSync(join(sandbox, 'dsh-home-harmony-v3/profile-data/tavern/asset-packs'), { recursive: true });
+    disk.writeFileSync(join(sandbox, 'dsh-home-harmony-v3/profile-data/tavern/asset-packs/a.bin'), Buffer.alloc(2048));
+
+    let hashCalls = 0;
+    const mockFs = {
+      OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
+      accessSync: p => disk.existsSync(p),
+      readTextSync: p => disk.readFileSync(p, 'utf8'),
+      lstatSync: p => {
+        const st = disk.lstatSync(p, { bigint: true });
+        return {
+          ino: st.ino, size: Number(st.size), mtime: Number(st.mtimeMs), ctime: Number(st.ctimeMs),
+          isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink()
+        };
+      },
+      listFileSync: p => disk.readdirSync(p),
+      openSync: p => ({ fd: p }),
+      writeSync: (p, data) => disk.writeFileSync(p, data),
+      closeSync: () => {},
+      renameSync: (a, b) => disk.renameSync(a, b),
+      unlinkSync: p => disk.unlinkSync(p)
+    };
+    const Page = loadArkTs(readHost('entry/src/main/ets/pages/Index.ets'), 'Index', {
+      MobileSaveWriter: class {},
+      AppStorage: { get: k => k === 'harmonyFilesRoot' ? sandbox : 'phone', setOrCreate() {} },
+      FileSelectorMode: { FileOpenMode: 0, FileOpenMultipleMode: 1 },
+      picker: { DocumentViewPicker: class {} },
+      webview: { WebviewController: class { static initializeWebEngine() {} } },
+      fs: mockFs,
+      hash: { hash: async () => { hashCalls++; return 'a'.repeat(64); } },
+      console
+    });
+    const page = new Page();
+    page.getUIContext = () => ({ getHostContext: () => ({ filesDir: sandbox }) });
+    assert.equal(page.desiredPollInterval(), 100);
+    assert.equal(await page.payloadValid(archiveDir, '{"ok":1}', 'a'.repeat(64), 13, false), true);
+    assert.equal(hashCalls, 1);
+    assert.equal(await page.payloadValid(archiveDir, '{"ok":1}', 'a'.repeat(64), 13, true), true);
+    assert.equal(hashCalls, 1);
+    page.measureStorageUsage();
+    assert.match(page.storageReport, /沙箱合计：/);
+    assert.match(page.storageReport, /dsh-home-harmony-v3/);
+    assert.match(page.storageReport, /asset-packs/);
+  } finally {
+    disk.rmSync(sandbox, { recursive: true, force: true });
+  }
+});

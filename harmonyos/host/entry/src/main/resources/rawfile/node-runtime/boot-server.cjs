@@ -11,7 +11,7 @@ const { installIfNeeded } = require('./jitless/index.js');
 const { runSelfCheck } = require('./jitless/selfcheck.js');
 const { resolveHostWebPort } = require('./web-origin.cjs');
 const { createBootTrace, registerHostReadiness } = require('./host-readiness.cjs');
-const { resolveRuntime, commitRuntimeSelection, markRuntimeInstallFailed } = require('./runtime-installer.cjs');
+const { resolveRuntime, commitRuntimeSelection, markRuntimeInstallFailed, pruneRetiredArtifacts } = require('./runtime-installer.cjs');
 
 const ADAPTED_DSH_VERSION = '0.2.2-rc.5';
 const PROFILE_NAME = 'harmony';
@@ -398,7 +398,8 @@ async function verifyRemoteReady(origin, cookie, WebSocket) {
   });
 }
 
-async function verifyAuthenticatedEntry(entryUrl, bootstrapUrls = [], WebSocket) {
+async function verifyAuthenticatedEntry(entryUrl, bootstrapUrls = [], WebSocket, options = {}) {
+  const lightBootstrap = options.lightBootstrap === true;
   const parsed = new URL(entryUrl);
   const origin = parsed.origin;
   const exchange = await fetch(entryUrl, { redirect: 'manual' });
@@ -411,21 +412,26 @@ async function verifyAuthenticatedEntry(entryUrl, bootstrapUrls = [], WebSocket)
   if (authenticated.status !== 200) throw new Error('AUTH_PAGE_STATUS:' + authenticated.status);
   const body = await authenticated.text();
   if (body === '') throw new Error('AUTH_PAGE_EMPTY');
+  const normalizedHtml = body.replaceAll('&amp;', '&');
   for (const source of bootstrapUrls) {
     const url = new URL(source, origin);
-    if (url.origin !== origin || !body.replaceAll('&amp;', '&').includes(source)) {
+    if (url.origin !== origin || !normalizedHtml.includes(source)) {
       throw new Error('BOOTSTRAP_NOT_IN_HTML');
     }
-    const asset = await fetch(url, { headers: { cookie }, redirect: 'manual' });
-    if (asset.status !== 200 || (await asset.text()).length === 0) throw new Error('BOOTSTRAP_ASSET_FAILED');
+    if (!lightBootstrap) {
+      const asset = await fetch(url, { headers: { cookie }, redirect: 'manual' });
+      if (asset.status !== 200 || (await asset.text()).length === 0) throw new Error('BOOTSTRAP_ASSET_FAILED');
+    }
   }
-  const remoteReady = WebSocket ? await verifyRemoteReady(origin, cookie, WebSocket) : false;
   const endpoint = 'session/list';
-  const rpc = await fetch(origin + '/api/' + endpoint, {
-    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
-    body: JSON.stringify({ type: 'client-request', rpcId: 'host-readiness', method: endpoint, payload: { args: { _request: {} } } }),
-    signal: AbortSignal.timeout(8000)
-  });
+  const [remoteReady, rpc] = await Promise.all([
+    WebSocket ? verifyRemoteReady(origin, cookie, WebSocket) : Promise.resolve(false),
+    fetch(origin + '/api/' + endpoint, {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'host-readiness', method: endpoint, payload: { args: { _request: {} } } }),
+      signal: AbortSignal.timeout(8000)
+    })
+  ]);
   if (rpc.status !== 200) throw new Error('SESSION_LIST_HTTP:' + rpc.status);
   const result = await rpc.json();
   if (result.rpcId !== 'host-readiness' || result.result?.ok !== true) throw new Error('SESSION_LIST_RPC_FAILED');
@@ -728,10 +734,29 @@ async function startHost(options) {
   let stopReadiness = null;
   let runtimeDecision = null;
   let candidateCommitted = false;
+  let cleanupScheduled = false;
+  let cleanupTimer = null;
   let startupTimer = null;
   let expired = false;
   let latestTiming = null;
   let startupComplete = false;
+  const scheduleStorageCleanup = () => {
+    if (cleanupScheduled || configuration.runtimeRoot) return;
+    cleanupScheduled = true;
+    const activePayloadSha256 = typeof launch.runtimePayload === 'string'
+      ? path.basename(path.dirname(launch.runtimePayload)) : '';
+    cleanupTimer = setTimeout(() => {
+      cleanupTimer = null;
+      try {
+        report.storageCleanup = pruneRetiredArtifacts(path.dirname(root), {
+          activeHostDirectory: path.basename(root),
+          activePayloadSha256: /^[a-f0-9]{64}$/.test(activePayloadSha256) ? activePayloadSha256 : ''
+        });
+        writeStatus(statusPath, report);
+      } catch {}
+    }, 8000);
+    cleanupTimer.unref();
+  };
   const launchOffset = Number.isFinite(launch.preNodeElapsedMs) && launch.preNodeElapsedMs >= 0 ? launch.preNodeElapsedMs : 0;
   const elapsed = () => Math.round(launchOffset + performance.now() - bootStarted);
   const checkDeadline = () => { if (expired || elapsed() > 360000 || fs.existsSync(path.join(root, 'startup-timeout.json'))) throw Error('STARTUP_TIMEOUT'); };
@@ -753,6 +778,7 @@ async function startHost(options) {
     clearTimeout(startupTimer);
     report.timing = { ...timing, totalElapsedMs: elapsed() };
     writeStatus(statusPath, report);
+    scheduleStorageCleanup();
   };
   try {
     startupTimer = setTimeout(async () => {
@@ -781,8 +807,9 @@ async function startHost(options) {
 
     stage('runtime-install');
     writeStatus(statusPath, report);
+    const verifyMode = process.env.DSH_HARMONY_VERIFY_MODE === 'full' ? 'full' : 'fast';
     runtimeDecision = await resolveRuntime({
-      root, launch, configuration, bootId: trace.snapshot().bootId,
+      root, launch, configuration, bootId: trace.snapshot().bootId, verifyMode,
       onProgress(progress) {
         checkDeadline();
         report.runtimeInstall = { ...report.runtimeInstall, ...progress };
@@ -998,7 +1025,8 @@ async function startHost(options) {
     if (!bootstrapUrls.length) throw new Error('CLIENT_BOOTSTRAP_MISSING');
     stage('authentication');
     writeStatus(statusPath, report);
-    report.authentication = await verifyAuthenticatedEntry(entryUrl, bootstrapUrls, requireRuntime('ws'));
+    const lightBootstrap = !runtimeDecision.candidate && process.env.DSH_HARMONY_VERIFY_MODE !== 'full';
+    report.authentication = await verifyAuthenticatedEntry(entryUrl, bootstrapUrls, requireRuntime('ws'), { lightBootstrap });
     checkDeadline();
     if (latestTiming?.frontendReady) confirmReady(latestTiming);
     report.entryUrl = entryUrl;
@@ -1012,6 +1040,7 @@ async function startHost(options) {
 
     const stop = async () => {
       clearTimeout(startupTimer);
+      if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
       try {
         if (stopReadiness) { await stopReadiness(); stopReadiness = null; }
         await context.fiber.dispose();
@@ -1022,6 +1051,7 @@ async function startHost(options) {
     return { report, context, stop };
   } catch (error) {
     clearTimeout(startupTimer);
+    if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
     let port = 0;
     try { port = resolveHostWebPort(root); } catch {}
     const normalized = normalizeBootError(error, port);

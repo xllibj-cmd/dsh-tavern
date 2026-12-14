@@ -208,3 +208,58 @@ test('two damaged releases persist failure without trusting either directory or 
  await assert.rejects(f.resolve(b,'d'),/RUNTIME_INSTALL_BLOCKED_AFTER_FAILURE/);
  for(const p of [a,b])assert.equal(await readFile(path.join(f.parent,p.manifest.runtimeDirectory,'one.txt'),'utf8'),'WRONG');
 });
+test('fast verify mode skips full tree hashing on confirmed restarts and falls back to full verification after failure', async t => {
+  const f = await fixture(t), a = await f.payload(13, 'alpha'), b = await f.payload(14, 'bravo');
+  f.commit(await f.resolve(a, 'a'), 'a');
+  const fastRepeat = await api.resolveRuntime({ root: f.root, launch: a.launch, bootId: 'a2', verifyMode: 'fast' });
+  assert.equal(fastRepeat.verifyMode, 'fast');
+  assert.equal(fastRepeat.installState.verifyMode, 'fast');
+
+  await api.resolveRuntime({ root: f.root, launch: b.launch, bootId: 'b-crash', verifyMode: 'fast' });
+  await writeFile(path.join(f.parent, a.manifest.runtimeDirectory, 'one.txt'), 'ALPHA');
+  await assert.rejects(api.resolveRuntime({ root: f.root, launch: b.launch, bootId: 'after-crash', verifyMode: 'fast' }), /RUNTIME_TREE_MISMATCH/);
+});
+
+test('pruneRetiredArtifacts reclaims superseded runtimes, payloads and old host directories while preserving current, previous and user data', async t => {
+  const { existsSync } = await import('node:fs');
+  const f = await fixture(t), a = await f.payload(13, 'alpha'), b = await f.payload(14, 'bravo'), c = await f.payload(15, 'charlie');
+  f.commit(await f.resolve(a, 'a'), 'a');
+  f.commit(await f.resolve(b, 'b'), 'b');
+  f.commit(await f.resolve(c, 'c'), 'c');
+
+  await mkdir(path.join(f.parent, '.runtime-install-deadbeef'));
+  await mkdir(path.join(f.parent, 'dsh-tavern-runtime-v12-11111111-repair-22222222'));
+  await mkdir(path.join(f.parent, 'dsh-home-harmony-v3'));
+  await writeFile(path.join(f.parent, 'dsh-home-harmony-v3', 'user.db'), 'keep-me');
+
+  const oldSha = '1'.repeat(64);
+  const keepCurrentSha = c.manifest.archive.sha256;
+  const keepPreviousSha = b.manifest.archive.sha256;
+  for (const shaDir of [oldSha, keepCurrentSha, keepPreviousSha, `.${oldSha}-tmp.tmp`]) {
+    await mkdir(path.join(f.parent, 'runtime-payload', shaDir), { recursive: true });
+    await writeFile(path.join(f.parent, 'runtime-payload', shaDir, 'runtime-payload.tar.gz'), 'x');
+  }
+  for (const ts of [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008]) {
+    await mkdir(path.join(f.parent, `host-${ts}`));
+  }
+
+  const pruned = api.pruneRetiredArtifacts(f.parent, { activeHostDirectory: 'host-1008', keepHostDirectories: 5 });
+  assert.equal(pruned.skipped, false);
+  assert.equal(pruned.removedRuntimes, 3);
+  assert.equal(pruned.removedPayloads, 2);
+  assert.equal(pruned.removedHosts, 2);
+  assert.deepEqual(pruned.errors, []);
+
+  assert.equal(existsSync(path.join(f.parent, c.manifest.runtimeDirectory)), true);
+  assert.equal(existsSync(path.join(f.parent, b.manifest.runtimeDirectory)), true);
+  assert.equal(existsSync(path.join(f.parent, a.manifest.runtimeDirectory)), false);
+  assert.equal(existsSync(path.join(f.parent, '.runtime-install-deadbeef')), false);
+  assert.equal(existsSync(path.join(f.parent, 'runtime-payload', keepCurrentSha)), true);
+  assert.equal(existsSync(path.join(f.parent, 'runtime-payload', keepPreviousSha)), true);
+  assert.equal(existsSync(path.join(f.parent, 'runtime-payload', oldSha)), false);
+  assert.equal(existsSync(path.join(f.parent, 'host-1008')), true);
+  assert.equal(existsSync(path.join(f.parent, 'host-1003')), true);
+  assert.equal(existsSync(path.join(f.parent, 'host-1002')), false);
+  assert.equal(existsSync(path.join(f.parent, 'host-1001')), false);
+  assert.equal(await readFile(path.join(f.parent, 'dsh-home-harmony-v3', 'user.db'), 'utf8'), 'keep-me');
+});

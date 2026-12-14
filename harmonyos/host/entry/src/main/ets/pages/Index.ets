@@ -65,6 +65,12 @@ interface RuntimePayloadManifest {
   archive?: RuntimePayloadArchive;
 }
 
+interface StorageEntry {
+  name: string;
+  bytes: number;
+  files: number;
+}
+
 @Entry
 @Component
 struct Index {
@@ -77,6 +83,7 @@ struct Index {
   @State rootPath: string = '';
   @State hostReport: string = '未运行';
   @State bottomLayoutReport: string = '';
+  @State storageReport: string = '';
   @State nodeState: string = '未启动';
   @State uiLog: string = '';
   @State entryUrl: string = '';
@@ -122,6 +129,9 @@ struct Index {
   aboutToAppear(): void {
     this.themeActive = true;
     this.themeGeneration++;
+    try {
+      webview.WebviewController.initializeWebEngine();
+    } catch (error) {}
     const previous = AppStorage.get<string>('harmonyHostRoot') || '';
     if (previous !== '' && AppStorage.get<boolean>('harmonyHostAttempted')) {
       this.rootPath = previous;
@@ -151,7 +161,7 @@ struct Index {
   }
 
   private desiredPollInterval(): number {
-    if (this.entryUrl === '') { return 500; }
+    if (this.entryUrl === '') { return 100; }
     return this.showNativeStatus ? 1000 : 5000;
   }
 
@@ -776,7 +786,7 @@ struct Index {
       const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
         fs.lseek(raw.fd, raw.offset, fs.WhenceType.SEEK_SET);
-        const buffer = new ArrayBuffer(65536);
+        const buffer = new ArrayBuffer(262144);
         let remaining = raw.length;
         while (remaining > 0) {
           this.assertStartupActive();
@@ -799,7 +809,7 @@ struct Index {
           }
           remaining -= count;
         }
-        fs.fsyncSync(file.fd);
+        if (rawPath.startsWith('runtime-payload/')) { fs.fsyncSync(file.fd); }
       } finally { fs.closeSync(file); }
       fs.renameSync(temporary, destination);
       if (this.payloadCopyActive && rawPath.startsWith('runtime-payload/')) {
@@ -817,12 +827,116 @@ struct Index {
     if (AppStorage.get<boolean>('harmonyStartupTimedOut')) { throw new Error('STARTUP_TIMEOUT'); }
   }
 
-  private async payloadValid(directory: string, manifestText: string, sha256: string, bytes: number): Promise<boolean> {
+  private payloadStampText(sha256: string, bytes: number, stat: fs.Stat): string {
+    return sha256 + '\n' + String(bytes) + '\n' + String(stat.ino) + '\n' + String(stat.mtime) + '\n' + String(stat.ctime);
+  }
+
+  private writePayloadStamp(directory: string, stamp: string): void {
+    const target = directory + '/.verified-stamp';
+    const temp = target + '.tmp';
+    try {
+      const handle = fs.openSync(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try { fs.writeSync(handle.fd, stamp); } finally { fs.closeSync(handle); }
+      fs.renameSync(temp, target);
+    } catch (error) {
+      try { if (fs.accessSync(temp)) { fs.unlinkSync(temp); } } catch (ignored) {}
+    }
+  }
+
+  private async payloadValid(directory: string, manifestText: string, sha256: string, bytes: number, allowFastStamp: boolean = true): Promise<boolean> {
     try {
       const archive = directory + '/runtime-payload.tar.gz';
-      return fs.readTextSync(directory + '/runtime-payload.json') === manifestText &&
-        fs.statSync(archive).size === bytes && (await hash.hash(archive, 'sha256')).toLowerCase() === sha256;
+      if (fs.readTextSync(directory + '/runtime-payload.json') !== manifestText) { return false; }
+      const stat = fs.lstatSync(archive);
+      if (stat.isSymbolicLink() || stat.size !== bytes) { return false; }
+      const expectedStamp = this.payloadStampText(sha256, bytes, stat);
+      if (allowFastStamp) {
+        try {
+          const stampPath = directory + '/.verified-stamp';
+          const stampStat = fs.lstatSync(stampPath);
+          if (!stampStat.isSymbolicLink() && stampStat.size <= 512 && fs.readTextSync(stampPath) === expectedStamp) {
+            return true;
+          }
+        } catch (ignored) {}
+      }
+      if ((await hash.hash(archive, 'sha256')).toLowerCase() !== sha256) { return false; }
+      const after = fs.lstatSync(archive);
+      if (after.ino === stat.ino && after.size === bytes && after.mtime === stat.mtime && after.ctime === stat.ctime) {
+        this.writePayloadStamp(directory, expectedStamp);
+      }
+      return true;
     } catch (error) { return false; }
+  }
+
+  private formatBytes(bytes: number): string {
+    if (bytes >= 1073741824) { return (bytes / 1073741824).toFixed(2) + ' GB'; }
+    if (bytes >= 1048576) { return (bytes / 1048576).toFixed(1) + ' MB'; }
+    if (bytes >= 1024) { return (bytes / 1024).toFixed(1) + ' KB'; }
+    return String(bytes) + ' B';
+  }
+
+  private scanStorageEntry(target: string, depth: number, budget: number[]): StorageEntry {
+    const out: StorageEntry = { name: target, bytes: 0, files: 0 };
+    if (depth > 10 || budget[0] <= 0) { return out; }
+    budget[0]--;
+    try {
+      const stat = fs.lstatSync(target);
+      if (stat.isSymbolicLink()) { return out; }
+      if (!stat.isDirectory()) {
+        out.bytes = stat.size;
+        out.files = 1;
+        return out;
+      }
+      const names = fs.listFileSync(target);
+      for (const name of names) {
+        if (budget[0] <= 0) { break; }
+        const child = this.scanStorageEntry(target + '/' + name, depth + 1, budget);
+        out.bytes += child.bytes;
+        out.files += child.files;
+      }
+    } catch (error) {}
+    return out;
+  }
+
+  private measureStorageUsage(): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
+      const budget: number[] = [150000];
+      const topEntries: StorageEntry[] = [];
+      let totalBytes = 0;
+      let totalFiles = 0;
+      for (const name of fs.listFileSync(parent)) {
+        const scanned = this.scanStorageEntry(parent + '/' + name, 0, budget);
+        scanned.name = name;
+        totalBytes += scanned.bytes;
+        totalFiles += scanned.files;
+        topEntries.push(scanned);
+      }
+      topEntries.sort((a: StorageEntry, b: StorageEntry) => b.bytes - a.bytes);
+      const topSummary = topEntries.slice(0, 8)
+        .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes) + ' (' + String(item.files) + ')')
+        .join('；');
+      const tavernRoot = parent + '/dsh-home-harmony-v3/profile-data/tavern';
+      const dataEntries: StorageEntry[] = [];
+      if (fs.accessSync(tavernRoot)) {
+        for (const name of fs.listFileSync(tavernRoot)) {
+          const scanned = this.scanStorageEntry(tavernRoot + '/' + name, 0, budget);
+          scanned.name = name;
+          dataEntries.push(scanned);
+        }
+        dataEntries.sort((a: StorageEntry, b: StorageEntry) => b.bytes - a.bytes);
+      }
+      const dataSummary = dataEntries.slice(0, 6)
+        .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes))
+        .join('；');
+      const truncated = budget[0] <= 0 ? '（条目超限已截断）' : '';
+      this.storageReport = '沙箱合计：' + this.formatBytes(totalBytes) + ' / ' + String(totalFiles) + ' 文件' + truncated
+        + '\n顶层前8：' + (topSummary || '无')
+        + (dataSummary !== '' ? '\n酒馆数据：' + dataSummary : '');
+    } catch (error) {
+      this.storageReport = '存储统计未完成';
+    }
   }
 
   private async prepareRuntimePayload(context: common.UIAbilityContext): Promise<string> {
@@ -854,7 +968,7 @@ struct Index {
         await this.extractRawFile(context, 'runtime-payload/runtime-payload.tar.gz', staging + '/runtime-payload.tar.gz');
         await this.extractRawFile(context, 'runtime-payload/runtime-payload.json', staging + '/runtime-payload.json');
         this.updateCopyProgress('verifying-cache');
-        if (!await this.payloadValid(staging, manifestText, sha256, bytes)) { throw new Error('RUNTIME_PAYLOAD_CACHE_INVALID'); }
+        if (!await this.payloadValid(staging, manifestText, sha256, bytes, false)) { throw new Error('RUNTIME_PAYLOAD_CACHE_INVALID'); }
         this.assertStartupActive();
         if (fs.accessSync(destination)) { fs.rmdirSync(destination); }
         fs.renameSync(staging, destination);
@@ -1027,6 +1141,8 @@ struct Index {
             Button('复制安全摘要').onClick(() => { this.copyReport(); })
             Button('测量对话底栏').onClick(() => { this.measureBottomLayout(); })
             if (this.bottomLayoutReport !== '') { Text(this.bottomLayoutReport).fontSize(12).fontColor(this.systemIconColor) }
+            Button('查看存储占用').onClick(() => { this.measureStorageUsage(); })
+            if (this.storageReport !== '') { Text(this.storageReport).fontSize(12).fontColor(this.systemIconColor) }
             Row({ space: 8 }) {
               Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })
               Button('下次启动回退').onClick(() => { this.requestOperation('rollback'); })

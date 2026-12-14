@@ -95,4 +95,58 @@ async function verifyRuntimeTree(runtimeRoot, expected, { onProgress } = {}) {
   return { files, bytes, treeSha256, manifestSha256 };
 }
 
-module.exports = { verifyRuntimeTree, assertManagedParent };
+const FAST_TAVERN_V36_SENTINELS = [
+  'node_modules/@deepseek-ai/dsh/package.json',
+  'node_modules/@deepseek-ai/dsh-app-boot/lib/index.js',
+  'tavern-plugin/package.json',
+  'tavern-plugin/lib/index.js',
+  'tavern-plugin/lib/client.js'
+];
+
+function verifyRuntimeFast(runtimeRoot, expected, { onProgress } = {}) {
+  if (!expected || !Number.isSafeInteger(expected.files) || expected.files < 1
+      || !Number.isSafeInteger(expected.bytes) || expected.bytes < 0
+      || !/^[a-f0-9]{64}$/.test(expected.treeSha256 || '')
+      || (expected.manifestSha256 !== undefined && !/^[a-f0-9]{64}$/.test(expected.manifestSha256))) {
+    throw new Error('INVALID_RUNTIME_EXPECTED');
+  }
+  const root = assertManagedParent(runtimeRoot);
+  const manifestPath = path.join(root, 'runtime-manifest.json');
+  let info;
+  try { info = fs.lstatSync(manifestPath); }
+  catch { throw new Error('RUNTIME_MANIFEST_MISSING'); }
+  if (info.isSymbolicLink() || !info.isFile() || info.size > 2 * 1024 * 1024) {
+    throw new Error('RUNTIME_MANIFEST_MISMATCH');
+  }
+  const bytes = fs.readFileSync(manifestPath);
+  const manifestSha256 = createHash('sha256').update(bytes).digest('hex');
+  if (expected.manifestSha256 !== undefined && expected.manifestSha256 !== manifestSha256) {
+    throw new Error('RUNTIME_MANIFEST_MISMATCH');
+  }
+  let manifest;
+  try { manifest = JSON.parse(bytes.toString('utf8')); }
+  catch { throw new Error('RUNTIME_MANIFEST_MISMATCH'); }
+  if (manifest.files !== expected.files || manifest.bytes !== expected.bytes) {
+    throw new Error('RUNTIME_INVENTORY_MISMATCH');
+  }
+  if (manifest.treeSha256 !== expected.treeSha256) {
+    throw new Error('RUNTIME_TREE_MISMATCH');
+  }
+  if (manifest.kind === 'harmony-tavern-v36') {
+    for (const rel of FAST_TAVERN_V36_SENTINELS) {
+      const target = path.join(root, rel);
+      let stat;
+      try { stat = fs.lstatSync(target); }
+      catch { throw new Error('RUNTIME_SENTINEL_MISSING: ' + rel); }
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size <= 0) {
+        throw new Error('RUNTIME_SENTINEL_INVALID: ' + rel);
+      }
+    }
+  }
+  if (onProgress) {
+    onProgress({ phase: 'verifying', mode: 'fast', files: expected.files, bytes: expected.bytes, totalFiles: expected.files, totalBytes: expected.bytes });
+  }
+  return { files: expected.files, bytes: expected.bytes, treeSha256: expected.treeSha256, manifestSha256, mode: 'fast' };
+}
+
+module.exports = { verifyRuntimeTree, verifyRuntimeFast, assertManagedParent };
