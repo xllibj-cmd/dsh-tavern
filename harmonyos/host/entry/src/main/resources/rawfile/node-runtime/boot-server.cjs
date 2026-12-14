@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { createRequire, registerHooks, Module } = require('node:module');
+const { createRequire, registerHooks, Module, enableCompileCache, flushCompileCache } = require('node:module');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 const { performance } = require('node:perf_hooks');
 const { installIfNeeded } = require('./jitless/index.js');
@@ -12,6 +12,8 @@ const { runSelfCheck } = require('./jitless/selfcheck.js');
 const { resolveHostWebPort } = require('./web-origin.cjs');
 const { createBootTrace, registerHostReadiness } = require('./host-readiness.cjs');
 const { resolveRuntime, commitRuntimeSelection, markRuntimeInstallFailed, pruneRetiredArtifactsAsync } = require('./runtime-installer.cjs');
+const { createResolveCache } = require('./resolve-cache.cjs');
+const { installFsProbeCache } = require('./fs-probe-cache.cjs');
 
 const ADAPTED_DSH_VERSION = '0.2.2-rc.5';
 const PROFILE_NAME = 'harmony';
@@ -579,7 +581,7 @@ function isRelativeSpecifier(specifier) {
   return specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../');
 }
 
-function installProfileModuleResolution(profileRoot, installAnchor, runtimeRoot, markerRedirects) {
+function installProfileModuleResolution(profileRoot, installAnchor, runtimeRoot, markerRedirects, resolveCache = null) {
   if (typeof registerHooks !== 'function') throw new Error('SYNC_MODULE_HOOKS_UNAVAILABLE');
   const profileUrl = pathToFileURL(path.resolve(profileRoot) + path.sep).href;
   const anchorUrl = pathToFileURL(installAnchor).href;
@@ -626,20 +628,27 @@ function installProfileModuleResolution(profileRoot, installAnchor, runtimeRoot,
       if (mapped) return { url: pathToFileURL(mapped).href, shortCircuit: true };
       let nextSpecifier = specifier;
       let nextContext = context;
+      let redirected = false;
       if (redirects && typeof specifier === 'string') {
         if (specifier.startsWith('file:')) {
           const remappedUrl = mapMarkerFileUrl(specifier, redirects);
-          if (remappedUrl) nextSpecifier = remappedUrl;
+          if (remappedUrl) { nextSpecifier = remappedUrl; redirected = true; }
         } else if (path.isAbsolute(specifier)) {
           const remapped = mapMarkerPath(specifier, redirects);
-          if (remapped) nextSpecifier = pathToFileURL(remapped).href;
+          if (remapped) { nextSpecifier = pathToFileURL(remapped).href; redirected = true; }
         } else if (isRelativeSpecifier(specifier)) {
           const remappedParent = mapMarkerFileUrl(String(context.parentURL || ''), redirects);
-          if (remappedParent) nextContext = { ...context, parentURL: remappedParent };
+          if (remappedParent) { nextContext = { ...context, parentURL: remappedParent }; redirected = true; }
         }
       }
+      if (!redirected && resolveCache?.active) {
+        const cached = resolveCache.lookup(nextSpecifier, nextContext);
+        if (cached) return cached;
+      }
       try {
-        return nextResolve(nextSpecifier, nextContext);
+        const resolved = nextResolve(nextSpecifier, nextContext);
+        if (!redirected && resolveCache?.active) resolveCache.record(nextSpecifier, nextContext, resolved);
+        return resolved;
       } catch (error) {
         const bare = !nextSpecifier.startsWith('.') && !nextSpecifier.startsWith('/')
           && !nextSpecifier.startsWith('#') && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(nextSpecifier);
@@ -730,6 +739,11 @@ async function startHost(options) {
   };
 
   let profileHooks = null;
+  let fsProbeCache = null;
+  let resolveCache = null;
+  let activeCacheKey = '';
+  let activeHomeRoot = '';
+  let compileCacheEnabled = false;
   let bootedContext = null;
   let stopReadiness = null;
   let runtimeDecision = null;
@@ -740,17 +754,28 @@ async function startHost(options) {
   let expired = false;
   let latestTiming = null;
   let startupComplete = false;
+  const flushStartupCaches = () => {
+    try { resolveCache?.flush?.(); } catch {}
+    if (compileCacheEnabled && typeof flushCompileCache === 'function') {
+      try { flushCompileCache(); } catch {}
+    }
+  };
   const scheduleStorageCleanup = () => {
     if (cleanupScheduled || configuration.runtimeRoot) return;
     cleanupScheduled = true;
-    const activePayloadSha256 = typeof launch.runtimePayload === 'string'
-      ? path.basename(path.dirname(launch.runtimePayload)) : '';
+    const payloadPath = typeof launch.runtimePayload === 'string' ? launch.runtimePayload : '';
+    const parentDir = path.dirname(root);
+    const payloadInFiles = payloadPath !== '' && path.resolve(payloadPath).startsWith(path.resolve(parentDir, 'runtime-payload') + path.sep);
+    const activePayloadSha256 = payloadInFiles ? path.basename(path.dirname(payloadPath)) : '';
     cleanupTimer = setTimeout(async () => {
       cleanupTimer = null;
       try {
-        report.storageCleanup = await pruneRetiredArtifactsAsync(path.dirname(root), {
+        report.storageCleanup = await pruneRetiredArtifactsAsync(parentDir, {
           activeHostDirectory: path.basename(root),
-          activePayloadSha256: /^[a-f0-9]{64}$/.test(activePayloadSha256) ? activePayloadSha256 : ''
+          activePayloadSha256: /^[a-f0-9]{64}$/.test(activePayloadSha256) ? activePayloadSha256 : '',
+          clearLegacyPayloads: !payloadInFiles,
+          homeRoot: activeHomeRoot,
+          activeCacheKey
         });
         writeStatus(statusPath, report);
       } catch {}
@@ -776,6 +801,7 @@ async function startHost(options) {
     }
     startupComplete = true;
     clearTimeout(startupTimer);
+    flushStartupCaches();
     report.timing = { ...timing, totalElapsedMs: elapsed() };
     writeStatus(statusPath, report);
     scheduleStorageCleanup();
@@ -856,9 +882,30 @@ async function startHost(options) {
 
     stage('home');
 
+    activeHomeRoot = homeRoot;
     report.homeRoot = homeRoot;
     fs.mkdirSync(homeRoot, { recursive: true });
     process.env.DSH_HOME = homeRoot;
+    activeCacheKey = (path.basename(runtimeRoot) + '-' + String(manifest.treeSha256 || '').slice(0, 12) + '-' + process.version)
+      .replace(/[^a-zA-Z0-9._-]/g, '_');
+    const cacheRoot = path.join(homeRoot, '.cache');
+    if (process.env.DSH_HARMONY_COMPILE_CACHE !== 'off' && typeof enableCompileCache === 'function') {
+      try {
+        const ccDir = path.join(cacheRoot, 'v8-cc-' + activeCacheKey);
+        fs.mkdirSync(ccDir, { recursive: true });
+        const ccStatus = enableCompileCache(ccDir);
+        compileCacheEnabled = ccStatus?.status === 1 || ccStatus?.status === 2;
+      } catch {}
+    }
+    resolveCache = createResolveCache({
+      runtimeRoot,
+      cachePath: path.join(cacheRoot, 'resolve-cache-' + activeCacheKey + '.json'),
+      cacheKey: activeCacheKey,
+      enabled: process.env.DSH_HARMONY_RESOLVE_CACHE !== 'off'
+    });
+    fsProbeCache = installFsProbeCache(runtimeRoot, {
+      enabled: process.env.DSH_HARMONY_FS_PROBE_CACHE !== 'off'
+    });
     if (tavern) {
       process.env.DSH_TAVERN_RUNTIME_HOST = desktopFull ? 'harmonyos-desktop' : 'harmonyos';
       process.env.DSH_TAVERN_DATA_PROFILE = 'tavern';
@@ -884,7 +931,7 @@ async function startHost(options) {
     appBoot.initProfile(profileDir, bundles);
     ensureProfileManifestBundles(profileDir, bundles);
     const markerRedirects = tavern ? ensureWorkspaceBundleMarkers(profileDir, runtimeRoot) : new Map();
-    profileHooks = installProfileModuleResolution(path.join(homeRoot, 'profiles'), dshManifest, runtimeRoot, markerRedirects);
+    profileHooks = installProfileModuleResolution(path.join(homeRoot, 'profiles'), dshManifest, runtimeRoot, markerRedirects, resolveCache);
     const profile = appBoot.loadProfileDirectory('dsh', profileDir, dshManifest);
     for (const layer of profile.layers) rewriteMarkerPatchEntries(layer.patches, markerRedirects);
     report.profileLayers = profile.layers.map(layer => layer.packageName);
@@ -1029,6 +1076,16 @@ async function startHost(options) {
     report.authentication = await verifyAuthenticatedEntry(entryUrl, bootstrapUrls, requireRuntime('ws'), { lightBootstrap });
     checkDeadline();
     if (latestTiming?.frontendReady) confirmReady(latestTiming);
+    if (fsProbeCache) { fsProbeCache.uninstall(); }
+    const resolveFlush = resolveCache?.flush?.() || { written: false, entries: 0 };
+    if (compileCacheEnabled && typeof flushCompileCache === 'function') {
+      try { flushCompileCache(); } catch {}
+    }
+    report.startupCache = {
+      compileCache: compileCacheEnabled,
+      resolveCache: { ...(resolveCache?.stats?.() || {}), written: resolveFlush.written },
+      fsProbeCache: fsProbeCache?.stats?.() || null
+    };
     report.entryUrl = entryUrl;
     report.entryOrigin = new URL(entryUrl).origin;
     report.port = port;
@@ -1041,6 +1098,8 @@ async function startHost(options) {
     const stop = async () => {
       clearTimeout(startupTimer);
       if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
+      if (fsProbeCache) { fsProbeCache.uninstall(); fsProbeCache = null; }
+      flushStartupCaches();
       try {
         if (stopReadiness) { await stopReadiness(); stopReadiness = null; }
         await context.fiber.dispose();
@@ -1052,6 +1111,7 @@ async function startHost(options) {
   } catch (error) {
     clearTimeout(startupTimer);
     if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
+    if (fsProbeCache) { fsProbeCache.uninstall(); fsProbeCache = null; }
     let port = 0;
     try { port = resolveHostWebPort(root); } catch {}
     const normalized = normalizeBootError(error, port);

@@ -589,6 +589,62 @@ test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳�
     assert.equal(disk.existsSync(join(sandbox, 'dsh-home-harmony-v3/profile-data/tavern/asset-packs/a.bin')), true);
     assert.match(page.storageReport, /已清理旧版本：2 项/);
     assert.match(page.storageReport, /当前版本：dsh-tavern-runtime-v70-22222222/);
+
+    // resfile 零拷贝直读：存在 context.resourceDir/runtime-payload 时免拷贝，且清理旧版可一并清空 files/runtime-payload
+    const resDir = join(sandbox, 'resfile-root');
+    disk.mkdirSync(join(resDir, 'runtime-payload'), { recursive: true });
+    disk.writeFileSync(join(resDir, 'runtime-payload/runtime-payload.json'), JSON.stringify({ archive: { sha256: 'c'.repeat(64), bytes: 11 } }));
+    disk.writeFileSync(join(resDir, 'runtime-payload/runtime-payload.tar.gz'), 'res-payload');
+    const resPayloadDir = await page.prepareRuntimePayload({ filesDir: sandbox, resourceDir: resDir });
+    assert.equal(resPayloadDir, join(resDir, 'runtime-payload'));
+    page.getUIContext = () => ({ getHostContext: () => ({ filesDir: sandbox, cacheDir, resourceDir: resDir }) });
+    await page.cleanOldVersions();
+    assert.equal(disk.existsSync(join(sandbox, 'runtime-payload', 'a'.repeat(64))), false);
+  } finally {
+    disk.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('v3.6 鸿蒙启动加速缓存：resolve-cache 跨次持久化与版本隔离、fs-probe-cache 启动期生效且卸载即恢复', async () => {
+  const { createRequire } = await import('node:module');
+  const { pathToFileURL } = await import('node:url');
+  const req = createRequire(import.meta.url);
+  const { createResolveCache } = req('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/resolve-cache.cjs');
+  const { installFsProbeCache } = req('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/fs-probe-cache.cjs');
+
+  const sandbox = disk.mkdtempSync(join(tmpdir(), 'dsh-v36-p1-cache-'));
+  try {
+    const rt = join(sandbox, 'rt');
+    const aPath = join(rt, 'a/index.js');
+    const bPath = join(rt, 'b/mod.js');
+    disk.mkdirSync(join(rt, 'a'), { recursive: true });
+    disk.mkdirSync(join(rt, 'b'), { recursive: true });
+    disk.writeFileSync(aPath, 'export const a = 1;');
+    disk.writeFileSync(bPath, 'export const b = 2;');
+
+    const cachePath = join(sandbox, 'resolve-cache.json');
+    const ctx = { parentURL: pathToFileURL(aPath).href, conditions: ['node', 'import'] };
+    const rc1 = createResolveCache({ runtimeRoot: rt, cachePath, cacheKey: 'v73-key' });
+    assert.equal(rc1.lookup('../b/mod.js', ctx), null);
+    rc1.record('../b/mod.js', ctx, { url: pathToFileURL(bPath).href, format: 'module' });
+    assert.equal(rc1.flush().written, true);
+
+    const rc2 = createResolveCache({ runtimeRoot: rt, cachePath, cacheKey: 'v73-key' });
+    const hit = rc2.lookup('../b/mod.js', ctx);
+    assert.equal(hit?.url, pathToFileURL(bPath).href);
+    assert.equal(hit?.format, 'module');
+    assert.equal(hit?.shortCircuit, true);
+
+    const rcMismatch = createResolveCache({ runtimeRoot: rt, cachePath, cacheKey: 'v74-other' });
+    assert.equal(rcMismatch.lookup('../b/mod.js', ctx), null);
+
+    const probe = installFsProbeCache(rt);
+    const ghost = join(rt, 'missing.js');
+    assert.equal(disk.existsSync(ghost), false);
+    disk.writeFileSync(ghost, 'later');
+    assert.equal(disk.existsSync(ghost), false, '启动期间不可变树内应命中 ENOENT 负缓存');
+    probe.uninstall();
+    assert.equal(disk.existsSync(ghost), true, '卸载后必须立刻恢复原生 fs 实时视图');
   } finally {
     disk.rmSync(sandbox, { recursive: true, force: true });
   }

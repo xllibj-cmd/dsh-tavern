@@ -72,9 +72,10 @@ async function bundled(face, id, roots) {
   for (const root of roots) {
     try {
       const base = await realpath(root), file = path.join(base, id, face.file)
-      if (!inside(base, await realpath(file))) continue
-      const bytes = await verified(file, face)
-      if (bytes) return bytes
+      const resolved = await realpath(file)
+      if (!inside(base, resolved)) continue
+      const bytes = await verified(resolved, face)
+      if (bytes) return { file: resolved, bytes, isDefault: root === defaultBundle }
     } catch { /* Missing or invalid legacy files are never trusted or deleted. */ }
   }
   return null
@@ -138,7 +139,7 @@ export function createFontAssets({ dataRoot, bundledRoots = [defaultBundle], fet
     if (flights.has(key)) return flights.get(key)
     const promise = (async () => {
       const legacy = await bundled(face, id, bundledRoots)
-      if (legacy) return store(dir, face, legacy)
+      if (legacy) return legacy.isDefault ? legacy.file : store(dir, face, legacy.bytes)
       if (offline || (failures.get(key) || 0) > Date.now()) throw new Error('Font not cached')
       try { return await slot(async () => store(dir, face, await download(id, face, fetchImpl))) }
       catch (error) { failures.set(key, Date.now() + 60_000); throw error }
@@ -155,7 +156,7 @@ export async function adoptBundledFonts({ dataRoot, bundledRoots }) {
     if (!legacy) continue
     // A valid old file must be durable before an updater may remove its old tree.
     dir ||= await cacheDirectory(dataRoot)
-    if (!await verified(path.join(dir, face.sha256), face)) await store(dir, face, legacy)
+    if (!await verified(path.join(dir, face.sha256), face)) await store(dir, face, legacy.bytes)
     adopted++
   }
   return adopted

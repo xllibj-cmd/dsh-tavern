@@ -8,8 +8,11 @@ import { fileURLToPath } from 'node:url';
 
 const sourceRoot = fileURLToPath(new URL('../entry/src/main/resources/rawfile/node-runtime/', import.meta.url));
 const prefix = 'resources/rawfile/node-runtime/';
-const payloadPrefix = 'resources/rawfile/runtime-payload/';
+const rawfilePayloadPrefix = 'resources/rawfile/runtime-payload/';
+const resfilePayloadPrefix = 'resources/resfile/runtime-payload/';
 const allowedPayloadEntries = new Set([
+  'resources/resfile/runtime-payload/runtime-payload.json',
+  'resources/resfile/runtime-payload/runtime-payload.tar.gz',
   'resources/rawfile/runtime-payload/runtime-payload.json',
   'resources/rawfile/runtime-payload/runtime-payload.tar.gz'
 ]);
@@ -168,7 +171,7 @@ function inspectHapZip(filename, limits) {
 
       const isDir = name.endsWith('/');
       const isSymlink = (((externalAttr >>> 16) & 0o170000) === 0o120000);
-      if (name.startsWith(payloadPrefix) && !isDir && !allowedPayloadEntries.has(name)) {
+      if ((name.startsWith(rawfilePayloadPrefix) || name.startsWith(resfilePayloadPrefix)) && !isDir && !allowedPayloadEntries.has(name)) {
         throw failure('HOST_ARTIFACT_UNDECLARED_PAYLOAD', name);
       }
       if (name === prefix.slice(0, -1)) {

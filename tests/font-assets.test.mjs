@@ -86,3 +86,10 @@ test('lazy fonts: stalled response body times out and leaves no partial cached f
   assert.ok(Date.now() - started < 29_000)
   assert.deepEqual(await readdir(path.join(f.root, 'cache/fonts')), [])
 })
+test('lazy fonts: default shipped bundle is served in place without duplicating into cache/fonts', async t => {
+  const f = await fixture(t)
+  const api = createFontAssets({ dataRoot: f.root, fetchImpl: () => { throw new Error('offline') } })
+  const served = await api.ensure(family.id, face.file)
+  assert.equal(served, path.join(bundle, family.id, face.file))
+  assert.deepEqual(await readdir(path.join(f.root, 'cache/fonts')), [])
+})

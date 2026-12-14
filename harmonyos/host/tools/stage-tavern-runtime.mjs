@@ -15,6 +15,14 @@ import { patchDeepSeekStreamOption } from '../../../bin/deepseek-stream-option-p
 import { patchPiAiGoogleStopReason, patchPiAiGoogleToolMode, patchPiAiNonStream, patchPiAiOpenAIStore } from '../../../bin/pi-ai-nonstream-patch.mjs'
 import { patchPiAiVertexStream } from '../../../bin/pi-ai-vertex-stream-patch.mjs'
 import { patchWebViewportMeta } from '../../../bin/web-viewport-patch.mjs'
+import {
+  patchAppBootResolutionCache,
+  patchClientModulesOnDemand,
+  patchSessionProjectionCacheLazy,
+  patchToolCordisLazyCatalog,
+  patchToolWebLazyTurndown,
+  patchZodLazyLocales
+} from '../../../bin/runtime-startup-optimization.mjs'
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url))
 const toolchain = path.join(repository, 'output/harmonyos-toolchain')
@@ -65,8 +73,19 @@ function copyTree(source, destination, omitModules = false) {
   cpSync(actual, destination, { recursive: true, filter: allowed })
 }
 
+export const UNLOADED_EXPERIMENTAL_PACKAGES = [
+  '@deepseek-ai/dsh-experimental-inspector',
+  '@deepseek-ai/dsh-experimental-client-ui-forge',
+  '@deepseek-ai/dsh-experimental-liveshare',
+  '@deepseek-ai/dsh-cua',
+  '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice'
+]
+
 function pruneUnneededNativeAndHeavy(modules) {
-  for (const name of ['sharp', 'sharp.upstream', 'node-pty', '@img', '@koromix', '@vscode', '@deepseek-ai/libreoffice-kit-wasm']) {
+  for (const name of [
+    'sharp', 'sharp.upstream', 'node-pty', '@img', '@koromix', '@vscode',
+    '@deepseek-ai/libreoffice-kit-wasm', ...UNLOADED_EXPERIMENTAL_PACKAGES
+  ]) {
     rmSync(path.join(modules, name), { recursive: true, force: true })
   }
   const platformPattern = /-(?:darwin|win32|linux-x64|linux-arm64|linuxmusl)(?:-|$)|^sherpa-onnx-linux-|^node-addon-require-builtin-|^node-addon-system-/
@@ -402,6 +421,15 @@ export async function stageTavernRuntime(options = {}) {
     const patches = applyDshPatches(modules)
     const dedup = hoistScopedDuplicatePackages(modules)
     const pruned = pruneRuntimeBloat(staging)
+    const startupPatches = {
+      appBootResolutionCache: patchAppBootResolutionCache({ runtimeNodeModules: modules }),
+      clientModulesOnDemand: patchClientModulesOnDemand({ runtimeNodeModules: modules }),
+      zodLazyLocalesRoot: patchZodLazyLocales({ runtimeNodeModules: modules }),
+      zodLazyLocalesScoped: patchZodLazyLocales({ runtimeNodeModules: path.join(modules, '@deepseek-ai', 'node_modules') }),
+      toolWebLazyTurndown: patchToolWebLazyTurndown({ runtimeNodeModules: modules }),
+      sessionProjectionCacheLazy: patchSessionProjectionCacheLazy({ runtimeNodeModules: modules }),
+      toolCordisLazyCatalog: patchToolCordisLazyCatalog({ runtimeNodeModules: modules })
+    }
 
     mkdirSync(path.join(staging, 'locks'), { recursive: true })
     writeFileSync(path.join(staging, 'locks/cli-runtime.package-lock.json'), cliLockBytes)
@@ -421,7 +449,7 @@ export async function stageTavernRuntime(options = {}) {
       ...tree,
       profile: description,
       patches,
-      optimization: { dedup, pruned },
+      optimization: { dedup, pruned, startupPatches },
       shims: ['sharp-header-only', 'node-addon-system-flock-single-process', 'node-addon-require-builtin-internals'],
       hostSandboxDefaults: ['HOME', 'AGENTS_HOME', 'TMPDIR', 'workspace'],
       directoryPicker: 'browse'

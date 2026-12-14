@@ -281,3 +281,43 @@ test('pruneRetiredArtifactsAsync reclaims older runtimes asynchronously even aft
   assert.equal(existsSync(path.join(f.parent, c.manifest.runtimeDirectory)), true);
   assert.equal(existsSync(path.join(f.parent, d.manifest.runtimeDirectory)), true);
 });
+test('pruneRetiredArtifactsAsync clears legacy files/runtime-payload when using resfile and removes stale caches and uploads', async t => {
+  const { existsSync, utimesSync } = await import('node:fs');
+  const f = await fixture(t), a = await f.payload(13, 'alpha');
+  f.commit(await f.resolve(a, 'a'), 'a');
+  const keepSha = a.manifest.archive.sha256;
+  await mkdir(path.join(f.parent, 'runtime-payload', keepSha), { recursive: true });
+  await writeFile(path.join(f.parent, 'runtime-payload', keepSha, 'runtime-payload.tar.gz'), 'x');
+
+  const homeRoot = path.join(f.parent, 'dsh-home-harmony-v3');
+  await mkdir(path.join(homeRoot, '.cache/v8-cc-old'), { recursive: true });
+  await mkdir(path.join(homeRoot, '.cache/v8-cc-active'), { recursive: true });
+  await writeFile(path.join(homeRoot, '.cache/resolve-cache-old.json'), '{}');
+  await writeFile(path.join(homeRoot, '.cache/resolve-cache-active.json'), '{}');
+  const uploadDir = path.join(homeRoot, 'profile-data/tavern/data/tmp-card-archive-uploads');
+  await mkdir(uploadDir, { recursive: true });
+  const staleUpload = path.join(uploadDir, 'card-archive-stale');
+  const freshUpload = path.join(uploadDir, 'card-archive-fresh');
+  await writeFile(staleUpload, 'old');
+  await writeFile(freshUpload, 'new');
+  const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+  utimesSync(staleUpload, threeHoursAgo, threeHoursAgo);
+
+  const pruned = await api.pruneRetiredArtifactsAsync(f.parent, {
+    activeHostDirectory: 'host-1',
+    clearLegacyPayloads: true,
+    homeRoot,
+    activeCacheKey: 'active'
+  });
+  assert.equal(pruned.skipped, false);
+  assert.equal(pruned.removedPayloads, 1);
+  assert.equal(pruned.removedCaches, 2);
+  assert.equal(pruned.removedUploads, 1);
+  assert.equal(existsSync(path.join(f.parent, 'runtime-payload', keepSha)), false);
+  assert.equal(existsSync(path.join(homeRoot, '.cache/v8-cc-old')), false);
+  assert.equal(existsSync(path.join(homeRoot, '.cache/v8-cc-active')), true);
+  assert.equal(existsSync(path.join(homeRoot, '.cache/resolve-cache-old.json')), false);
+  assert.equal(existsSync(path.join(homeRoot, '.cache/resolve-cache-active.json')), true);
+  assert.equal(existsSync(staleUpload), false);
+  assert.equal(existsSync(freshUpload), true);
+});

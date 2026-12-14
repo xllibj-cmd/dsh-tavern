@@ -22,7 +22,7 @@ const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const defaultSource = DAILY_RUNTIME_SOURCE;
 const defaultDestination = path.join(
   repository,
-  'harmonyos/host/entry/src/main/resources/rawfile/runtime-payload'
+  'harmonyos/host/entry/src/main/resources/resfile/runtime-payload'
 );
 
 const digest = value => createHash('sha256').update(value).digest('hex');

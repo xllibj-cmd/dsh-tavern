@@ -1008,11 +1008,15 @@ struct Index {
       addRuntime(state.unverifiableLegacyRuntimeDirectory);
       addRuntime(state.unverifiablePreviousRuntimeDirectory);
 
+      const resPayloadArchive = (context.resourceDir || '') !== '' ? context.resourceDir + '/runtime-payload/runtime-payload.tar.gz' : '';
+      const clearLegacyPayloads = resPayloadArchive !== '' && fs.accessSync(resPayloadArchive);
       const keepPayloads = new Set<string>();
       const addPayload = (value?: string | null): void => { if (value && /^[a-f0-9]{64}$/.test(value)) { keepPayloads.add(value); } };
-      addPayload(state.current?.payloadSha256);
-      addPayload(state.previous?.payloadSha256);
-      addPayload(state.candidate?.payloadSha256);
+      if (!clearLegacyPayloads) {
+        addPayload(state.current?.payloadSha256);
+        addPayload(state.previous?.payloadSha256);
+        addPayload(state.candidate?.payloadSha256);
+      }
 
       const activeHost = this.rootPath !== '' ? this.rootPath.substring(this.rootPath.lastIndexOf('/') + 1) : '';
       const keepHosts = new Set<string>();
@@ -1176,6 +1180,30 @@ struct Index {
   }
 
   private async prepareRuntimePayload(context: common.UIAbilityContext): Promise<string> {
+    const resourceDir = context.resourceDir || '';
+    if (resourceDir !== '') {
+      const resPayloadDir = resourceDir + '/runtime-payload';
+      const resManifestPath = resPayloadDir + '/runtime-payload.json';
+      const resArchivePath = resPayloadDir + '/runtime-payload.tar.gz';
+      let hasResfile = false;
+      try {
+        hasResfile = fs.accessSync(resManifestPath) && fs.accessSync(resArchivePath);
+      } catch (ignored) {}
+      if (hasResfile) {
+        const manifestText = fs.readTextSync(resManifestPath);
+        const incoming = JSON.parse(manifestText) as RuntimePayloadManifest;
+        const sha256 = incoming.archive?.sha256 || '';
+        const bytes = incoming.archive?.bytes || 0;
+        if (!/^[a-f0-9]{64}$/.test(sha256) || !Number.isSafeInteger(bytes) || bytes <= 0) {
+          throw new Error('RUNTIME_PAYLOAD_MANIFEST_INVALID');
+        }
+        const stat = fs.lstatSync(resArchivePath);
+        if (stat.isSymbolicLink() || stat.size !== bytes) {
+          throw new Error('RUNTIME_PAYLOAD_CACHE_INVALID');
+        }
+        return resPayloadDir;
+      }
+    }
     const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
     const payloadDirectory = parent + '/runtime-payload';
     const rawManifest = await context.resourceManager.getRawFileContent('runtime-payload/runtime-payload.json');
@@ -1240,6 +1268,8 @@ struct Index {
         ['node-runtime/runtime-installer.cjs', root + '/runtime-installer.cjs'],
         ['node-runtime/runtime-transactions.cjs', root + '/runtime-transactions.cjs'],
         ['node-runtime/runtime-integrity.cjs', root + '/runtime-integrity.cjs'],
+        ['node-runtime/resolve-cache.cjs', root + '/resolve-cache.cjs'],
+        ['node-runtime/fs-probe-cache.cjs', root + '/fs-probe-cache.cjs'],
         ['node-runtime/host-readiness.cjs', root + '/host-readiness.cjs'],
         ['node-runtime/host-readiness/package.json', root + '/host-readiness/package.json'],
         ['node-runtime/host-readiness/index.mjs', root + '/host-readiness/index.mjs'],
@@ -1247,7 +1277,8 @@ struct Index {
         ['node-runtime/jitless/index.js', root + '/jitless/index.js'],
         ['node-runtime/jitless/http-lazy-undici.js', root + '/jitless/http-lazy-undici.js'],
         ['node-runtime/jitless/fetch-shim.js', root + '/jitless/fetch-shim.js'],
-        ['node-runtime/jitless/selfcheck.js', root + '/jitless/selfcheck.js']
+        ['node-runtime/jitless/selfcheck.js', root + '/jitless/selfcheck.js'],
+        ['node-runtime/jitless/undici-shim.cjs', root + '/jitless/undici-shim.cjs']
       ];
       for (const entry of files) {
         await this.extractRawFile(context, entry[0], entry[1]);

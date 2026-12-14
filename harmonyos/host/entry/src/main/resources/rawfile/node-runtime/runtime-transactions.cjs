@@ -256,12 +256,15 @@ function evictionCandidates(parent, state, options = {}) {
     state?.unverifiableLegacyRuntimeDirectory,
     state?.unverifiablePreviousRuntimeDirectory
   ].filter(Boolean));
-  const keepPayloads = new Set([
-    state?.current?.payloadSha256,
-    state?.previous?.payloadSha256,
-    state?.candidate?.payloadSha256,
-    activePayloadSha256
-  ].filter(Boolean));
+  const clearLegacyPayloads = options.clearLegacyPayloads === true;
+  const keepPayloads = clearLegacyPayloads
+    ? new Set([activePayloadSha256].filter(Boolean))
+    : new Set([
+      state?.current?.payloadSha256,
+      state?.previous?.payloadSha256,
+      state?.candidate?.payloadSha256,
+      activePayloadSha256
+    ].filter(Boolean));
   const keepHosts = new Set([activeHostDirectory, state?.hostDirectory].filter(Boolean));
   const runtimes = [];
   const hostsAll = [];
@@ -335,12 +338,58 @@ function pruneRetiredArtifacts(parent, options = {}) {
   return { skipped: false, removedRuntimes, removedPayloads, removedHosts, errors };
 }
 
+async function pruneStaleUploadsAndCaches(homeRoot, activeCacheKey, staleUploadAgeMs = 2 * 60 * 60 * 1000) {
+  let removedCaches = 0, removedUploads = 0;
+  if (!homeRoot || typeof homeRoot !== 'string') return { removedCaches, removedUploads };
+  const cacheDir = path.join(homeRoot, '.cache');
+  if (fs.existsSync(cacheDir)) {
+    try {
+      const info = fs.lstatSync(cacheDir);
+      if (!info.isSymbolicLink() && info.isDirectory()) {
+        for (const entry of fs.readdirSync(cacheDir, { withFileTypes: true })) {
+          if (entry.isSymbolicLink()) continue;
+          const isOldCc = entry.isDirectory() && entry.name.startsWith('v8-cc-') && entry.name !== 'v8-cc-' + activeCacheKey;
+          const isOldResolve = entry.isFile() && entry.name.startsWith('resolve-cache-') && entry.name.endsWith('.json')
+            && entry.name !== 'resolve-cache-' + activeCacheKey + '.json';
+          if (!isOldCc && !isOldResolve) continue;
+          try {
+            await fs.promises.rm(path.join(cacheDir, entry.name), { recursive: true, force: true });
+            removedCaches++;
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+  const now = Date.now();
+  const dataRoot = path.join(homeRoot, 'profile-data', 'tavern', 'data');
+  for (const sub of ['tmp-card-archive-uploads', 'tmp-uploads']) {
+    const dir = path.join(dataRoot, sub);
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const info = fs.lstatSync(dir);
+      if (info.isSymbolicLink() || !info.isDirectory()) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
+        const full = path.join(dir, entry.name);
+        try {
+          const st = fs.lstatSync(full);
+          if (now - st.mtimeMs >= staleUploadAgeMs) {
+            await fs.promises.rm(full, { recursive: true, force: true });
+            removedUploads++;
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  return { removedCaches, removedUploads };
+}
+
 async function pruneRetiredArtifactsAsync(parent, options = {}) {
   const integrity = require('./runtime-integrity.cjs');
   const managed = integrity.assertManagedParent(parent);
   const state = options.state || read(path.join(managed, STATE));
   if (!state || state.schema !== 2 || !state.current?.runtimeDirectory) {
-    return { skipped: true, removedRuntimes: 0, removedPayloads: 0, removedHosts: 0, errors: [] };
+    return { skipped: true, removedRuntimes: 0, removedPayloads: 0, removedHosts: 0, removedCaches: 0, removedUploads: 0, errors: [] };
   }
   const candidates = evictionCandidates(managed, state, options);
   const errors = [];
@@ -367,7 +416,11 @@ async function pruneRetiredArtifactsAsync(parent, options = {}) {
   for (const name of candidates.hosts) {
     if (await removeSafe(path.join(managed, name))) removedHosts++;
   }
-  return { skipped: false, removedRuntimes, removedPayloads, removedHosts, errors };
+  const extra = await pruneStaleUploadsAndCaches(options.homeRoot, options.activeCacheKey || '', options.staleUploadAgeMs);
+  return {
+    skipped: false, removedRuntimes, removedPayloads, removedHosts,
+    removedCaches: extra.removedCaches, removedUploads: extra.removedUploads, errors
+  };
 }
 
 module.exports={resolveRuntime,commitRuntimeSelection,markRuntimeInstallFailed,evictionCandidates,pruneRetiredArtifacts,pruneRetiredArtifactsAsync};
