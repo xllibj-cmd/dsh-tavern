@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs, picker, hash } from '@kit.CoreFileKit';
+import { fileIo as fs, picker, hash, storageStatistics } from '@kit.CoreFileKit';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { inputMethod } from '@kit.IMEKit';
 import { util } from '@kit.ArkTS';
@@ -69,6 +69,17 @@ interface StorageEntry {
   name: string;
   bytes: number;
   files: number;
+  truncated?: boolean;
+}
+
+interface StorageScanNode {
+  path: string;
+  depth: number;
+}
+
+interface RuntimeManifestSize {
+  bytes?: number;
+  files?: number;
 }
 
 @Entry
@@ -84,6 +95,8 @@ struct Index {
   @State hostReport: string = '未运行';
   @State bottomLayoutReport: string = '';
   @State storageReport: string = '';
+  @State storageScanning: boolean = false;
+  private pageDisappeared: boolean = false;
   @State nodeState: string = '未启动';
   @State uiLog: string = '';
   @State entryUrl: string = '';
@@ -127,6 +140,7 @@ struct Index {
   private copyTotalBytes: number = 0;
 
   aboutToAppear(): void {
+    this.pageDisappeared = false;
     this.themeActive = true;
     this.themeGeneration++;
     try {
@@ -143,6 +157,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.pageDisappeared = true;
     this.finishImport?.([]);
     this.backupWriter.cancel();
     this.themeActive = false;
@@ -875,67 +890,143 @@ struct Index {
     return String(bytes) + ' B';
   }
 
-  private scanStorageEntry(target: string, depth: number, budget: number[]): StorageEntry {
-    const out: StorageEntry = { name: target, bytes: 0, files: 0 };
-    if (depth > 10 || budget[0] <= 0) { return out; }
-    budget[0]--;
+  private yieldUiTurn(): Promise<void> {
+    return new Promise<void>((resolve: () => void) => { setTimeout(resolve, 0); });
+  }
+
+  private async readRuntimeManifestEntry(directory: string, displayName: string): Promise<StorageEntry | null> {
     try {
-      const stat = fs.lstatSync(target);
-      if (stat.isSymbolicLink()) { return out; }
-      if (!stat.isDirectory()) {
-        out.bytes = stat.size;
+      const manifestPath = directory + '/runtime-manifest.json';
+      const stat = await fs.lstat(manifestPath);
+      if (stat.isSymbolicLink() || stat.isDirectory() || stat.size <= 0 || stat.size > 2097152) { return null; }
+      const parsed = JSON.parse(fs.readTextSync(manifestPath)) as RuntimeManifestSize;
+      const bytes = parsed.bytes;
+      const files = parsed.files;
+      if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 &&
+        typeof files === 'number' && Number.isFinite(files) && files >= 0) {
+        return { name: displayName + '[清单]', bytes: bytes, files: files };
+      }
+    } catch (error) {}
+    return null;
+  }
+
+  private async scanStorageEntryAsync(target: string, displayName: string, entryBudget: number, deadlineMs: number): Promise<StorageEntry> {
+    const out: StorageEntry = { name: displayName, bytes: 0, files: 0, truncated: false };
+    try {
+      const rootStat = await fs.lstat(target);
+      if (rootStat.isSymbolicLink()) { return out; }
+      if (!rootStat.isDirectory()) {
+        out.bytes = rootStat.size;
         out.files = 1;
         return out;
       }
-      const names = fs.listFileSync(target);
-      for (const name of names) {
-        if (budget[0] <= 0) { break; }
-        const child = this.scanStorageEntry(target + '/' + name, depth + 1, budget);
-        out.bytes += child.bytes;
-        out.files += child.files;
+      const fromManifest = await this.readRuntimeManifestEntry(target, displayName);
+      if (fromManifest !== null) { return fromManifest; }
+      const stack: StorageScanNode[] = [{ path: target, depth: 0 }];
+      let steps = 0;
+      while (stack.length > 0) {
+        if (this.pageDisappeared || steps >= entryBudget || Date.now() >= deadlineMs) {
+          out.truncated = true;
+          break;
+        }
+        const current = stack.pop() as StorageScanNode;
+        steps++;
+        if (steps % 32 === 0) { await this.yieldUiTurn(); }
+        try {
+          const stat = current.depth === 0 ? rootStat : await fs.lstat(current.path);
+          if (stat.isSymbolicLink()) { continue; }
+          if (!stat.isDirectory()) {
+            out.bytes += stat.size;
+            out.files++;
+            continue;
+          }
+          if (current.depth >= 10) {
+            out.truncated = true;
+            continue;
+          }
+          const names = await fs.listFile(current.path);
+          for (let i = names.length - 1; i >= 0; i--) {
+            stack.push({ path: current.path + '/' + names[i], depth: current.depth + 1 });
+          }
+        } catch (error) {}
       }
     } catch (error) {}
     return out;
   }
 
-  private measureStorageUsage(): void {
+  private async measureStorageUsage(): Promise<void> {
+    if (this.storageScanning) { return; }
+    this.storageScanning = true;
+    this.storageReport = '正在读取系统存储统计…';
+    let systemLine = '';
     try {
+      try {
+        const stats = await storageStatistics.getCurrentBundleStats();
+        systemLine = '系统统计 应用／数据／缓存：' + this.formatBytes(stats.appSize) + ' / '
+          + this.formatBytes(stats.dataSize) + ' / ' + this.formatBytes(stats.cacheSize);
+        if (!this.pageDisappeared) { this.storageReport = systemLine + '\n正在异步扫描目录明细…'; }
+      } catch (error) {
+        systemLine = '系统统计：暂不可用';
+      }
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
-      const budget: number[] = [150000];
+      const deadlineMs = Date.now() + 6000;
       const topEntries: StorageEntry[] = [];
       let totalBytes = 0;
       let totalFiles = 0;
-      for (const name of fs.listFileSync(parent)) {
-        const scanned = this.scanStorageEntry(parent + '/' + name, 0, budget);
-        scanned.name = name;
+      let anyTruncated = false;
+      const topNames = await fs.listFile(parent);
+      for (const name of topNames) {
+        if (this.pageDisappeared) { return; }
+        const scanned = await this.scanStorageEntryAsync(parent + '/' + name, name, 15000, deadlineMs);
         totalBytes += scanned.bytes;
         totalFiles += scanned.files;
+        if (scanned.truncated) { anyTruncated = true; }
         topEntries.push(scanned);
+        await this.yieldUiTurn();
       }
       topEntries.sort((a: StorageEntry, b: StorageEntry) => b.bytes - a.bytes);
       const topSummary = topEntries.slice(0, 8)
-        .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes) + ' (' + String(item.files) + ')')
+        .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes) + (item.truncated ? '+' : '') + ' (' + String(item.files) + ')')
         .join('；');
+
+      let cacheLine = '';
+      if (context.cacheDir && context.cacheDir !== '' && context.cacheDir !== parent && !this.pageDisappeared) {
+        const cacheEntry = await this.scanStorageEntryAsync(context.cacheDir, 'cacheDir', 10000, Date.now() + 2000);
+        cacheLine = '\n应用缓存目录：' + this.formatBytes(cacheEntry.bytes) + (cacheEntry.truncated ? '+' : '') + ' (' + String(cacheEntry.files) + ')';
+      }
+
       const tavernRoot = parent + '/dsh-home-harmony-v3/profile-data/tavern';
       const dataEntries: StorageEntry[] = [];
-      if (fs.accessSync(tavernRoot)) {
-        for (const name of fs.listFileSync(tavernRoot)) {
-          const scanned = this.scanStorageEntry(tavernRoot + '/' + name, 0, budget);
-          scanned.name = name;
+      if (fs.accessSync(tavernRoot) && !this.pageDisappeared) {
+        const dataDeadlineMs = Date.now() + 3000;
+        const dataNames = await fs.listFile(tavernRoot);
+        for (const name of dataNames) {
+          if (this.pageDisappeared) { return; }
+          const scanned = await this.scanStorageEntryAsync(tavernRoot + '/' + name, name, 10000, dataDeadlineMs);
+          if (scanned.truncated) { anyTruncated = true; }
           dataEntries.push(scanned);
+          await this.yieldUiTurn();
         }
         dataEntries.sort((a: StorageEntry, b: StorageEntry) => b.bytes - a.bytes);
       }
       const dataSummary = dataEntries.slice(0, 6)
-        .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes))
+        .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes) + (item.truncated ? '+' : ''))
         .join('；');
-      const truncated = budget[0] <= 0 ? '（条目超限已截断）' : '';
-      this.storageReport = '沙箱合计：' + this.formatBytes(totalBytes) + ' / ' + String(totalFiles) + ' 文件' + truncated
-        + '\n顶层前8：' + (topSummary || '无')
-        + (dataSummary !== '' ? '\n酒馆数据：' + dataSummary : '');
+      const truncatedTag = anyTruncated ? '（部分大目录已限流）' : '';
+      if (!this.pageDisappeared) {
+        this.storageReport = systemLine
+          + '\n沙箱目录：' + this.formatBytes(totalBytes) + ' / ' + String(totalFiles) + ' 文件' + truncatedTag
+          + '\n顶层前8：' + (topSummary || '无')
+          + cacheLine
+          + (dataSummary !== '' ? '\n酒馆数据：' + dataSummary : '');
+      }
     } catch (error) {
-      this.storageReport = '存储统计未完成';
+      if (!this.pageDisappeared) {
+        this.storageReport = (systemLine !== '' ? systemLine + '\n' : '') + '目录明细扫描未完成';
+      }
+    } finally {
+      this.storageScanning = false;
     }
   }
 
@@ -1141,7 +1232,7 @@ struct Index {
             Button('复制安全摘要').onClick(() => { this.copyReport(); })
             Button('测量对话底栏').onClick(() => { this.measureBottomLayout(); })
             if (this.bottomLayoutReport !== '') { Text(this.bottomLayoutReport).fontSize(12).fontColor(this.systemIconColor) }
-            Button('查看存储占用').onClick(() => { this.measureStorageUsage(); })
+            Button(this.storageScanning ? '正在统计存储…' : '查看存储占用').enabled(!this.storageScanning).onClick(() => { this.measureStorageUsage(); })
             if (this.storageReport !== '') { Text(this.storageReport).fontSize(12).fontColor(this.systemIconColor) }
             Row({ space: 8 }) {
               Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })

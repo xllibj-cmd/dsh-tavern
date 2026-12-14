@@ -500,29 +500,42 @@ test('v3.6 鸿蒙构建期去重与白名单裁剪：扁平提升重复 zod 且�
   }
 });
 
-test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳过重复哈希、存储占用统计', async () => {
+test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳过重复哈希、异步存储占用统计', async () => {
   const sandbox = disk.mkdtempSync(join(tmpdir(), 'dsh-v36-index-p0-'));
   try {
     const archiveDir = join(sandbox, 'runtime-payload', 'a'.repeat(64));
     disk.mkdirSync(archiveDir, { recursive: true });
     disk.writeFileSync(join(archiveDir, 'runtime-payload.json'), '{"ok":1}');
     disk.writeFileSync(join(archiveDir, 'runtime-payload.tar.gz'), 'payload-bytes');
+    disk.mkdirSync(join(sandbox, 'dsh-tavern-runtime-v69-deadbeef/deep'), { recursive: true });
+    disk.writeFileSync(join(sandbox, 'dsh-tavern-runtime-v69-deadbeef/runtime-manifest.json'), JSON.stringify({ bytes: 630820914, files: 52260 }));
+    disk.writeFileSync(join(sandbox, 'dsh-tavern-runtime-v69-deadbeef/deep/unused.js'), 'x');
     disk.mkdirSync(join(sandbox, 'dsh-home-harmony-v3/profile-data/tavern/asset-packs'), { recursive: true });
     disk.writeFileSync(join(sandbox, 'dsh-home-harmony-v3/profile-data/tavern/asset-packs/a.bin'), Buffer.alloc(2048));
+    const cacheDir = join(sandbox, 'app-cache');
+    disk.mkdirSync(cacheDir, { recursive: true });
+    disk.writeFileSync(join(cacheDir, 'web.bin'), Buffer.alloc(4096));
 
     let hashCalls = 0;
+    let listedDeep = false;
+    const toStat = p => {
+      const st = disk.lstatSync(p, { bigint: true });
+      return {
+        ino: st.ino, size: Number(st.size), mtime: Number(st.mtimeMs), ctime: Number(st.ctimeMs),
+        isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink()
+      };
+    };
     const mockFs = {
       OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
       accessSync: p => disk.existsSync(p),
       readTextSync: p => disk.readFileSync(p, 'utf8'),
-      lstatSync: p => {
-        const st = disk.lstatSync(p, { bigint: true });
-        return {
-          ino: st.ino, size: Number(st.size), mtime: Number(st.mtimeMs), ctime: Number(st.ctimeMs),
-          isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink()
-        };
-      },
+      lstatSync: toStat,
+      lstat: async p => toStat(p),
       listFileSync: p => disk.readdirSync(p),
+      listFile: async p => {
+        if (p.includes('dsh-tavern-runtime-v69-deadbeef')) listedDeep = true;
+        return disk.readdirSync(p);
+      },
       openSync: p => ({ fd: p }),
       writeSync: (p, data) => disk.writeFileSync(p, data),
       closeSync: () => {},
@@ -535,20 +548,25 @@ test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳�
       FileSelectorMode: { FileOpenMode: 0, FileOpenMultipleMode: 1 },
       picker: { DocumentViewPicker: class {} },
       webview: { WebviewController: class { static initializeWebEngine() {} } },
+      storageStatistics: { getCurrentBundleStats: async () => ({ appSize: 253000000, dataSize: 1200000000, cacheSize: 4096 }) },
       fs: mockFs,
       hash: { hash: async () => { hashCalls++; return 'a'.repeat(64); } },
+      setTimeout,
       console
     });
     const page = new Page();
-    page.getUIContext = () => ({ getHostContext: () => ({ filesDir: sandbox }) });
+    page.getUIContext = () => ({ getHostContext: () => ({ filesDir: sandbox, cacheDir }) });
     assert.equal(page.desiredPollInterval(), 100);
     assert.equal(await page.payloadValid(archiveDir, '{"ok":1}', 'a'.repeat(64), 13, false), true);
     assert.equal(hashCalls, 1);
     assert.equal(await page.payloadValid(archiveDir, '{"ok":1}', 'a'.repeat(64), 13, true), true);
     assert.equal(hashCalls, 1);
-    page.measureStorageUsage();
-    assert.match(page.storageReport, /沙箱合计：/);
-    assert.match(page.storageReport, /dsh-home-harmony-v3/);
+    await page.measureStorageUsage();
+    assert.equal(page.storageScanning, false);
+    assert.equal(listedDeep, false, '带 runtime-manifest.json 的运行时目录不应递归枚举内部小文件');
+    assert.match(page.storageReport, /系统统计 应用／数据／缓存：/);
+    assert.match(page.storageReport, /dsh-tavern-runtime-v69-deadbeef\[清单\]/);
+    assert.match(page.storageReport, /应用缓存目录：4\.0 KB/);
     assert.match(page.storageReport, /asset-packs/);
   } finally {
     disk.rmSync(sandbox, { recursive: true, force: true });
