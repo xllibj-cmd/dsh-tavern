@@ -567,7 +567,7 @@ test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳�
     assert.equal(listedDeep, false, '带 runtime-manifest.json 的运行时目录不应递归枚举内部小文件');
     assert.match(page.storageReport, /系统统计 应用／数据／缓存：/);
     assert.match(page.storageReport, /dsh-tavern-runtime-v69-deadbeef\[清单\]/);
-    assert.match(page.storageReport, /应用缓存目录：4\.0 KB/);
+    assert.match(page.storageReport, /其他沙箱目录：entry\/cache 4\.0 KB/);
     assert.match(page.storageReport, /asset-packs/);
 
     // 一键清理旧版本：只删淘汰的旧运行时与旧载荷，绝不碰 current/previous 与用户数据
@@ -590,16 +590,25 @@ test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳�
     assert.match(page.storageReport, /已清理旧版本：2 项/);
     assert.match(page.storageReport, /当前版本：dsh-tavern-runtime-v70-22222222/);
 
-    // resfile 零拷贝直读：存在 context.resourceDir/runtime-payload 时免拷贝，且清理旧版可一并清空 files/runtime-payload
+    // resfile 零拷贝直读 + 同版本重复 repair 备胎清理
     const resDir = join(sandbox, 'resfile-root');
     disk.mkdirSync(join(resDir, 'runtime-payload'), { recursive: true });
     disk.writeFileSync(join(resDir, 'runtime-payload/runtime-payload.json'), JSON.stringify({ archive: { sha256: 'c'.repeat(64), bytes: 11 } }));
     disk.writeFileSync(join(resDir, 'runtime-payload/runtime-payload.tar.gz'), 'res-payload');
     const resPayloadDir = await page.prepareRuntimePayload({ filesDir: sandbox, resourceDir: resDir });
     assert.equal(resPayloadDir, join(resDir, 'runtime-payload'));
+    disk.mkdirSync(join(sandbox, 'dsh-tavern-runtime-v70-22222222-repair-99999999'), { recursive: true });
+    disk.writeFileSync(join(sandbox, 'dsh-runtime-install-state.json'), JSON.stringify({
+      schema: 2, phase: 'confirmed',
+      current: { runtimeDirectory: 'dsh-tavern-runtime-v70-22222222-repair-99999999', payloadSha256: 'a'.repeat(64) },
+      previous: { runtimeDirectory: 'dsh-tavern-runtime-v70-22222222', payloadSha256: 'a'.repeat(64) }
+    }));
     page.getUIContext = () => ({ getHostContext: () => ({ filesDir: sandbox, cacheDir, resourceDir: resDir }) });
     await page.cleanOldVersions();
     assert.equal(disk.existsSync(join(sandbox, 'runtime-payload', 'a'.repeat(64))), false);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-tavern-runtime-v70-22222222')), false);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-tavern-runtime-v70-22222222-repair-99999999')), true);
+    assert.equal(JSON.parse(disk.readFileSync(join(sandbox, 'dsh-runtime-install-state.json'), 'utf8')).previous, null);
   } finally {
     disk.rmSync(sandbox, { recursive: true, force: true });
   }

@@ -240,18 +240,30 @@ function markRuntimeInstallFailed(root,error) {
   if(state.candidate?.payloadSha256 && !state.blocked.includes(state.candidate.payloadSha256)) state.blocked.push(state.candidate.payloadSha256);
   save(parent,state);
 }
-const STAGING_DIRECTORY = /^\.runtime-install-[a-f0-9]+$/;
+const STAGING_DIRECTORY = /^(?:\.runtime-install-[a-f0-9]+|\.tavern-v36-runtime-[a-zA-Z0-9_-]+|dsh-runtime-(?:device|v[0-9][a-zA-Z0-9._-]*)|dsh-tavern-runtime-v[0-9]+(?:-[a-f0-9]{8,16})?(?:-repair-[a-f0-9]{8})+)$/;
 const PAYLOAD_DIRECTORY = /^(?:[a-f0-9]{64}|\.[a-f0-9]{64}-[a-zA-Z0-9-]+\.tmp)$/;
 const HOST_DIRECTORY = /^host-(\d+)$/;
+
+function isDuplicatePrevious(state) {
+  return Boolean(
+    state?.phase === 'confirmed'
+    && state?.current?.runtimeDirectory
+    && state?.previous?.runtimeDirectory
+    && state.previous.runtimeDirectory !== state.current.runtimeDirectory
+    && state.current.payloadSha256
+    && state.previous.payloadSha256 === state.current.payloadSha256
+  );
+}
 
 function evictionCandidates(parent, state, options = {}) {
   const activeHostDirectory = typeof options.activeHostDirectory === 'string' ? options.activeHostDirectory : '';
   const activePayloadSha256 = typeof options.activePayloadSha256 === 'string' ? options.activePayloadSha256 : '';
   const keepHostDirectories = Number.isInteger(options.keepHostDirectories) && options.keepHostDirectories >= 0
     ? options.keepHostDirectories : 5;
+  const dropDuplicatePrevious = isDuplicatePrevious(state);
   const keepRuntimes = new Set([
     state?.current?.runtimeDirectory,
-    state?.previous?.runtimeDirectory,
+    dropDuplicatePrevious ? null : state?.previous?.runtimeDirectory,
     state?.candidate?.runtimeDirectory,
     state?.unverifiableLegacyRuntimeDirectory,
     state?.unverifiablePreviousRuntimeDirectory
@@ -406,8 +418,16 @@ async function pruneRetiredArtifactsAsync(parent, options = {}) {
     }
   };
   let removedRuntimes = 0, removedPayloads = 0, removedHosts = 0;
+  const dupPrevName = isDuplicatePrevious(state) ? state.previous.runtimeDirectory : '';
+  let removedDupPrev = false;
   for (const name of candidates.runtimes) {
-    if (await removeSafe(path.join(managed, name))) removedRuntimes++;
+    if (await removeSafe(path.join(managed, name))) {
+      removedRuntimes++;
+      if (name === dupPrevName) removedDupPrev = true;
+    }
+  }
+  if (removedDupPrev && !options.state) {
+    try { state.previous = null; save(managed, state); } catch {}
   }
   const payloadRoot = path.join(managed, 'runtime-payload');
   for (const name of candidates.payloads) {

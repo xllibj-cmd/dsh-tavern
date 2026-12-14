@@ -933,10 +933,10 @@ struct Index {
     return null;
   }
 
-  private async scanStorageEntryAsync(target: string, displayName: string, entryBudget: number, deadlineMs: number): Promise<StorageEntry> {
+  private async scanStorageEntryAsync(target: string, displayName: string, entryBudget: number, deadlineMs: number, skipPaths?: Set<string>): Promise<StorageEntry> {
     const out: StorageEntry = { name: displayName, bytes: 0, files: 0, truncated: false };
     try {
-      const rootStat = await fs.lstat(target);
+      const rootStat = fs.lstatSync(target);
       if (rootStat.isSymbolicLink()) { return out; }
       if (!rootStat.isDirectory()) {
         out.bytes = rootStat.size;
@@ -953,21 +953,30 @@ struct Index {
           break;
         }
         const current = stack.pop() as StorageScanNode;
+        if (current.depth > 0 && skipPaths && skipPaths.has(current.path)) { continue; }
         steps++;
-        if (steps % 32 === 0) { await this.yieldUiTurn(); }
+        if (steps % 64 === 0) { await this.yieldUiTurn(); }
         try {
-          const stat = current.depth === 0 ? rootStat : await fs.lstat(current.path);
+          const stat = current.depth === 0 ? rootStat : fs.lstatSync(current.path);
           if (stat.isSymbolicLink()) { continue; }
           if (!stat.isDirectory()) {
             out.bytes += stat.size;
             out.files++;
             continue;
           }
-          if (current.depth >= 10) {
+          if (current.depth > 0) {
+            const subManifest = await this.readRuntimeManifestEntry(current.path, current.path);
+            if (subManifest !== null) {
+              out.bytes += subManifest.bytes;
+              out.files += subManifest.files;
+              continue;
+            }
+          }
+          if (current.depth >= 12) {
             out.truncated = true;
             continue;
           }
-          const names = await fs.listFile(current.path);
+          const names = fs.listFileSync(current.path);
           for (let i = names.length - 1; i >= 0; i--) {
             stack.push({ path: current.path + '/' + names[i], depth: current.depth + 1 });
           }
@@ -975,6 +984,25 @@ struct Index {
       }
     } catch (error) {}
     return out;
+  }
+
+  private async summarizeSubdirectories(directory: string, limit: number, perChildBudget: number, perChildMs: number): Promise<string> {
+    try {
+      const names = fs.listFileSync(directory);
+      const list: StorageEntry[] = [];
+      for (const name of names) {
+        if (this.pageDisappeared) { return ''; }
+        const scanned = await this.scanStorageEntryAsync(directory + '/' + name, name, perChildBudget, Date.now() + perChildMs);
+        if (scanned.bytes > 0 || scanned.truncated) { list.push(scanned); }
+        await this.yieldUiTurn();
+      }
+      list.sort((a: StorageEntry, b: StorageEntry) => b.bytes - a.bytes);
+      return list.slice(0, limit)
+        .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes) + (item.truncated ? '+' : ''))
+        .join('、');
+    } catch (error) {
+      return '';
+    }
   }
 
   private readInstallStateFile(parent: string): InstallStateFile | null {
@@ -985,6 +1013,20 @@ struct Index {
       return JSON.parse(fs.readTextSync(target)) as InstallStateFile;
     } catch (error) {
       return null;
+    }
+  }
+
+  private clearDuplicatePreviousInState(parent: string): void {
+    const target = parent + '/dsh-runtime-install-state.json';
+    const temp = target + '.tmp';
+    try {
+      const raw = JSON.parse(fs.readTextSync(target)) as Record<string, Object | null>;
+      raw['previous'] = null;
+      const handle = fs.openSync(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try { fs.writeSync(handle.fd, JSON.stringify(raw, null, 2) + '\n'); } finally { fs.closeSync(handle); }
+      fs.renameSync(temp, target);
+    } catch (error) {
+      try { if (fs.accessSync(temp)) { fs.unlinkSync(temp); } } catch (ignored) {}
     }
   }
 
@@ -1000,10 +1042,17 @@ struct Index {
         this.storageReport = '尚无已确认的运行版本，为防止误删已跳过清理。';
         return;
       }
+      const duplicatePrev = state.phase === 'confirmed'
+        && Boolean(state.previous?.runtimeDirectory)
+        && state.previous?.runtimeDirectory !== state.current?.runtimeDirectory
+        && Boolean(state.current?.payloadSha256)
+        && state.previous?.payloadSha256 === state.current?.payloadSha256;
+      const dupPrevName = duplicatePrev ? (state.previous?.runtimeDirectory || '') : '';
+
       const keepRuntimes = new Set<string>();
       const addRuntime = (value?: string): void => { if (value && value !== '') { keepRuntimes.add(value); } };
       addRuntime(state.current?.runtimeDirectory);
-      addRuntime(state.previous?.runtimeDirectory);
+      if (!duplicatePrev) { addRuntime(state.previous?.runtimeDirectory); }
       addRuntime(state.candidate?.runtimeDirectory);
       addRuntime(state.unverifiableLegacyRuntimeDirectory);
       addRuntime(state.unverifiablePreviousRuntimeDirectory);
@@ -1023,16 +1072,21 @@ struct Index {
       if (activeHost !== '') { keepHosts.add(activeHost); }
       if (state.hostDirectory && state.hostDirectory !== '') { keepHosts.add(state.hostDirectory); }
 
-      const runtimePattern = /^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?(?:-repair-[a-f0-9]{8})?))$/;
-      const stagingPattern = /^\.runtime-install-[a-f0-9]+$/;
+      const runtimePattern = /^dsh-(?:runtime(?:-(?:device|perf-v[0-9]+|v[0-9][a-zA-Z0-9._-]*))?|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?(?:-repair-[a-f0-9]{8})*))$/;
+      const stagingPattern = /^(?:\.runtime-install-[a-f0-9]+|\.tavern-v36-runtime-[a-zA-Z0-9_-]+)$/;
       const payloadPattern = /^(?:[a-f0-9]{64}|\.[a-f0-9]{64}-[a-zA-Z0-9-]+\.tmp)$/;
       const hostPattern = /^host-(\d+)$/;
 
       const targets: string[] = [];
       const hostsAll: HostDirRecord[] = [];
+      const preservedLegacyHomes: string[] = [];
       for (const name of await fs.listFile(parent)) {
         if ((runtimePattern.test(name) || stagingPattern.test(name)) && !keepRuntimes.has(name)) {
           targets.push(parent + '/' + name);
+          continue;
+        }
+        if (name === 'dsh-home' || name === 'dsh-home-harmony-v1' || name === 'dsh-home-harmony-v2') {
+          preservedLegacyHomes.push(name);
           continue;
         }
         const match = hostPattern.exec(name);
@@ -1057,12 +1111,15 @@ struct Index {
           }
         } catch (ignored) {}
       }
+      const legacyNote = preservedLegacyHomes.length > 0
+        ? '（为防丢旧数据已保留历史目录：' + preservedLegacyHomes.join('、') + '）' : '';
       if (targets.length === 0) {
-        this.storageReport = '没有可清理的旧版本目录（已保留当前版本与上一版本回滚）。';
+        this.storageReport = '没有可清理的旧版本运行时目录' + legacyNote;
         return;
       }
       let removed = 0;
-      let failed = 0;
+      const failedNames: string[] = [];
+      let removedDupPrev = false;
       for (let i = 0; i < targets.length; i++) {
         if (this.pageDisappeared) { return; }
         const full = targets[i];
@@ -1074,17 +1131,19 @@ struct Index {
           if (!st.isSymbolicLink() && st.isDirectory()) {
             await fs.rmdir(full);
             removed++;
+            if (dupPrevName !== '' && full === parent + '/' + dupPrevName) { removedDupPrev = true; }
           }
         } catch (error) {
-          failed++;
+          failedNames.push(shortName);
         }
       }
+      if (removedDupPrev) { this.clearDuplicatePreviousInState(parent); }
       this.storageCleaning = false;
-      const suffix = failed > 0 ? '，失败 ' + String(failed) + ' 项' : '';
+      const suffix = failedNames.length > 0 ? '，失败 ' + String(failedNames.length) + ' 项（' + failedNames.slice(0, 3).join('、') + '）' : '';
       this.append('旧版本清理完成：移除 ' + String(removed) + ' 项' + suffix);
       await this.measureStorageUsage();
       if (!this.pageDisappeared) {
-        this.storageReport = '已清理旧版本：' + String(removed) + ' 项' + suffix + '\n' + this.storageReport;
+        this.storageReport = '已清理旧版本：' + String(removed) + ' 项' + suffix + legacyNote + '\n' + this.storageReport;
       }
     } catch (error) {
       if (!this.pageDisappeared) {
@@ -1105,7 +1164,7 @@ struct Index {
         const stats = await storageStatistics.getCurrentBundleStats();
         systemLine = '系统统计 应用／数据／缓存：' + this.formatBytes(stats.appSize) + ' / '
           + this.formatBytes(stats.dataSize) + ' / ' + this.formatBytes(stats.cacheSize);
-        if (!this.pageDisappeared) { this.storageReport = systemLine + '\n正在异步扫描目录明细…'; }
+        if (!this.pageDisappeared) { this.storageReport = systemLine + '\n正在全沙箱异步扫描明细…'; }
       } catch (error) {
         systemLine = '系统统计：暂不可用';
       }
@@ -1118,7 +1177,7 @@ struct Index {
           + ' ｜ 状态：' + (state.phase || '?')
           + (state.errorCode ? ' (' + state.errorCode + ')' : '')
         : '';
-      const deadlineMs = Date.now() + 6000;
+
       const topEntries: StorageEntry[] = [];
       let totalBytes = 0;
       let totalFiles = 0;
@@ -1126,7 +1185,7 @@ struct Index {
       const topNames = await fs.listFile(parent);
       for (const name of topNames) {
         if (this.pageDisappeared) { return; }
-        const scanned = await this.scanStorageEntryAsync(parent + '/' + name, name, 15000, deadlineMs);
+        const scanned = await this.scanStorageEntryAsync(parent + '/' + name, name, 30000, Date.now() + 1500);
         totalBytes += scanned.bytes;
         totalFiles += scanned.files;
         if (scanned.truncated) { anyTruncated = true; }
@@ -1134,40 +1193,83 @@ struct Index {
         await this.yieldUiTurn();
       }
       topEntries.sort((a: StorageEntry, b: StorageEntry) => b.bytes - a.bytes);
-      const topSummary = topEntries.slice(0, 8)
+      const topSummary = topEntries.slice(0, 10)
         .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes) + (item.truncated ? '+' : '') + ' (' + String(item.files) + ')')
         .join('；');
 
-      let cacheLine = '';
-      if (context.cacheDir && context.cacheDir !== '' && context.cacheDir !== parent && !this.pageDisappeared) {
-        const cacheEntry = await this.scanStorageEntryAsync(context.cacheDir, 'cacheDir', 10000, Date.now() + 2000);
-        cacheLine = '\n应用缓存目录：' + this.formatBytes(cacheEntry.bytes) + (cacheEntry.truncated ? '+' : '') + ' (' + String(cacheEntry.files) + ')';
+      // 展开 filesDir 下超过 20 MB 且非 [清单] 的大目录（定位历史 dsh-home 等内部构成）
+      const heavyBreakdown: string[] = [];
+      for (const item of topEntries) {
+        if (heavyBreakdown.length >= 3 || this.pageDisappeared) { break; }
+        if (item.name.endsWith('[清单]') || (item.bytes < 20971520 && !item.truncated)) { continue; }
+        const sub = await this.summarizeSubdirectories(parent + '/' + item.name, 4, 15000, 1000);
+        if (sub !== '') { heavyBreakdown.push(item.name + '→[' + sub + ']'); }
       }
 
-      const tavernRoot = parent + '/dsh-home-harmony-v3/profile-data/tavern';
-      const dataEntries: StorageEntry[] = [];
-      if (fs.accessSync(tavernRoot) && !this.pageDisappeared) {
-        const dataDeadlineMs = Date.now() + 3000;
-        const dataNames = await fs.listFile(tavernRoot);
-        for (const name of dataNames) {
-          if (this.pageDisappeared) { return; }
-          const scanned = await this.scanStorageEntryAsync(tavernRoot + '/' + name, name, 10000, dataDeadlineMs);
-          if (scanned.truncated) { anyTruncated = true; }
-          dataEntries.push(scanned);
+      // 扫描 filesDir 之外的整个应用沙箱（haps/entry 同级与 /data/storage/el2/base 顶层）
+      const extraEntries: StorageEntry[] = [];
+      const scannedDirs = new Set<string>([parent]);
+      const addExtraScan = async (dirPath: string, label: string, skip?: Set<string>): Promise<void> => {
+        if (!dirPath || dirPath === '' || scannedDirs.has(dirPath) || this.pageDisappeared) { return; }
+        scannedDirs.add(dirPath);
+        try {
+          if (!fs.accessSync(dirPath)) { return; }
+          const entry = await this.scanStorageEntryAsync(dirPath, label, 25000, Date.now() + 1200, skip);
+          if (entry.bytes > 0 || entry.truncated) {
+            if (entry.truncated) { anyTruncated = true; }
+            extraEntries.push(entry);
+          }
           await this.yieldUiTurn();
-        }
-        dataEntries.sort((a: StorageEntry, b: StorageEntry) => b.bytes - a.bytes);
+        } catch (ignored) {}
+      };
+      const hapRoot = parent.endsWith('/files') ? parent.substring(0, parent.length - 6) : '';
+      if (hapRoot !== '' && fs.accessSync(hapRoot)) {
+        try {
+          for (const sibling of await fs.listFile(hapRoot)) {
+            await addExtraScan(hapRoot + '/' + sibling, 'entry/' + sibling);
+          }
+        } catch (ignored) {}
       }
-      const dataSummary = dataEntries.slice(0, 6)
-        .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes) + (item.truncated ? '+' : ''))
+      const el2Base = hapRoot.endsWith('/haps/entry') ? hapRoot.substring(0, hapRoot.length - 11) : '';
+      if (el2Base !== '' && fs.accessSync(el2Base)) {
+        try {
+          const skipHaps = new Set<string>([hapRoot]);
+          for (const baseChild of await fs.listFile(el2Base)) {
+            const full = el2Base + '/' + baseChild;
+            if (baseChild === 'haps') {
+              await addExtraScan(full, 'base/haps(其他)', skipHaps);
+            } else {
+              await addExtraScan(full, 'base/' + baseChild);
+            }
+          }
+        } catch (ignored) {}
+      }
+      try {
+        const appCtx = context.getApplicationContext();
+        await addExtraScan(appCtx.filesDir, 'app/files');
+        await addExtraScan(appCtx.cacheDir, 'app/cache');
+        await addExtraScan(appCtx.tempDir, 'app/temp');
+        await addExtraScan(appCtx.databaseDir, 'app/database');
+      } catch (ignored) {}
+      await addExtraScan(context.cacheDir, 'entry/cache');
+      await addExtraScan(context.tempDir, 'entry/temp');
+      await addExtraScan(context.databaseDir, 'entry/database');
+      extraEntries.sort((a: StorageEntry, b: StorageEntry) => b.bytes - a.bytes);
+      const extraSummary = extraEntries.slice(0, 8)
+        .map((item: StorageEntry) => item.name + ' ' + this.formatBytes(item.bytes) + (item.truncated ? '+' : '') + ' (' + String(item.files) + ')')
         .join('；');
+
+      const tavernRoot = parent + '/dsh-home-harmony-v3/profile-data/tavern';
+      const dataSummary = (fs.accessSync(tavernRoot) && !this.pageDisappeared)
+        ? await this.summarizeSubdirectories(tavernRoot, 6, 15000, 1000) : '';
       const truncatedTag = anyTruncated ? '（部分大目录已限流）' : '';
       if (!this.pageDisappeared) {
         this.storageReport = systemLine
           + stateLine
-          + '\n沙箱目录：' + this.formatBytes(totalBytes) + ' / ' + String(totalFiles) + ' 文件' + truncatedTag
-          + '\n顶层前8：' + (topSummary || '无')
-          + cacheLine
+          + '\nfilesDir（共 ' + String(topNames.length) + ' 项）：' + this.formatBytes(totalBytes) + ' / ' + String(totalFiles) + ' 文件' + truncatedTag
+          + '\n顶层前10：' + (topSummary || '无')
+          + (heavyBreakdown.length > 0 ? '\n大目录展开：' + heavyBreakdown.join('；') : '')
+          + '\n其他沙箱目录：' + (extraSummary || '全部 0 B')
           + (dataSummary !== '' ? '\n酒馆数据：' + dataSummary : '');
       }
     } catch (error) {
