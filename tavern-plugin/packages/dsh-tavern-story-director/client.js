@@ -882,7 +882,11 @@ window.__ModuleLoader__.load({
         const slots = ctx.get?.('slots')
         const tabTypes = ctx.get?.('sidebarRightTabs')
         const sessions = ctx.get?.('sessions')
-        const nativeAvailable = typeof slots?.inject === 'function' && typeof slots.register === 'function'
+        const narrowPhone = (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          && window.matchMedia('(max-width: 767px)').matches)
+          || globalThis.__DSH_HARMONY_CAPABILITIES__?.mode === 'harmonyos-phone'
+        const nativeAvailable = !narrowPhone
+          && typeof slots?.inject === 'function' && typeof slots.register === 'function'
           && typeof slots.registerFactory === 'function'
           && typeof tabTypes?.register === 'function' && typeof sessions?.retain === 'function'
         function openTrace(target) {
@@ -1092,6 +1096,19 @@ window.__ModuleLoader__.load({
             .tavern-director-character-field > input:focus { border-color:var(--dsh-tavern-accent); }
             .tavern-director-character-confirm { display:flex; flex-direction:column; gap:6px; }
             .tavern-director-character-confirm > p { margin:0; }
+            @media (max-width: 1023px), (pointer: coarse) {
+              .tavern-director-model-button { min-height:32px; padding:4px 10px; }
+              .tavern-director-action { width:34px; height:34px; }
+              .tavern-director-queue-icon { min-width:30px; height:30px; }
+              .tavern-director-composer textarea { font-size:16px; line-height:22px; }
+            }
+            @media (max-width: 767px) {
+              .tavern-director-transcript { padding:10px; gap:12px; }
+              .tavern-director-guide { max-height:36vh; margin:0 8px 6px; }
+              .tavern-director-composer { margin:6px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+              .tavern-director-composer-bar { flex-wrap:wrap; row-gap:6px; }
+              .tavern-director-queue-head { flex-wrap:wrap; }
+            }
           `
           document.head.append(style)
           return () => style.remove()

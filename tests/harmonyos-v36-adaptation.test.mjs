@@ -721,3 +721,99 @@ test('v3.6 鸿蒙启动加速缓存：resolve-cache 跨次持久化与版本隔�
     disk.rmSync(sandbox, { recursive: true, force: true });
   }
 });
+test('v3.6 鸿蒙内置叙事插件同步契约：路径与 resolveTavernDataRoot 严格一致、清理旧错位副本并支持灰度开关', async () => {
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const boot = req('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/boot-server.cjs');
+  const { resolveTavernDataRoot } = await import('../tavern-plugin/lib/domain/tavern-data.js');
+
+  const sandbox = disk.mkdtempSync(join(tmpdir(), 'dsh-v36-bundled-sync-'));
+  const prevEnv = process.env.DSH_HARMONY_BUNDLED_PLUGINS;
+  try {
+    const homeRoot = join(sandbox, 'dsh-home-harmony-v3');
+    assert.equal(
+      boot.resolveHarmonyTavernDataRoot(homeRoot),
+      resolveTavernDataRoot({ dshHome: homeRoot }),
+      '鸿蒙同步根目录必须与 Tavern 运行时 resolveTavernDataRoot 一致'
+    );
+
+    // 伪造旧版错位目录 profile-data/tavern/plugins/：带内置标记的应被清理，用户自建的必须保留
+    const legacyBuiltin = join(homeRoot, 'profile-data/tavern/plugins/dsh-tavern-fate-dice');
+    const legacyCustom = join(homeRoot, 'profile-data/tavern/plugins/my-custom-plugin');
+    disk.mkdirSync(legacyBuiltin, { recursive: true });
+    disk.mkdirSync(legacyCustom, { recursive: true });
+    disk.writeFileSync(join(legacyBuiltin, '.tavern-source.json'), '{"origin":"builtin"}');
+    disk.writeFileSync(join(legacyCustom, 'package.json'), '{"name":"my-custom-plugin"}');
+
+    delete process.env.DSH_HARMONY_BUNDLED_PLUGINS;
+    const repoRoot = join(new URL('..', import.meta.url).pathname);
+    await boot.syncBundledPluginsIfPresent(repoRoot, homeRoot);
+    const pluginsDir = join(resolveTavernDataRoot({ dshHome: homeRoot }), 'plugins');
+    for (const folder of [
+      'dsh-tavern-fate-dice',
+      'dsh-tavern-narrative-damper',
+      'dsh-tavern-plot-compass',
+      'dsh-tavern-story-director'
+    ]) {
+      assert.equal(disk.existsSync(join(pluginsDir, folder, 'package.json')), true, '缺少内置插件：' + folder);
+      assert.equal(disk.existsSync(join(pluginsDir, folder, 'client.js')), true, '缺少前端产物：' + folder);
+    }
+    assert.equal(disk.existsSync(legacyBuiltin), false, '旧错位内置插件副本应被清理');
+    assert.equal(disk.existsSync(legacyCustom), true, '无内置标记的用户目录绝不可被清理');
+
+    // 灰度开关 off：不写入任何新插件
+    const homeOff = join(sandbox, 'dsh-home-off');
+    process.env.DSH_HARMONY_BUNDLED_PLUGINS = 'off';
+    await boot.syncBundledPluginsIfPresent(repoRoot, homeOff);
+    assert.equal(disk.existsSync(join(resolveTavernDataRoot({ dshHome: homeOff }), 'plugins', 'dsh-tavern-fate-dice')), false);
+  } finally {
+    if (prevEnv === undefined) delete process.env.DSH_HARMONY_BUNDLED_PLUGINS;
+    else process.env.DSH_HARMONY_BUNDLED_PLUGINS = prevEnv;
+    disk.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('v3.6 鸿蒙侧边导演适配契约：窄屏与手机态回退 registerPanel、宽屏走原生 Tab 且含移动端断点样式', () => {
+  const code = disk.readFileSync(new URL('../tavern-plugin/packages/dsh-tavern-story-director/client.js', import.meta.url), 'utf8');
+  const runCase = ({ narrow, harmonyMode }) => {
+    let factory = null;
+    const styles = [];
+    const registeredTabs = [];
+    const registeredPanels = [];
+    const sandboxCtx = {
+      window: { matchMedia: query => ({ matches: narrow && query.includes('767px') }) },
+      globalThis: harmonyMode ? { __DSH_HARMONY_CAPABILITIES__: { mode: harmonyMode } } : {},
+      document: {
+        createElement: () => ({ textContent: '', remove() {} }),
+        head: { append(el) { styles.push(el.textContent); } }
+      },
+      console
+    };
+    sandboxCtx.window.__ModuleLoader__ = { load(def) { factory = def.factory; } };
+    vm.runInNewContext(code, sandboxCtx);
+    const mod = factory(id => {
+      if (id === 'react') return { createContext: () => ({}), createElement: () => null, Fragment: Symbol('F') };
+      return { MarkdownText: () => null, Menu: () => null, IconSendOutlineRegular: () => null, IconStopFillRegular: () => null };
+    });
+    const slots = { inject: () => () => {}, register: () => () => {}, registerFactory: () => () => {} };
+    const tabTypes = { register: def => { registeredTabs.push(def); return () => {}; } };
+    const sessions = { retain: () => () => {} };
+    const map = { slots, sidebarRightTabs: tabTypes, sessions };
+    mod.apply({
+      tavernUi: { registerPanel: def => { registeredPanels.push(def); } },
+      get: key => map[key],
+      effect: fn => fn()
+    });
+    return { styles, registeredTabs, registeredPanels };
+  };
+
+  const phone = runCase({ narrow: true, harmonyMode: 'harmonyos-phone' });
+  assert.equal(phone.registeredPanels.length, 1);
+  assert.equal(phone.registeredTabs.length, 0);
+  assert.match(phone.styles.join('\n'), /@media \(max-width: 767px\)/);
+  assert.match(phone.styles.join('\n'), /@media \(max-width: 1023px\), \(pointer: coarse\)/);
+
+  const desktop = runCase({ narrow: false, harmonyMode: 'harmonyos-desktop' });
+  assert.equal(desktop.registeredTabs.length, 1);
+  assert.equal(desktop.registeredPanels.length, 0);
+});

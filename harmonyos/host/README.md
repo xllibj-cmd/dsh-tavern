@@ -6,7 +6,7 @@
 
 - **手机 / 平板（`phone` / `tablet`）**：`harmonyos-phone` 模式，接入 v3.6 `isMobileRuntime` 移动端内存/堆/并发预算与省电画质建议；沉浸式全屏 + 安全区避让 + 自动横竖屏；切后台且 Node 运行中按需申请 `DATA_TRANSFER` 后台长时任务，回前台/销毁立即释放；系统选择器支持 `.json`/`.png`/`.charx`/`.dshcard`/`.epub`/`.dshsave`/音视频/字体与多选导入。
 - **鸿蒙 PC（`2in1`）**：`harmonyos-desktop` 完整桌面模式，保留系统标题栏自由窗口（最小尺寸 420×560 vp）、主题容器色同步与存档保存中关闭保护（`windowWillClose`）；开放完整 v3.6 桌面能力（侧边导演、舞台与 Live2D/配音、BM25 混合世界书、SQLite 单文件存档 Format 3、剧情罗盘、命运之骰、玩家人设、英文界面与卡片工作台）。
-- 服务端 EJS 提示词模板通过 `worker_threads` 同步历史通道（含环境变量隔离）在进程内执行，无需 `child_process.fork()`；首次启动自动同步 8 个内置酒馆插件至 `files/dsh-home-harmony-v3/profile-data/tavern/plugins`。
+- 服务端 EJS 提示词模板通过 `worker_threads` 同步历史通道（含环境变量隔离）在进程内执行，无需 `child_process.fork()`；首次启动自动同步内置酒馆插件（含命运之骰、叙事阻尼器、剧情罗盘、侧边导演、场景生图等）至 `files/dsh-home-harmony-v3/profile-data/tavern/data/plugins`（可通过 `DSH_HARMONY_BUNDLED_PLUGINS=off` 或逗号分隔包名按需控制）。
 
 ## 启动链路
 

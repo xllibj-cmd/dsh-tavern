@@ -319,16 +319,58 @@ function createHostOverlayPatches({ tavern, homeRoot, readinessModule }) {
   ];
 }
 
+// Tavern scans user plugins under `<DSH_HOME>/profile-data/tavern/data/plugins` (resolveTavernDataRoot in
+// tavern-plugin/lib/domain/tavern-data.js). The bundled installers below take that data root and append
+// `plugins/` themselves, exactly as bin/profile-installation.mjs does on CLI and desktop. Earlier builds
+// passed the level above and left every bundled plugin (plot compass, narrative damper, fate dice, story
+// director, ...) in a directory the running Tavern never scanned.
+function resolveHarmonyTavernDataRoot(homeRoot) {
+  return path.join(homeRoot, 'profile-data', 'tavern', 'data');
+}
+
+function removeMisplacedBundledPlugins(homeRoot) {
+  const legacyRoot = path.join(homeRoot, 'profile-data', 'tavern', 'plugins');
+  let removed = 0;
+  try {
+    const info = fs.lstatSync(legacyRoot);
+    if (info.isSymbolicLink() || !info.isDirectory()) return 0;
+    for (const entry of fs.readdirSync(legacyRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const marker = path.join(legacyRoot, entry.name, '.tavern-source.json');
+      if (!fs.existsSync(marker)) continue;
+      // Only directories this host installed through the bundled installer are reclaimed; anything a user
+      // dropped here by hand stays untouched.
+      fs.rmSync(path.join(legacyRoot, entry.name), { recursive: true, force: true });
+      removed++;
+    }
+    if (fs.readdirSync(legacyRoot).length === 0) fs.rmdirSync(legacyRoot);
+  } catch {}
+  return removed;
+}
+
+function bundledPluginSelection() {
+  const raw = String(process.env.DSH_HARMONY_BUNDLED_PLUGINS || '').trim();
+  if (raw === '' || raw === 'all') return { all: true, names: new Set() };
+  if (raw === 'off' || raw === 'none') return { all: false, names: new Set() };
+  return { all: false, names: new Set(raw.split(',').map(name => name.trim()).filter(Boolean)) };
+}
+
 async function syncBundledPluginsIfPresent(runtimeRoot, homeRoot) {
   const binRoot = path.join(runtimeRoot, 'bin');
   const tavernRoot = path.join(runtimeRoot, 'tavern-plugin');
   if (!fs.existsSync(binRoot) || !fs.existsSync(tavernRoot)) return;
-  const dataRoot = path.join(homeRoot, 'profile-data', 'tavern');
+  const dataRoot = resolveHarmonyTavernDataRoot(homeRoot);
   fs.mkdirSync(dataRoot, { recursive: true });
+  removeMisplacedBundledPlugins(homeRoot);
+  const selection = bundledPluginSelection();
+  if (!selection.all && selection.names.size === 0) {
+    process.stderr.write('[harmony-boot] bundled tavern plugins disabled by DSH_HARMONY_BUNDLED_PLUGINS\n');
+    return;
+  }
   try {
     const imageMod = await import(pathToFileURL(path.join(binRoot, 'bundled-scene-image-plugin.mjs')).href);
     if (typeof imageMod.installBundledSceneImagePlugin === 'function') {
-      imageMod.installBundledSceneImagePlugin({ sourceRoot: runtimeRoot, dataRoot });
+      imageMod.installBundledSceneImagePlugin({ sourceRoot: runtimeRoot, dataRoot, logger: silentLogger });
     }
   } catch (error) {
     process.stderr.write('[harmony-boot] bundled scene-image sync warning: ' + String(error?.message || error) + '\n');
@@ -336,12 +378,20 @@ async function syncBundledPluginsIfPresent(runtimeRoot, homeRoot) {
   try {
     const pluginsMod = await import(pathToFileURL(path.join(binRoot, 'bundled-tavern-plugins.mjs')).href);
     if (typeof pluginsMod.installBundledTavernPlugins === 'function') {
-      pluginsMod.installBundledTavernPlugins({ sourceRoot: runtimeRoot, dataRoot });
+      if (selection.all) {
+        pluginsMod.installBundledTavernPlugins({ sourceRoot: runtimeRoot, dataRoot, logger: silentLogger });
+      } else {
+        for (const packageName of selection.names) {
+          pluginsMod.installBundledTavernPlugins({ sourceRoot: runtimeRoot, dataRoot, packageName, logger: silentLogger });
+        }
+      }
     }
   } catch (error) {
     process.stderr.write('[harmony-boot] bundled tavern plugins sync warning: ' + String(error?.message || error) + '\n');
   }
 }
+
+const silentLogger = { info() {}, warn() {}, error() {}, debug() {} };
 
 function summarizeCompat(compat) {
   return {
@@ -1142,7 +1192,10 @@ module.exports = {
   installNoHardLinkFallback,
   ensureWorkspaceBundleMarkers,
   rewriteMarkerPatchEntries,
-  installProfileModuleResolution
+  installProfileModuleResolution,
+  resolveHarmonyTavernDataRoot,
+  removeMisplacedBundledPlugins,
+  syncBundledPluginsIfPresent
 };
 
 if (require.main === module) {
