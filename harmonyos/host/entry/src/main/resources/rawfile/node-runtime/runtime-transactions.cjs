@@ -288,6 +288,10 @@ function evictionCandidates(parent, state, options = {}) {
         runtimes.push(name);
         continue;
       }
+      if (name === 'reliability-verification-v1' && path.basename(parent) !== 'reliability-verification-v1') {
+        runtimes.push(name);
+        continue;
+      }
       const hostMatch = HOST_DIRECTORY.exec(name);
       if (hostMatch && !keepHosts.has(name)) {
         hostsAll.push({ name, ts: Number(hostMatch[1]) || 0 });
@@ -302,8 +306,10 @@ function evictionCandidates(parent, state, options = {}) {
     const info = fs.lstatSync(payloadRoot);
     if (!info.isSymbolicLink() && info.isDirectory()) {
       for (const entry of fs.readdirSync(payloadRoot, { withFileTypes: true })) {
-        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-        if (PAYLOAD_DIRECTORY.test(entry.name) && !keepPayloads.has(entry.name)) {
+        if (entry.isSymbolicLink()) continue;
+        if (clearLegacyPayloads) {
+          if (!keepPayloads.has(entry.name)) payloads.push(entry.name);
+        } else if (entry.isDirectory() && PAYLOAD_DIRECTORY.test(entry.name) && !keepPayloads.has(entry.name)) {
           payloads.push(entry.name);
         }
       }
@@ -405,10 +411,10 @@ async function pruneRetiredArtifactsAsync(parent, options = {}) {
   }
   const candidates = evictionCandidates(managed, state, options);
   const errors = [];
-  const removeSafe = async (target) => {
+  const removeSafe = async (target, allowFile = false) => {
     try {
       const info = fs.lstatSync(target);
-      if (info.isSymbolicLink() || !info.isDirectory()) return false;
+      if (info.isSymbolicLink() || (!info.isDirectory() && !(allowFile && info.isFile()))) return false;
       integrity.assertManagedParent(target);
       await fs.promises.rm(target, { recursive: true, force: true });
       return true;
@@ -431,7 +437,10 @@ async function pruneRetiredArtifactsAsync(parent, options = {}) {
   }
   const payloadRoot = path.join(managed, 'runtime-payload');
   for (const name of candidates.payloads) {
-    if (await removeSafe(path.join(payloadRoot, name))) removedPayloads++;
+    if (await removeSafe(path.join(payloadRoot, name), options.clearLegacyPayloads === true)) removedPayloads++;
+  }
+  if (options.clearLegacyPayloads === true && fs.existsSync(payloadRoot)) {
+    try { if (fs.readdirSync(payloadRoot).length === 0) await fs.promises.rm(payloadRoot, { recursive: true, force: true }); } catch {}
   }
   for (const name of candidates.hosts) {
     if (await removeSafe(path.join(managed, name))) removedHosts++;

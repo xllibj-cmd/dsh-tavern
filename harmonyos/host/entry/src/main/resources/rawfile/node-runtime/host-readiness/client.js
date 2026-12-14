@@ -61,6 +61,24 @@ window.__ModuleLoader__.load({
             let retryTimer = 0;
             let retryKey = '';
             let retries = 0;
+            let reconnectTimer = 0;
+            let autoReconnects = 0;
+            const isLocalHost = typeof window !== 'undefined'
+              && Boolean(globalThis.__DSH_HARMONY_BOOT_ID__)
+              && (window.location?.hostname === '127.0.0.1' || window.location?.hostname === 'localhost');
+            const scheduleLocalReconnect = () => {
+              if (disposed || !isLocalHost || reconnectTimer || autoReconnects >= 3) return;
+              if (typeof ctx.connection.reconnect !== 'function') return;
+              const delay = autoReconnects === 0 ? 50 : autoReconnects === 1 ? 1000 : 3000;
+              autoReconnects++;
+              reconnectTimer = setTimeout(() => {
+                reconnectTimer = 0;
+                if (disposed) return;
+                if (ctx.connection.state.getSnapshot() === 'disconnected') {
+                  try { ctx.connection.reconnect(); } catch {}
+                }
+              }, delay);
+            };
             const retry = () => {
               if (disposed || retryTimer || retries >= 3) return;
               retryTimer = setTimeout(() => { retryTimer = 0; last = ''; publish(); }, 500 * (2 ** retries++));
@@ -68,6 +86,12 @@ window.__ModuleLoader__.load({
             const publish = () => {
               if (disposed || !painted) return;
               const state = ctx.connection.state.getSnapshot() || 'connecting';
+              if (state === 'connected') {
+                autoReconnects = 0;
+                if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = 0; }
+              } else if (state === 'disconnected') {
+                scheduleLocalReconnect();
+              }
               const generation = ctx.connection.generation.getSnapshot()?.id || 0;
               const value = { bootId: globalThis.__DSH_HARMONY_BOOT_ID__, mounted: true, state, generation,
                 browserOnline: typeof navigator === 'undefined' ? null : navigator.onLine };
@@ -119,7 +143,7 @@ window.__ModuleLoader__.load({
             frame = requestAnimationFrame(() => {
               frame = requestAnimationFrame(() => { painted = true; publish(); });
             });
-            return () => { disposed = true; cancelAnimationFrame(frame); if (retryTimer) clearTimeout(retryTimer); offState(); offGeneration(); };
+            return () => { disposed = true; cancelAnimationFrame(frame); if (retryTimer) clearTimeout(retryTimer); if (reconnectTimer) clearTimeout(reconnectTimer); offState(); offGeneration(); };
           }, []);
           return null;
         }

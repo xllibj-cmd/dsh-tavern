@@ -553,6 +553,7 @@ test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳�
       fs: mockFs,
       hash: { hash: async () => { hashCalls++; return 'a'.repeat(64); } },
       setTimeout,
+      clearTimeout,
       console
     });
     const page = new Page();
@@ -604,14 +605,76 @@ test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳�
       previous: { runtimeDirectory: 'dsh-tavern-runtime-v70-22222222', payloadSha256: 'a'.repeat(64) }
     }));
     page.getUIContext = () => ({ getHostContext: () => ({ filesDir: sandbox, cacheDir, resourceDir: resDir }) });
+    disk.mkdirSync(join(sandbox, 'reliability-verification-v1'), { recursive: true });
+    disk.writeFileSync(join(sandbox, 'runtime-payload', 'legacy.tar.gz'), 'old');
     await page.cleanOldVersions();
-    assert.equal(disk.existsSync(join(sandbox, 'runtime-payload', 'a'.repeat(64))), false);
+    assert.equal(disk.existsSync(join(sandbox, 'runtime-payload')), false);
+    assert.equal(disk.existsSync(join(sandbox, 'reliability-verification-v1')), false);
     assert.equal(disk.existsSync(join(sandbox, 'dsh-tavern-runtime-v70-22222222')), false);
     assert.equal(disk.existsSync(join(sandbox, 'dsh-tavern-runtime-v70-22222222-repair-99999999')), true);
     assert.equal(JSON.parse(disk.readFileSync(join(sandbox, 'dsh-runtime-install-state.json'), 'utf8')).previous, null);
+
+    // 清理 v1/v2 历史数据：第一次仅确认提示不删除，第二次删除 dsh-home/v1/v2 且绝不动 v3
+    disk.mkdirSync(join(sandbox, 'dsh-home'), { recursive: true });
+    disk.mkdirSync(join(sandbox, 'dsh-home-harmony-v1'), { recursive: true });
+    disk.mkdirSync(join(sandbox, 'dsh-home-harmony-v2'), { recursive: true });
+    await page.cleanLegacyHomes();
+    assert.equal(page.confirmLegacyHomeClean, true);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-home-harmony-v2')), true);
+    await page.cleanLegacyHomes();
+    assert.equal(page.confirmLegacyHomeClean, false);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-home')), false);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-home-harmony-v1')), false);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-home-harmony-v2')), false);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-home-harmony-v3/profile-data/tavern/asset-packs/a.bin')), true);
   } finally {
     disk.rmSync(sandbox, { recursive: true, force: true });
   }
+});
+
+test('v3.6 鸿蒙本地连接自愈：module.json5 声明 GET_NETWORK_INFO 且 host-readiness 在本机 disconnected 时自动重连', async () => {
+  const mod = JSON.parse(readHost('entry/src/main/module.json5'));
+  const perms = (mod.module?.requestPermissions || []).map(p => p.name);
+  assert.ok(perms.includes('ohos.permission.GET_NETWORK_INFO'), '必须声明 GET_NETWORK_INFO 避免 ArkWeb navigator.onLine 恒为 false');
+
+  const clientCode = readHost('entry/src/main/resources/rawfile/node-runtime/host-readiness/client.js');
+  let pluginFactory = null;
+  let reconnectCalls = 0;
+  let effectCleanup = null;
+  const timers = [];
+  const sandboxCtx = {
+    window: { location: { hostname: '127.0.0.1' } },
+    globalThis: { __DSH_HARMONY_BOOT_ID__: 'boot-1', __DSH_HARMONY_CAPABILITIES__: { mode: 'harmonyos-phone' } },
+    navigator: { onLine: false },
+    requestAnimationFrame: cb => { cb(); return 1; },
+    cancelAnimationFrame: () => {},
+    setTimeout: (cb, ms) => { timers.push({ cb, ms }); return timers.length; },
+    clearTimeout: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+    console
+  };
+  sandboxCtx.window.__ModuleLoader__ = { load(def) { pluginFactory = def.factory; } };
+  vm.runInNewContext(clientCode, sandboxCtx);
+  const plugin = pluginFactory(id => id === 'react' ? { useEffect: fn => { effectCleanup = fn(); } } : {});
+  let overlayComponent = null;
+  const listeners = new Set();
+  const mockCtx = {
+    connection: {
+      state: { getSnapshot: () => 'disconnected', subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); } },
+      generation: { getSnapshot: () => ({ id: 0 }), subscribe: () => () => {} },
+      reconnect: () => { reconnectCalls++; },
+      rpc: { call: async () => ({ ok: true, value: { frontendReady: false } }) }
+    },
+    effect: fn => fn(),
+    slots: { register: (_meta, comp) => { overlayComponent = comp; } }
+  };
+  plugin.apply(mockCtx);
+  overlayComponent();
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 50);
+  timers[0].cb();
+  assert.equal(reconnectCalls, 1);
+  if (typeof effectCleanup === 'function') effectCleanup();
 });
 
 test('v3.6 鸿蒙启动加速缓存：resolve-cache 跨次持久化与版本隔离、fs-probe-cache 启动期生效且卸载即恢复', async () => {

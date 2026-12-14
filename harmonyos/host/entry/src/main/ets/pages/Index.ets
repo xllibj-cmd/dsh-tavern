@@ -119,6 +119,8 @@ struct Index {
   @State storageReport: string = '';
   @State storageScanning: boolean = false;
   @State storageCleaning: boolean = false;
+  @State confirmLegacyHomeClean: boolean = false;
+  private confirmLegacyHomeTimer: number = -1;
   private pageDisappeared: boolean = false;
   @State nodeState: string = '未启动';
   @State uiLog: string = '';
@@ -181,6 +183,10 @@ struct Index {
 
   aboutToDisappear(): void {
     this.pageDisappeared = true;
+    if (this.confirmLegacyHomeTimer !== -1) {
+      clearTimeout(this.confirmLegacyHomeTimer);
+      this.confirmLegacyHomeTimer = -1;
+    }
     this.finishImport?.([]);
     this.backupWriter.cancel();
     this.themeActive = false;
@@ -1085,6 +1091,10 @@ struct Index {
           targets.push(parent + '/' + name);
           continue;
         }
+        if (name === 'reliability-verification-v1' && parent === context.filesDir) {
+          targets.push(parent + '/' + name);
+          continue;
+        }
         if (name === 'dsh-home' || name === 'dsh-home-harmony-v1' || name === 'dsh-home-harmony-v2') {
           preservedLegacyHomes.push(name);
           continue;
@@ -1103,9 +1113,13 @@ struct Index {
         try {
           const pStat = await fs.lstat(payloadRoot);
           if (!pStat.isSymbolicLink() && pStat.isDirectory()) {
-            for (const name of await fs.listFile(payloadRoot)) {
-              if (payloadPattern.test(name) && !keepPayloads.has(name)) {
-                targets.push(payloadRoot + '/' + name);
+            if (clearLegacyPayloads) {
+              targets.push(payloadRoot);
+            } else {
+              for (const name of await fs.listFile(payloadRoot)) {
+                if (payloadPattern.test(name) && !keepPayloads.has(name)) {
+                  targets.push(payloadRoot + '/' + name);
+                }
               }
             }
           }
@@ -1148,6 +1162,68 @@ struct Index {
     } catch (error) {
       if (!this.pageDisappeared) {
         this.storageReport = '旧版本清理未完成';
+      }
+    } finally {
+      this.storageCleaning = false;
+    }
+  }
+
+  private async cleanLegacyHomes(): Promise<void> {
+    if (this.storageCleaning || this.storageScanning) { return; }
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
+    const legacyNames: string[] = ['dsh-home', 'dsh-home-harmony-v1', 'dsh-home-harmony-v2'];
+    const existing: string[] = [];
+    for (const name of legacyNames) {
+      const full = parent + '/' + name;
+      try {
+        const st = await fs.lstat(full);
+        if (!st.isSymbolicLink() && st.isDirectory()) { existing.push(name); }
+      } catch (ignored) {}
+    }
+    if (existing.length === 0) {
+      this.confirmLegacyHomeClean = false;
+      this.storageReport = '没有旧版历史数据目录（dsh-home / v1 / v2）。当前 v3.6 数据位于 dsh-home-harmony-v3，不受影响。';
+      return;
+    }
+    if (!this.confirmLegacyHomeClean) {
+      this.confirmLegacyHomeClean = true;
+      if (this.confirmLegacyHomeTimer !== -1) { clearTimeout(this.confirmLegacyHomeTimer); }
+      this.confirmLegacyHomeTimer = setTimeout(() => {
+        this.confirmLegacyHomeTimer = -1;
+        this.confirmLegacyHomeClean = false;
+      }, 10000);
+      this.storageReport = '检测到旧版历史数据目录：' + existing.join('、')
+        + '（不含当前 v3.6 的 dsh-home-harmony-v3）。请在 10 秒内再次点击按钮确认删除。';
+      return;
+    }
+    this.confirmLegacyHomeClean = false;
+    if (this.confirmLegacyHomeTimer !== -1) {
+      clearTimeout(this.confirmLegacyHomeTimer);
+      this.confirmLegacyHomeTimer = -1;
+    }
+    this.storageCleaning = true;
+    try {
+      let removed = 0;
+      const failedNames: string[] = [];
+      for (let i = 0; i < existing.length; i++) {
+        if (this.pageDisappeared) { return; }
+        const name = existing[i];
+        this.storageReport = '正在删除旧版数据 (' + String(i + 1) + '/' + String(existing.length) + ')：' + name;
+        await this.yieldUiTurn();
+        try {
+          await fs.rmdir(parent + '/' + name);
+          removed++;
+        } catch (error) {
+          failedNames.push(name);
+        }
+      }
+      this.storageCleaning = false;
+      const suffix = failedNames.length > 0 ? '，失败：' + failedNames.join('、') : '';
+      this.append('旧版历史数据清理完成：移除 ' + String(removed) + ' 项' + suffix);
+      await this.measureStorageUsage();
+      if (!this.pageDisappeared) {
+        this.storageReport = '已删除旧版数据：' + String(removed) + ' 项' + suffix + '\n' + this.storageReport;
       }
     } finally {
       this.storageCleaning = false;
@@ -1514,6 +1590,9 @@ struct Index {
               Button(this.storageScanning ? '正在统计存储…' : '查看存储占用').enabled(!this.storageScanning && !this.storageCleaning).onClick(() => { this.measureStorageUsage(); })
               Button(this.storageCleaning ? '正在清理旧版本…' : '清理旧版本').enabled(!this.storageCleaning && !this.storageScanning).onClick(() => { this.cleanOldVersions(); })
             }
+            Button(this.confirmLegacyHomeClean ? '确认删除 v1/v2 旧数据（不动 v3.6）' : '清理 v1/v2 历史数据')
+              .enabled(!this.storageCleaning && !this.storageScanning)
+              .onClick(() => { this.cleanLegacyHomes(); })
             if (this.storageReport !== '') { Text(this.storageReport).fontSize(12).fontColor(this.systemIconColor) }
             Row({ space: 8 }) {
               Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })
