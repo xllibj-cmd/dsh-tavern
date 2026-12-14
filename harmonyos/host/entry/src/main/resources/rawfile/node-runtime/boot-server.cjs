@@ -11,7 +11,7 @@ const { installIfNeeded } = require('./jitless/index.js');
 const { runSelfCheck } = require('./jitless/selfcheck.js');
 const { resolveHostWebPort } = require('./web-origin.cjs');
 const { createBootTrace, registerHostReadiness } = require('./host-readiness.cjs');
-const { resolveRuntime, commitRuntimeSelection, markRuntimeInstallFailed, pruneRetiredArtifacts } = require('./runtime-installer.cjs');
+const { resolveRuntime, commitRuntimeSelection, markRuntimeInstallFailed, pruneRetiredArtifactsAsync } = require('./runtime-installer.cjs');
 
 const ADAPTED_DSH_VERSION = '0.2.2-rc.5';
 const PROFILE_NAME = 'harmony';
@@ -745,16 +745,16 @@ async function startHost(options) {
     cleanupScheduled = true;
     const activePayloadSha256 = typeof launch.runtimePayload === 'string'
       ? path.basename(path.dirname(launch.runtimePayload)) : '';
-    cleanupTimer = setTimeout(() => {
+    cleanupTimer = setTimeout(async () => {
       cleanupTimer = null;
       try {
-        report.storageCleanup = pruneRetiredArtifacts(path.dirname(root), {
+        report.storageCleanup = await pruneRetiredArtifactsAsync(path.dirname(root), {
           activeHostDirectory: path.basename(root),
           activePayloadSha256: /^[a-f0-9]{64}$/.test(activePayloadSha256) ? activePayloadSha256 : ''
         });
         writeStatus(statusPath, report);
       } catch {}
-    }, 8000);
+    }, 3000);
     cleanupTimer.unref();
   };
   const launchOffset = Number.isFinite(launch.preNodeElapsedMs) && launch.preNodeElapsedMs >= 0 ? launch.preNodeElapsedMs : 0;

@@ -391,6 +391,7 @@ module.exports = {
   markRuntimeInstallFailed: (...args) => require('./runtime-transactions.cjs').markRuntimeInstallFailed(...args),
   evictionCandidates: (...args) => require('./runtime-transactions.cjs').evictionCandidates(...args),
   pruneRetiredArtifacts: (...args) => require('./runtime-transactions.cjs').pruneRetiredArtifacts(...args),
+  pruneRetiredArtifactsAsync: (...args) => require('./runtime-transactions.cjs').pruneRetiredArtifactsAsync(...args),
   extractRuntimeArchive,
   validatePayloadManifest,
   validateRuntimeManifest,

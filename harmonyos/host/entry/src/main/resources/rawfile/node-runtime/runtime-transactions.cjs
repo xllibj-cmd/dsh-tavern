@@ -304,7 +304,7 @@ function pruneRetiredArtifacts(parent, options = {}) {
   const integrity = require('./runtime-integrity.cjs');
   const managed = integrity.assertManagedParent(parent);
   const state = options.state || read(path.join(managed, STATE));
-  if (!state || state.schema !== 2 || state.phase !== 'confirmed') {
+  if (!state || state.schema !== 2 || !state.current?.runtimeDirectory) {
     return { skipped: true, removedRuntimes: 0, removedPayloads: 0, removedHosts: 0, errors: [] };
   }
   const candidates = evictionCandidates(managed, state, options);
@@ -335,4 +335,39 @@ function pruneRetiredArtifacts(parent, options = {}) {
   return { skipped: false, removedRuntimes, removedPayloads, removedHosts, errors };
 }
 
-module.exports={resolveRuntime,commitRuntimeSelection,markRuntimeInstallFailed,evictionCandidates,pruneRetiredArtifacts};
+async function pruneRetiredArtifactsAsync(parent, options = {}) {
+  const integrity = require('./runtime-integrity.cjs');
+  const managed = integrity.assertManagedParent(parent);
+  const state = options.state || read(path.join(managed, STATE));
+  if (!state || state.schema !== 2 || !state.current?.runtimeDirectory) {
+    return { skipped: true, removedRuntimes: 0, removedPayloads: 0, removedHosts: 0, errors: [] };
+  }
+  const candidates = evictionCandidates(managed, state, options);
+  const errors = [];
+  const removeSafe = async (target) => {
+    try {
+      const info = fs.lstatSync(target);
+      if (info.isSymbolicLink() || !info.isDirectory()) return false;
+      integrity.assertManagedParent(target);
+      await fs.promises.rm(target, { recursive: true, force: true });
+      return true;
+    } catch (error) {
+      errors.push(path.basename(target) + ':' + String(error?.code || error?.message || error));
+      return false;
+    }
+  };
+  let removedRuntimes = 0, removedPayloads = 0, removedHosts = 0;
+  for (const name of candidates.runtimes) {
+    if (await removeSafe(path.join(managed, name))) removedRuntimes++;
+  }
+  const payloadRoot = path.join(managed, 'runtime-payload');
+  for (const name of candidates.payloads) {
+    if (await removeSafe(path.join(payloadRoot, name))) removedPayloads++;
+  }
+  for (const name of candidates.hosts) {
+    if (await removeSafe(path.join(managed, name))) removedHosts++;
+  }
+  return { skipped: false, removedRuntimes, removedPayloads, removedHosts, errors };
+}
+
+module.exports={resolveRuntime,commitRuntimeSelection,markRuntimeInstallFailed,evictionCandidates,pruneRetiredArtifacts,pruneRetiredArtifactsAsync};

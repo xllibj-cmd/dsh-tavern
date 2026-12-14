@@ -82,6 +82,28 @@ interface RuntimeManifestSize {
   files?: number;
 }
 
+interface InstallDescriptorInfo {
+  runtimeDirectory?: string;
+  payloadSha256?: string | null;
+}
+
+interface InstallStateFile {
+  schema?: number;
+  phase?: string;
+  errorCode?: string;
+  hostDirectory?: string;
+  current?: InstallDescriptorInfo | null;
+  previous?: InstallDescriptorInfo | null;
+  candidate?: InstallDescriptorInfo | null;
+  unverifiableLegacyRuntimeDirectory?: string;
+  unverifiablePreviousRuntimeDirectory?: string;
+}
+
+interface HostDirRecord {
+  name: string;
+  ts: number;
+}
+
 @Entry
 @Component
 struct Index {
@@ -96,6 +118,7 @@ struct Index {
   @State bottomLayoutReport: string = '';
   @State storageReport: string = '';
   @State storageScanning: boolean = false;
+  @State storageCleaning: boolean = false;
   private pageDisappeared: boolean = false;
   @State nodeState: string = '未启动';
   @State uiLog: string = '';
@@ -954,8 +977,122 @@ struct Index {
     return out;
   }
 
+  private readInstallStateFile(parent: string): InstallStateFile | null {
+    try {
+      const target = parent + '/dsh-runtime-install-state.json';
+      const stat = fs.lstatSync(target);
+      if (stat.isSymbolicLink() || stat.isDirectory() || stat.size <= 0 || stat.size > 524288) { return null; }
+      return JSON.parse(fs.readTextSync(target)) as InstallStateFile;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  private async cleanOldVersions(): Promise<void> {
+    if (this.storageCleaning || this.storageScanning) { return; }
+    this.storageCleaning = true;
+    this.storageReport = '正在计算可清理的旧版本目录…';
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
+      const state = this.readInstallStateFile(parent);
+      if (state === null || state.schema !== 2 || !state.current?.runtimeDirectory) {
+        this.storageReport = '尚无已确认的运行版本，为防止误删已跳过清理。';
+        return;
+      }
+      const keepRuntimes = new Set<string>();
+      const addRuntime = (value?: string): void => { if (value && value !== '') { keepRuntimes.add(value); } };
+      addRuntime(state.current?.runtimeDirectory);
+      addRuntime(state.previous?.runtimeDirectory);
+      addRuntime(state.candidate?.runtimeDirectory);
+      addRuntime(state.unverifiableLegacyRuntimeDirectory);
+      addRuntime(state.unverifiablePreviousRuntimeDirectory);
+
+      const keepPayloads = new Set<string>();
+      const addPayload = (value?: string | null): void => { if (value && /^[a-f0-9]{64}$/.test(value)) { keepPayloads.add(value); } };
+      addPayload(state.current?.payloadSha256);
+      addPayload(state.previous?.payloadSha256);
+      addPayload(state.candidate?.payloadSha256);
+
+      const activeHost = this.rootPath !== '' ? this.rootPath.substring(this.rootPath.lastIndexOf('/') + 1) : '';
+      const keepHosts = new Set<string>();
+      if (activeHost !== '') { keepHosts.add(activeHost); }
+      if (state.hostDirectory && state.hostDirectory !== '') { keepHosts.add(state.hostDirectory); }
+
+      const runtimePattern = /^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?(?:-repair-[a-f0-9]{8})?))$/;
+      const stagingPattern = /^\.runtime-install-[a-f0-9]+$/;
+      const payloadPattern = /^(?:[a-f0-9]{64}|\.[a-f0-9]{64}-[a-zA-Z0-9-]+\.tmp)$/;
+      const hostPattern = /^host-(\d+)$/;
+
+      const targets: string[] = [];
+      const hostsAll: HostDirRecord[] = [];
+      for (const name of await fs.listFile(parent)) {
+        if ((runtimePattern.test(name) || stagingPattern.test(name)) && !keepRuntimes.has(name)) {
+          targets.push(parent + '/' + name);
+          continue;
+        }
+        const match = hostPattern.exec(name);
+        if (match && !keepHosts.has(name)) {
+          hostsAll.push({ name: name, ts: Number(match[1]) || 0 });
+        }
+      }
+      hostsAll.sort((a: HostDirRecord, b: HostDirRecord) => b.ts - a.ts);
+      for (let i = 5; i < hostsAll.length; i++) {
+        targets.push(parent + '/' + hostsAll[i].name);
+      }
+      const payloadRoot = parent + '/runtime-payload';
+      if (fs.accessSync(payloadRoot)) {
+        try {
+          const pStat = await fs.lstat(payloadRoot);
+          if (!pStat.isSymbolicLink() && pStat.isDirectory()) {
+            for (const name of await fs.listFile(payloadRoot)) {
+              if (payloadPattern.test(name) && !keepPayloads.has(name)) {
+                targets.push(payloadRoot + '/' + name);
+              }
+            }
+          }
+        } catch (ignored) {}
+      }
+      if (targets.length === 0) {
+        this.storageReport = '没有可清理的旧版本目录（已保留当前版本与上一版本回滚）。';
+        return;
+      }
+      let removed = 0;
+      let failed = 0;
+      for (let i = 0; i < targets.length; i++) {
+        if (this.pageDisappeared) { return; }
+        const full = targets[i];
+        const shortName = full.substring(full.lastIndexOf('/') + 1);
+        this.storageReport = '正在清理旧版本 (' + String(i + 1) + '/' + String(targets.length) + ')：' + shortName;
+        await this.yieldUiTurn();
+        try {
+          const st = await fs.lstat(full);
+          if (!st.isSymbolicLink() && st.isDirectory()) {
+            await fs.rmdir(full);
+            removed++;
+          }
+        } catch (error) {
+          failed++;
+        }
+      }
+      this.storageCleaning = false;
+      const suffix = failed > 0 ? '，失败 ' + String(failed) + ' 项' : '';
+      this.append('旧版本清理完成：移除 ' + String(removed) + ' 项' + suffix);
+      await this.measureStorageUsage();
+      if (!this.pageDisappeared) {
+        this.storageReport = '已清理旧版本：' + String(removed) + ' 项' + suffix + '\n' + this.storageReport;
+      }
+    } catch (error) {
+      if (!this.pageDisappeared) {
+        this.storageReport = '旧版本清理未完成';
+      }
+    } finally {
+      this.storageCleaning = false;
+    }
+  }
+
   private async measureStorageUsage(): Promise<void> {
-    if (this.storageScanning) { return; }
+    if (this.storageScanning || this.storageCleaning) { return; }
     this.storageScanning = true;
     this.storageReport = '正在读取系统存储统计…';
     let systemLine = '';
@@ -970,6 +1107,13 @@ struct Index {
       }
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const parent = AppStorage.get<string>('harmonyFilesRoot') || context.filesDir;
+      const state = this.readInstallStateFile(parent);
+      const stateLine = state !== null
+        ? '\n当前版本：' + (state.current?.runtimeDirectory || '无')
+          + ' ｜ 回滚备胎：' + (state.previous?.runtimeDirectory || '无')
+          + ' ｜ 状态：' + (state.phase || '?')
+          + (state.errorCode ? ' (' + state.errorCode + ')' : '')
+        : '';
       const deadlineMs = Date.now() + 6000;
       const topEntries: StorageEntry[] = [];
       let totalBytes = 0;
@@ -1016,6 +1160,7 @@ struct Index {
       const truncatedTag = anyTruncated ? '（部分大目录已限流）' : '';
       if (!this.pageDisappeared) {
         this.storageReport = systemLine
+          + stateLine
           + '\n沙箱目录：' + this.formatBytes(totalBytes) + ' / ' + String(totalFiles) + ' 文件' + truncatedTag
           + '\n顶层前8：' + (topSummary || '无')
           + cacheLine
@@ -1232,7 +1377,10 @@ struct Index {
             Button('复制安全摘要').onClick(() => { this.copyReport(); })
             Button('测量对话底栏').onClick(() => { this.measureBottomLayout(); })
             if (this.bottomLayoutReport !== '') { Text(this.bottomLayoutReport).fontSize(12).fontColor(this.systemIconColor) }
-            Button(this.storageScanning ? '正在统计存储…' : '查看存储占用').enabled(!this.storageScanning).onClick(() => { this.measureStorageUsage(); })
+            Row({ space: 8 }) {
+              Button(this.storageScanning ? '正在统计存储…' : '查看存储占用').enabled(!this.storageScanning && !this.storageCleaning).onClick(() => { this.measureStorageUsage(); })
+              Button(this.storageCleaning ? '正在清理旧版本…' : '清理旧版本').enabled(!this.storageCleaning && !this.storageScanning).onClick(() => { this.cleanOldVersions(); })
+            }
             if (this.storageReport !== '') { Text(this.storageReport).fontSize(12).fontColor(this.systemIconColor) }
             Row({ space: 8 }) {
               Button('下次启动重试').onClick(() => { this.requestOperation('retry'); })

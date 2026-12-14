@@ -263,3 +263,21 @@ test('pruneRetiredArtifacts reclaims superseded runtimes, payloads and old host 
   assert.equal(existsSync(path.join(f.parent, 'host-1001')), false);
   assert.equal(await readFile(path.join(f.parent, 'dsh-home-harmony-v3', 'user.db'), 'utf8'), 'keep-me');
 });
+test('pruneRetiredArtifactsAsync reclaims older runtimes asynchronously even after a failed candidate while keeping current, previous and candidate', async t => {
+  const { existsSync } = await import('node:fs');
+  const f = await fixture(t), a = await f.payload(13, 'alpha'), b = await f.payload(14, 'bravo'), c = await f.payload(15, 'charlie'), d = await f.payload(16, 'delta');
+  f.commit(await f.resolve(a, 'a'), 'a');
+  f.commit(await f.resolve(b, 'b'), 'b');
+  f.commit(await f.resolve(c, 'c'), 'c');
+  await f.resolve(d, 'd-interrupted');
+  await f.resolve(d, 'fallback-to-c');
+  assert.equal((await f.state()).phase, 'failed');
+
+  const pruned = await api.pruneRetiredArtifactsAsync(f.parent, { activeHostDirectory: 'host-1' });
+  assert.equal(pruned.skipped, false);
+  assert.equal(pruned.removedRuntimes, 1);
+  assert.equal(existsSync(path.join(f.parent, a.manifest.runtimeDirectory)), false);
+  assert.equal(existsSync(path.join(f.parent, b.manifest.runtimeDirectory)), true);
+  assert.equal(existsSync(path.join(f.parent, c.manifest.runtimeDirectory)), true);
+  assert.equal(existsSync(path.join(f.parent, d.manifest.runtimeDirectory)), true);
+});

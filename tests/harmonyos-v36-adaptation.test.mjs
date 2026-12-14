@@ -540,7 +540,8 @@ test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳�
       writeSync: (p, data) => disk.writeFileSync(p, data),
       closeSync: () => {},
       renameSync: (a, b) => disk.renameSync(a, b),
-      unlinkSync: p => disk.unlinkSync(p)
+      unlinkSync: p => disk.unlinkSync(p),
+      rmdir: async p => disk.rmSync(p, { recursive: true, force: true })
     };
     const Page = loadArkTs(readHost('entry/src/main/ets/pages/Index.ets'), 'Index', {
       MobileSaveWriter: class {},
@@ -568,6 +569,26 @@ test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳�
     assert.match(page.storageReport, /dsh-tavern-runtime-v69-deadbeef\[清单\]/);
     assert.match(page.storageReport, /应用缓存目录：4\.0 KB/);
     assert.match(page.storageReport, /asset-packs/);
+
+    // 一键清理旧版本：只删淘汰的旧运行时与旧载荷，绝不碰 current/previous 与用户数据
+    disk.mkdirSync(join(sandbox, 'dsh-tavern-runtime-v62-11111111'), { recursive: true });
+    disk.mkdirSync(join(sandbox, 'dsh-tavern-runtime-v70-22222222'), { recursive: true });
+    disk.mkdirSync(join(sandbox, 'runtime-payload', 'b'.repeat(64)), { recursive: true });
+    disk.writeFileSync(join(sandbox, 'dsh-runtime-install-state.json'), JSON.stringify({
+      schema: 2, phase: 'confirmed',
+      current: { runtimeDirectory: 'dsh-tavern-runtime-v70-22222222', payloadSha256: 'a'.repeat(64) },
+      previous: { runtimeDirectory: 'dsh-tavern-runtime-v69-deadbeef', payloadSha256: null }
+    }));
+    await page.cleanOldVersions();
+    assert.equal(page.storageCleaning, false);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-tavern-runtime-v62-11111111')), false);
+    assert.equal(disk.existsSync(join(sandbox, 'runtime-payload', 'b'.repeat(64))), false);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-tavern-runtime-v70-22222222')), true);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-tavern-runtime-v69-deadbeef')), true);
+    assert.equal(disk.existsSync(join(sandbox, 'runtime-payload', 'a'.repeat(64))), true);
+    assert.equal(disk.existsSync(join(sandbox, 'dsh-home-harmony-v3/profile-data/tavern/asset-packs/a.bin')), true);
+    assert.match(page.storageReport, /已清理旧版本：2 项/);
+    assert.match(page.storageReport, /当前版本：dsh-tavern-runtime-v70-22222222/);
   } finally {
     disk.rmSync(sandbox, { recursive: true, force: true });
   }
