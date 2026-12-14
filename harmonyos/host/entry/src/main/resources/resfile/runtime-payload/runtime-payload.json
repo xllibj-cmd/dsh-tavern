@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "hostCompatibility": "harmony-v36-v1",
-  "sourceRevision": "f32a7b509d5e3ef983c17e818043bfd848891805",
+  "sourceRevision": "a8f0d6bd66434c34a6709faafe23906f4c7d302d",
   "cliRuntimeLockSha256": "598a720203d1cff77d863c8c7ae1ba7353a5961e63cb9222ab999957c506bece",
   "tavernLockSha256": "dd11001bfd064c4b84c7ea741dc7a455f2a2cf3a2c6bf9ee7838d3d1d7857026",
   "kind": "harmony-tavern-runtime-payload",
-  "runtimeSequence": 76,
-  "runtimeDirectory": "dsh-tavern-runtime-v76-3c220995",
+  "runtimeSequence": 77,
+  "runtimeDirectory": "dsh-tavern-runtime-v77-3c220995",
   "dshVersion": "0.2.2-rc.5",
   "tavernVersion": "3.6.0",
   "archive": {

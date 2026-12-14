@@ -391,6 +391,24 @@ async function syncBundledPluginsIfPresent(runtimeRoot, homeRoot) {
   }
 }
 
+async function preSyncUserPluginsBeforeBoot(runtimeRoot, homeRoot) {
+  const userPluginsPath = path.join(runtimeRoot, 'tavern-plugin', 'lib', 'domain', 'user-plugins.js');
+  if (!fs.existsSync(userPluginsPath)) return;
+  try {
+    const mod = await import(pathToFileURL(userPluginsPath).href);
+    if (typeof mod.syncUserPlugins === 'function') {
+      await mod.syncUserPlugins({
+        dataRoot: resolveHarmonyTavernDataRoot(homeRoot),
+        dshHome: homeRoot,
+        cardPaths: async () => [],
+        logger: silentLogger
+      });
+    }
+  } catch (error) {
+    process.stderr.write('[harmony-boot] pre-boot user plugins sync warning: ' + String(error?.message || error) + '\n');
+  }
+}
+
 const silentLogger = { info() {}, warn() {}, error() {}, debug() {} };
 
 function summarizeCompat(compat) {
@@ -982,6 +1000,7 @@ async function startHost(options) {
     ensureProfileManifestBundles(profileDir, bundles);
     const markerRedirects = tavern ? ensureWorkspaceBundleMarkers(profileDir, runtimeRoot) : new Map();
     profileHooks = installProfileModuleResolution(path.join(homeRoot, 'profiles'), dshManifest, runtimeRoot, markerRedirects, resolveCache);
+    if (tavern) await preSyncUserPluginsBeforeBoot(runtimeRoot, homeRoot);
     const profile = appBoot.loadProfileDirectory('dsh', profileDir, dshManifest);
     for (const layer of profile.layers) rewriteMarkerPatchEntries(layer.patches, markerRedirects);
     report.profileLayers = profile.layers.map(layer => layer.packageName);
@@ -1195,7 +1214,8 @@ module.exports = {
   installProfileModuleResolution,
   resolveHarmonyTavernDataRoot,
   removeMisplacedBundledPlugins,
-  syncBundledPluginsIfPresent
+  syncBundledPluginsIfPresent,
+  preSyncUserPluginsBeforeBoot
 };
 
 if (require.main === module) {

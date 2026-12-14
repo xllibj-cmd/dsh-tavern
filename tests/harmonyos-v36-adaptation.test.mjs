@@ -761,6 +761,21 @@ test('v3.6 鸿蒙内置叙事插件同步契约：路径与 resolveTavernDataRoo
     assert.equal(disk.existsSync(legacyBuiltin), false, '旧错位内置插件副本应被清理');
     assert.equal(disk.existsSync(legacyCustom), true, '无内置标记的用户目录绝不可被清理');
 
+    // 启动前预写入 cordis.patch.yml，确保首启第一帧前端 HTML 即加载 4 个插件的 client.js（免二次重启）
+    const profileDir = join(homeRoot, 'profiles', 'tavern');
+    disk.mkdirSync(profileDir, { recursive: true });
+    disk.writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['dsh-tavern-plugin'] } } }));
+    await boot.preSyncUserPluginsBeforeBoot(repoRoot, homeRoot);
+    const patchText = disk.readFileSync(join(profileDir, 'cordis.patch.yml'), 'utf8');
+    for (const id of [
+      'tavern-user-plugin-dsh-tavern-fate-dice',
+      'tavern-user-plugin-dsh-tavern-narrative-damper',
+      'tavern-user-plugin-dsh-tavern-plot-compass',
+      'tavern-user-plugin-dsh-tavern-story-director'
+    ]) {
+      assert.ok(patchText.includes(id), '启动前 cordis.patch.yml 应已包含 ' + id);
+    }
+
     // 灰度开关 off：不写入任何新插件
     const homeOff = join(sandbox, 'dsh-home-off');
     process.env.DSH_HARMONY_BUNDLED_PLUGINS = 'off';
