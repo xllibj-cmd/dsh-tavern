@@ -5492,6 +5492,7 @@
   "narrativeDamperPanel.fef28b28": "超过此时长仍未返回结果时，引擎会自动中止等待并静默放行本轮，绝不阻塞主写作模型生成正文，同时在楼层胶囊中记下「超时放行」。",
   "narrativeDamperPanel.ffc61f99": "开启（默认）后，每轮回复楼层顶部会展示一枚紧凑的裁定状态胶囊，直观呈现本轮是否生效、裁定档位（放行 / 微调 / 冻结 / 反弹 / 剥离越权）、铺陈筹码得分与 MVU 数值钳制摘要。",
   "narrativeDamperShared.2548f6fa": "已配置 · 环境变量 {p0}",
+  "narrativeDamperShared.5cf28f63": "AIHubMix 决策模型",
   "narrativeDamperShared.5f5ddd67": "Gemini Decisions 兼容接口",
   "narrativeDamperShared.8f1b32dd": "API Key 须为不含空格或中文的可见字符",
   "narrativeDamperShared.bc8d5d08": "请填写 API Key 或已生效的环境变量名",

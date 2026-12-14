@@ -15,7 +15,10 @@ export const DAMPER_PROVIDERS = Object.freeze({
   jev: Object.freeze({ model: 'jev-1.13.0', keyName: 'TYPESAFE_API_KEY', protocol: 'jev' }),
   'jev-compatible': Object.freeze({ model: 'jev-1.13.0', keyName: 'TYPESAFE_API_KEY', protocol: 'jev' }),
   openai: Object.freeze({ model: 'gpt-6-luna', keyName: 'OPENAI_API_KEY', protocol: 'openai' }),
-  'openai-compatible': Object.freeze({ model: 'gpt-6-luna', keyName: 'OPENAI_API_KEY', protocol: 'openai' })
+  'openai-compatible': Object.freeze({ model: 'gpt-6-luna', keyName: 'OPENAI_API_KEY', protocol: 'openai' }),
+  // AIHubMix 聚合了 Gemini Decision / Jev / GPT 6 Luna / 阿里云 decision-model-preview 等决策模型，
+  // 全部走同一个 /v1/systemone 端点，请求 {model, state, questions} 与响应 answers{id:{noul}} 同 JEV 协议。
+  aihubmix: Object.freeze({ model: 'jev-1.14', keyName: 'AIHUBMIX_API_KEY', protocol: 'jev' })
 })
 
 // Stored in the host credential store under dedicated damper keys; never written to settings.json or returned to clients.
@@ -25,7 +28,8 @@ export const DAMPER_KEY_REFS = Object.freeze({
   jev: 'DSH_TAVERN_DAMPER_JEV_KEY',
   'jev-compatible': 'DSH_TAVERN_DAMPER_JEV_COMPAT_KEY',
   openai: 'DSH_TAVERN_DAMPER_OPENAI_KEY',
-  'openai-compatible': 'DSH_TAVERN_DAMPER_COMPATIBLE_KEY'
+  'openai-compatible': 'DSH_TAVERN_DAMPER_COMPATIBLE_KEY',
+  aihubmix: 'DSH_TAVERN_DAMPER_AIHUBMIX_KEY'
 })
 
 export const DAMPER_KEY_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -58,7 +62,8 @@ const CUSTOM_DAMPER_PATHS = {
 const FIXED_DAMPER_URLS = {
   gemini: 'https://generativelanguage.googleapis.com/v1beta/decisions',
   jev: 'https://api.typesafe.ai/v1/systemone',
-  openai: 'https://api.openai.com/v1/decisions'
+  openai: 'https://api.openai.com/v1/decisions',
+  aihubmix: 'https://aihubmix.com/v1/systemone'
 }
 const fixedDamperUrl = provider => FIXED_DAMPER_URLS[provider] || ''
 const isDamperLoopback = host => host === 'localhost' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host)

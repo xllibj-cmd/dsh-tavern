@@ -11,7 +11,10 @@ const TND_PROVIDERS = [
   { value: 'jev', label: 'Typesafe JEV', defaultModel: 'jev-1.13.0', defaultKeyName: 'TYPESAFE_API_KEY' },
   { value: 'jev-compatible', label: (globalThis.__dshTavernT?.("narrativeDamperShared.c540ed9e") ?? "Typesafe JEV 兼容接口"), defaultModel: 'jev-1.13.0', defaultKeyName: 'TYPESAFE_API_KEY', customUrl: true },
   { value: 'openai', label: 'OpenAI Decisions', defaultModel: 'gpt-6-luna', defaultKeyName: 'OPENAI_API_KEY' },
-  { value: 'openai-compatible', label: (globalThis.__dshTavernT?.("narrativeDamperShared.ef2f0997") ?? "OpenAI Decisions 兼容接口"), defaultModel: 'gpt-6-luna', defaultKeyName: 'OPENAI_API_KEY', customUrl: true }
+  { value: 'openai-compatible', label: (globalThis.__dshTavernT?.("narrativeDamperShared.ef2f0997") ?? "OpenAI Decisions 兼容接口"), defaultModel: 'gpt-6-luna', defaultKeyName: 'OPENAI_API_KEY', customUrl: true },
+  // AIHubMix 一个 Key 覆盖全部决策模型：共用 https://aihubmix.com/v1/systemone，协议同 JEV。modelOptions 只是面板提示，服务端不校验。
+  { value: 'aihubmix', label: (globalThis.__dshTavernT?.("narrativeDamperShared.5cf28f63") ?? "AIHubMix 决策模型"), defaultModel: 'jev-1.14', defaultKeyName: 'AIHUBMIX_API_KEY',
+    modelOptions: ['jev-1.14', 'jev-1.13', 'jev-latest', 'gemini-decision-1', 'gpt-6-luna', 'decision-model-preview', 'mammoth-1-free', 'elephant-1-free', 'span-01-lite-free'] }
 ]
 
 const TND_KEY_PATTERN = /^[\x21-\x7e]{1,4096}$/

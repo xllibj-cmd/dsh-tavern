@@ -145,6 +145,15 @@ test('设置服务：读取不回明文、补丁校验、环境变量名转键�
   const probe = await service.test(undefined)
   assert.equal(probe.ok, true)
   await assert.rejects(service.test({ provider: 'nope' }), /决策模型提供方无效/)
+
+  // AIHubMix 有自己的凭据槽（这里的内存凭据库按提供方名拼槽位），不与 openai / jev / gemini 的密钥串用
+  const hubKeyed = await service.setKey({ provider: 'aihubmix', value: 'sk-aihubmix-secret' })
+  assert.equal(hubKeyed.credential.configured, true)
+  assert.equal(hubKeyed.credential.source, 'stored')
+  assert.equal(JSON.stringify(hubKeyed).includes('sk-aihubmix-secret'), false)
+  assert.equal(credentials.map.get('DSH_TAVERN_DAMPER_AIHUBMIX'), 'sk-aihubmix-secret')
+  assert.equal(credentials.map.has('DSH_TAVERN_DAMPER_OPENAI'), false)
+  assert.equal(credentials.map.has('DSH_TAVERN_DAMPER_JEV'), false)
 })
 
 test('浏览器半能被模块加载器接上：注册面板，面板在无会话时也能画出加载态', async () => {
@@ -260,7 +269,7 @@ test('面板真的会把改动写给宿主：开关、提供方、阈值各走�
   assert.match(host.textContent, /叙事阻尼器/)
   assert.match(host.textContent, /已配置（安全存储）/)
   assert.equal(calls[0][0], 'narrative-damper:read')
-  assert.equal(host.querySelectorAll('select option').length, 6)
+  assert.equal(host.querySelectorAll('select option').length, 7)
 
   const enabled = host.querySelector('button[role="switch"][aria-label="启用叙事阻尼器"]')
   assert.ok(enabled, '顶栏应当有总开关')
@@ -393,6 +402,20 @@ test('面板真的会把改动写给宿主：开关、提供方、阈值各走�
   assert.match(host.querySelector('.tnd-help-pop').textContent, /触发裁定干预的概率门槛/)
   assert.equal(host.querySelectorAll('.tnd-help-pop').length, 1)
   assert.equal(calls.length, callsBeforeHelp)
+
+  // 切到 AIHubMix：固定端点不出现自定义接口地址，三件绑定一起换成默认模型与键名，模型名下方列出全部可选模型 ID。
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set
+    setter.call(provider, 'aihubmix')
+    provider.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    provider.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  assert.deepEqual(plain(calls.at(-1)), ['narrative-damper:update', { values: { provider: 'aihubmix', model: 'jev-1.14', keyName: 'AIHUBMIX_API_KEY', baseUrl: '' } }])
+  assert.equal(host.querySelector('input[aria-label="自定义接口地址"]'), null, 'AIHubMix 是固定端点，不应出现自定义接口地址')
+  // .tnd-hint 在面板多处出现，这里只看「决策模型名称」这一字段下面的那一条
+  const modelField = [...host.querySelectorAll('.tnd-field')].find(node => node.querySelector('.tnd-field-label')?.textContent === '决策模型名称')
+  assert.match(modelField.querySelector('.tnd-hint').textContent, /jev-1\.14.*mammoth-1-free.*span-01-lite-free/)
+  assert.match(host.textContent, /AIHubMix 决策模型/)
 
   // 卸载放在这里：全局 window/document 的还原在 t.after 里，晚一步 React 就找不到 window.event。
   await act(async () => { root.unmount() })

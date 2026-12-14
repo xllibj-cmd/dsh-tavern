@@ -176,6 +176,58 @@ test('jev-compatible 使用独立密钥槽并按 JEV 协议向自定义端点发
   assert.equal(calls[0].body.questions.probe.type, 'noul')
 })
 
+test('aihubmix 走固定 /v1/systemone 端点与独立密钥槽，按 JEV 协议发探针（覆盖全部 9 个决策模型 ID）', async () => {
+  // AIHubMix 上的决策模型共用一个端点，模型 ID 只是请求体里的字符串：全部经同一条归一化路径。
+  for (const model of [
+    'jev-1.14', 'jev-1.13', 'jev-latest', 'gemini-decision-1', 'gpt-6-luna',
+    'decision-model-preview', 'mammoth-1-free', 'elephant-1-free', 'span-01-lite-free'
+  ]) {
+    const config = validateNarrativeDamperConfig({ provider: 'aihubmix', model })
+    assert.equal(config.model, model)
+    assert.equal(config.keyName, 'AIHUBMIX_API_KEY')
+    assert.equal(config.baseUrl, '')
+    assert.equal(damperEndpointUrl(config), 'https://aihubmix.com/v1/systemone')
+  }
+  const defaults = validateNarrativeDamperConfig({ provider: 'aihubmix' })
+  assert.equal(defaults.model, 'jev-1.14')
+  assert.equal(DAMPER_KEY_REFS.aihubmix, 'DSH_TAVERN_DAMPER_AIHUBMIX_KEY')
+  assert.equal(new Set(Object.values(DAMPER_KEY_REFS)).size, Object.keys(DAMPER_KEY_REFS).length, '每个提供方的凭据槽必须互不串用')
+  // 官方固定端点不接受自定义地址
+  assert.throws(() => validateNarrativeDamperConfig({ provider: 'aihubmix', baseUrl: 'https://relay.example.com' }), /官方固定端点无需填写自定义接口地址/)
+
+  // 只用 aihubmix 自己的密钥槽：gemini / jev 槽里的密钥不会被带去请求 AIHubMix
+  const creds = createMemoryCredentials({
+    [DAMPER_KEY_REFS.aihubmix]: 'aihubmix-secret',
+    [DAMPER_KEY_REFS.jev]: 'jev-secret',
+    [DAMPER_KEY_REFS.gemini]: 'gemini-secret'
+  })
+  const calls = []
+  const damper = createNarrativeDamper({
+    getConfig: async () => ({ ...defaults, enabled: true }),
+    credentials: () => creds,
+    fetch: async (url, init) => {
+      calls.push({ url, method: init.method, headers: init.headers, body: JSON.parse(init.body) })
+      return new Response(JSON.stringify({
+        model: 'jev-1.14',
+        answers: { probe: { type: 'noul', noul: 0.93 } },
+        usage: { input_tokens: 120, output_tokens: 8 }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+  })
+
+  const probe = await damper.test()
+  assert.equal(probe.ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'https://aihubmix.com/v1/systemone')
+  assert.equal(calls[0].method, 'POST')
+  assert.equal(calls[0].headers.Authorization, 'Bearer aihubmix-secret')
+  assert.equal(calls[0].headers['x-goog-api-key'], undefined)
+  assert.equal(calls[0].body.model, 'jev-1.14')
+  assert.equal(typeof calls[0].body.state, 'string')
+  assert.equal(calls[0].body.questions.probe.type, 'noul')
+  assert.equal(calls[0].body.input, undefined, 'JEV 协议不发 input 字段')
+})
+
 test('兼容接口区分地址错误，开启时仍可保存未填写的地址', () => {
   const config = { provider: 'openai-compatible', enabled: true }
   assert.equal(damperEndpointUrl(validateNarrativeDamperConfig({ ...config, baseUrl: '  ' })), '')

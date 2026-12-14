@@ -5492,6 +5492,7 @@
   "narrativeDamperPanel.fef28b28": "If no result comes back within this duration, the engine stops waiting and silently passes the turn. It never blocks the main writing model from generating the reply, and it notes “timed out — passed” in the message capsule.",
   "narrativeDamperPanel.ffc61f99": "When enabled (default), a compact ruling status capsule appears at the top of each reply message. It shows whether the ruling applied this turn, the ruling tier (Pass / Tweak / Freeze / Bounce / Strip Overreach), the setup-chip score, and the MVU value clamp summary.",
   "narrativeDamperShared.2548f6fa": "Configured · env var {p0}",
+  "narrativeDamperShared.5cf28f63": "AIHubMix decision models",
   "narrativeDamperShared.5f5ddd67": "Gemini Decisions compatible endpoint",
   "narrativeDamperShared.8f1b32dd": "API Key must use only visible characters, with no spaces or Chinese characters",
   "narrativeDamperShared.bc8d5d08": "Enter an API Key or an active environment variable name",

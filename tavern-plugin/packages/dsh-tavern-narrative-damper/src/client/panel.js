@@ -633,7 +633,10 @@ function TndPanel({ ui }) {
 
         h(TndFormField, {
           label: (globalThis.__dshTavernT?.("narrativeDamperPanel.39ada8b9") ?? "决策模型名称"),
-          help: TND_HELP.model
+          help: TND_HELP.model,
+          hint: providerMeta.modelOptions
+            ? h('span', { className: 'tnd-endpoint' }, providerMeta.modelOptions.join(' / '))
+            : undefined
         },
           h(TndField, {
             kind: 'text', label: (globalThis.__dshTavernT?.("narrativeDamperPanel.39ada8b9") ?? "决策模型名称"), disabled, maxLength: 160,
