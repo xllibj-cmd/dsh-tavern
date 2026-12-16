@@ -2143,3 +2143,276 @@ test('物语怪异皮肤：白名单设置持久化、外置按需默认源与�
     }
   }
 })
+
+test('主角光环引擎：三档按骰制校准到大成功约 1.5×/2×/3×，d100 走反射镜像，对抗只偏我方，关闭时逐位不变', async () => {
+  const {
+    HALO_TIERS, HALO_LABELS, HALO_BIAS_BY_RULE, SKILL_BUDGET_SPECS,
+    normalizeHaloTier, haloBiasFor, createHaloDraw, rollCheck, evaluateOutcome, generateFateTape, parseAllTapeUsagesFromText
+  } = await import('../tavern-plugin/packages/dsh-tavern-fate-dice/lib/dice-engine.js')
+  const { buildTurnInjection, buildMultiTurnInjection, buildFateTapeInjection } = await import('../tavern-plugin/packages/dsh-tavern-fate-dice/lib/prompt-builder.js')
+
+  assert.deepEqual([...HALO_TIERS], ['off', 'glow', 'shine', 'destiny'])
+  assert.equal(DEFAULT_GLOBAL_SETTINGS.haloTier, 'off', '主角光环默认关闭')
+  assert.equal(normalizeHaloTier('bogus'), 'off')
+  assert.equal(normalizeHaloTier(undefined), 'off')
+  for (const rule of ['2d6', 'd10', 'd20', 'd100']) assert.equal(haloBiasFor(rule, 'off'), 0)
+
+  // 偏置后单骰面质量 F(f)-F(f-1)，F(f)=(f/sides)^(1+b)；d100 掷低为佳取反射。用闭式精确枚举核对校准表。
+  const SIDES = { '2d6': 6, d10: 10, d20: 20, d100: 100 }
+  const pmf = (sides, b, reflect) => {
+    const p = [0]
+    for (let f = 1; f <= sides; f++) p[f] = Math.pow(f / sides, 1 + b) - Math.pow((f - 1) / sides, 1 + b)
+    if (!reflect) return p
+    const q = [0]
+    for (let f = 1; f <= sides; f++) q[f] = p[sides + 1 - f]
+    return q
+  }
+  const tierOf = (rule, dice, skill, difficulty) => evaluateOutcome({ rule, dice, skillBonus: skill, modifier: 0, difficulty }).tier
+  const dist = (rule, b, difficulty = 'moderate') => {
+    const skill = SKILL_BUDGET_SPECS[rule].defaultBonus, sides = SIDES[rule], p = pmf(sides, b, rule === 'd100')
+    const c = { critical: 0, success: 0, costly: 0, failure: 0, fumble: 0 }
+    if (rule === '2d6') {
+      for (let a = 1; a <= 6; a++) for (let d = 1; d <= 6; d++) c[tierOf(rule, [a, d], skill, difficulty)] += p[a] * p[d]
+    } else {
+      for (let f = 1; f <= sides; f++) c[tierOf(rule, [f], skill, difficulty)] += p[f]
+    }
+    return c
+  }
+
+  const TARGET = { glow: 1.5, shine: 2, destiny: 3 }
+  for (const rule of ['2d6', 'd10', 'd20', 'd100']) {
+    const base = dist(rule, 0)
+    for (const tier of ['glow', 'shine', 'destiny']) {
+      const bias = HALO_BIAS_BY_RULE[rule][tier]
+      assert.ok(bias > 0, `${rule} ${tier} 应有正的偏置强度`)
+      const c = dist(rule, bias)
+      if (rule === 'd10' && tier === 'destiny') {
+        assert.ok(Math.abs(c.critical - 0.75) < 0.01, `d10 天命档大成功封顶 75%，实际 ${(c.critical * 100).toFixed(1)}%`)
+      } else {
+        const ratio = c.critical / base.critical
+        assert.ok(Math.abs(ratio - TARGET[tier]) / TARGET[tier] < 0.03, `${rule} ${HALO_LABELS[tier]}档大成功应约 ${TARGET[tier]}×，实际 ${ratio.toFixed(2)}×`)
+      }
+      assert.ok(c.fumble < base.fumble, `${rule} ${HALO_LABELS[tier]}档大失败应少于现状`)
+    }
+  }
+
+  // 目标值超出能力可达范围时，光环后失败仍是绝大多数结果
+  assert.ok(dist('d20', 0, 'extreme').failure > 0.85 && dist('d20', HALO_BIAS_BY_RULE.d20.shine, 'extreme').failure > 0.85, '极难 d20 不可达目标：光环不应把它变成可行任务')
+
+  // 确定性映射：u→0 落最差面，u→1 落最佳面；d100 的最佳面是低值
+  const unitDraw = unit => () => Math.floor(unit * 1e9)
+  assert.equal(createHaloDraw(unitDraw(0), { rule: 'd20', bias: 1.29 })(1, 21), 1)
+  assert.equal(createHaloDraw(unitDraw(0.999999), { rule: 'd20', bias: 1.29 })(1, 21), 20)
+  assert.equal(createHaloDraw(unitDraw(0), { rule: 'd100', bias: 1.05 })(1, 101), 100, 'd100 反射后 u→0 落最差面')
+  assert.equal(createHaloDraw(unitDraw(0.999999), { rule: 'd100', bias: 1.05 })(1, 101), 1, 'd100 反射后 u→1 落最佳面')
+
+  // 关闭时逐位一致：同一随机序列下，off 与未指定光环的返回完全相同
+  const makeSeq = () => { let s = 12345; return (lo, hi) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return lo + Math.floor((s / 4294967296) * (hi - lo)) } }
+  const strip = ({ rolledAt, ...rest }) => rest
+  for (const rule of ['2d6', 'd10', 'd20', 'd100']) {
+    for (const checkType of ['normal', 'contest']) {
+      const opts = { rule, checkType, skillBonus: SKILL_BUDGET_SPECS[rule].defaultBonus, difficulty: 'moderate' }
+      assert.deepEqual(strip(rollCheck({ ...opts, haloTier: 'off' }, makeSeq())), strip(rollCheck(opts, makeSeq())), `${rule} ${checkType} 关闭光环应与改动前逐位一致`)
+    }
+  }
+
+  // 实现与闭式分布一致（d20 熠辉档应把大成功从 20% 抬到约 40%）
+  const seq = makeSeq()
+  const N = 60000
+  let crit = 0, fumble = 0
+  for (let i = 0; i < N; i++) {
+    const r = rollCheck({ rule: 'd20', skillBonus: 3, difficulty: 'moderate', haloTier: 'shine' }, seq)
+    if (r.tier === 'critical') crit++
+    if (r.tier === 'fumble') fumble++
+  }
+  assert.ok(Math.abs(crit / N - dist('d20', HALO_BIAS_BY_RULE.d20.shine).critical) < 0.03, `d20 熠辉档大成功实测 ${(crit / N * 100).toFixed(1)}% 应接近理论值`)
+  assert.ok(fumble / N < 0.02, 'd20 熠辉档大失败应近乎消失')
+
+  // 对抗：我方骰吃光环，对手骰仍走原始随机源
+  const fixedDraw = (lo, hi) => (hi - lo === 1e9 ? Math.floor(0.999999 * 1e9) : 7)
+  const contest = rollCheck({ rule: 'd20', checkType: 'contest', skillBonus: 3, difficulty: 'moderate', haloTier: 'destiny' }, fixedDraw)
+  assert.deepEqual(contest.dice, [20], '我方骰吃光环')
+  assert.deepEqual(contest.contest.rivalDice, [7], '对手骰不受光环偏置')
+  assert.deepEqual(contest.halo, { tier: 'destiny', bias: HALO_BIAS_BY_RULE.d20.destiny, applied: true })
+
+  // 免骰直通不掷骰：applied 为 false
+  const auto = rollCheck({ rule: 'd20', skillBonus: 12, difficulty: 'easy', haloTier: 'shine' }, fixedDraw)
+  assert.equal(auto.autoSuccess, true)
+  assert.equal(auto.halo.tier, 'shine')
+  assert.equal(auto.halo.applied, false)
+
+  // 宿命序列骰带
+  const tape = generateFateTape({ rule: 'd100', count: 3, haloTier: 'glow' }, fixedDraw)
+  assert.deepEqual({ tier: tape.halo.tier, applied: tape.halo.applied }, { tier: 'glow', applied: true })
+  assert.deepEqual(tape.slots.map(s => s.dice[0]), [1, 1, 1])
+  const used = parseAllTapeUsagesFromText('<!-- fate-dice-tape: ① check=潜行 diff=moderate mod=0 -->', tape)
+  assert.equal(used.length, 1)
+  assert.deepEqual(used[0].halo, tape.halo, '按序取用的骰带检定继承光环元数据')
+  assert.match(buildFateTapeInjection(tape), /命运偏置（主角光环·微光）/)
+  const plainTape = generateFateTape({ rule: 'd100', count: 3 }, fixedDraw)
+  assert.equal(plainTape.halo.applied, false)
+  assert.doesNotMatch(buildFateTapeInjection(plainTape), /命运偏置/)
+
+  // 注入词：告知模型且保留位阶约束；未偏置时逐字不变
+  const haloRoll = { rule: 'd20', check: '潜行', skillName: '潜行', skillBonus: 3, difficulty: 'hard', difficultyLabel: '困难', dice: [20], rawTotal: 20, total: 23, target: 20, tier: 'critical', tierLabel: '大成功', attempt: '翻墙', halo: { tier: 'shine', bias: 1.29, applied: true } }
+  const { halo, ...noHaloRoll } = haloRoll
+  const offRoll = { ...haloRoll, halo: { tier: 'shine', bias: 1.29, applied: false } }
+  assert.match(buildTurnInjection(haloRoll), /命运偏置（主角光环·熠辉）/)
+  assert.match(buildTurnInjection(haloRoll), /严禁违背世界观战力位阶神化角色/, '光环不解除位阶约束')
+  assert.doesNotMatch(buildTurnInjection(offRoll), /命运偏置/)
+  assert.doesNotMatch(buildTurnInjection(noHaloRoll), /命运偏置/, '升级前的历史掷骰记录不出现光环说明')
+  assert.equal(buildTurnInjection(offRoll), buildTurnInjection(noHaloRoll), '未偏置时注入词与无光环字段时逐字一致')
+  const multi = buildMultiTurnInjection([haloRoll, { ...noHaloRoll, check: '开锁', skillName: '开锁', attempt: '开锁', dice: [3], rawTotal: 3, total: 6, tier: 'failure', tierLabel: '失败', dependsOn: 1 }])
+  assert.equal((multi.match(/命运偏置（主角光环·熠辉）/g) || []).length, 1, '多判定清单只给实际偏置的检定加光环说明')
+})
+
+test('主角光环服务端：设置白名单持久化并下发，逆命重投吃光环而孤注一掷不吃，主检定注入词告知模型', async () => {
+  const { HALO_BIAS_BY_RULE } = await import('../tavern-plugin/packages/dsh-tavern-fate-dice/lib/dice-engine.js')
+  const { default: fateDicePlugin } = await import('../tavern-plugin/packages/dsh-tavern-fate-dice/lib/index.js')
+  const kv = new Map()
+  const handlers = new Map()
+  let turnSectionHandler = null
+  const mockTavern = {
+    capabilities: {},
+    handle: (name, fn) => handlers.set(name, fn),
+    turnSection: ({ text }) => { turnSectionHandler = text },
+    onTurnSettled: () => {},
+    onChatChanged: () => {},
+    readGameData: async ({ gameId }) => kv.get(gameId) ?? null,
+    saveGameData: async ({ gameId, data }) => { kv.set(gameId, structuredClone(data)) },
+    async getTurn() { return { turn: 1, text: '上一轮', variables: null } },
+    publishState: async () => {}
+  }
+  fateDicePlugin.apply({ tavern: mockTavern, on: () => {} })
+
+  const saveGlobal = handlers.get('fate-dice:save-global-settings')
+  const saveBinding = handlers.get('fate-dice:save-binding')
+  const rerollTurn = handlers.get('fate-dice:reroll-turn')
+
+  let res = await saveGlobal({ settings: { haloTier: 'shine' } })
+  assert.equal(res.settings.haloTier, 'shine', '合法档位保存并回传给客户端')
+  res = await saveGlobal({ settings: { haloTier: 'bogus' } })
+  assert.equal(res.settings.haloTier, 'shine', '非法档位被白名单拒绝，保留上一次合法值')
+
+  const makeGame = async gameId => {
+    const factor = { label: '夜色', delta: '+1', source: 'scene' }
+    await mockTavern.saveGameData({
+      gameId,
+      data: {
+        config: { enabled: true, rule: 'd20' },
+        fate: { points: 3, maxPoints: 3, failCount: 0 },
+        lastTurn: 1,
+        settledRolls: {
+          1: {
+            turn: 1,
+            input: '我翻墙潜入档案馆',
+            inputHash: 'hash-1',
+            roll: {
+              rule: 'd20', checkType: 'normal', check: '潜行', skillId: 'stealth', skillName: '潜行', skillBonus: 4,
+              modifier: 0, difficulty: 'hard', difficultyLabel: '困难', dice: [2], rawTotal: 2, total: 6, target: 20,
+              tier: 'failure', tierLabel: '失败', attempt: '我翻墙潜入档案馆', rolledAt: 1,
+              resistanceFactors: [factor], modifierBreakdown: { resistanceFactors: [factor] }
+            },
+            judged: { shouldRoll: true, difficulty: 'hard', skillName: '潜行', skillBonus: 4 },
+            damperUsed: false,
+            rerollCount: 0
+          }
+        }
+      }
+    })
+  }
+
+  await saveGlobal({ settings: { haloTier: 'shine' } })
+  await makeGame('game-halo-fate')
+  const fateRes = await rerollTurn({ gameId: 'game-halo-fate', turn: 1, mode: 'fate' })
+  assert.equal(fateRes.ok, true)
+  assert.deepEqual({ tier: fateRes.roll.halo.tier, applied: fateRes.roll.halo.applied }, { tier: 'shine', applied: true }, '逆命重投与首投同规则，享受光环')
+  assert.equal(fateRes.roll.halo.bias, HALO_BIAS_BY_RULE.d20.shine)
+  assert.equal(fateRes.roll.rerollMeta.mode, 'fate')
+  assert.equal(fateRes.roll.resistanceFactors.length, 2, '原有成因保留')
+  assert.equal(fateRes.roll.resistanceFactors.at(-1).source, 'halo', '追加光环成因')
+  assert.equal(kv.get('game-halo-fate').settledRolls['1'].roll.halo.applied, true, '光环元数据随结算结果持久化')
+  assert.match(fateRes.injection, /命运偏置（主角光环·熠辉）/)
+  assert.match(fateRes.injection, /主角光环（熠辉）\(命运偏置\)/, '阻力成因清单中出现光环条目')
+
+  await makeGame('game-halo-push')
+  const pushRes = await rerollTurn({ gameId: 'game-halo-push', turn: 1, mode: 'push' })
+  assert.equal(pushRes.ok, true)
+  assert.deepEqual({ tier: pushRes.roll.halo.tier, applied: pushRes.roll.halo.applied }, { tier: 'off', applied: false }, '孤注一掷不享受光环')
+  assert.equal(pushRes.roll.rerollMeta.mode, 'push')
+  assert.equal(pushRes.roll.resistanceFactors.some(f => f.source === 'halo'), false)
+  assert.doesNotMatch(pushRes.injection, /命运偏置/)
+  assert.ok(['success', 'costly', 'fumble'].includes(pushRes.roll.tier), '孤注一掷后果规则不变：不产生失败或大成功档')
+  if (pushRes.roll.tier === 'fumble') assert.equal(pushRes.roll.pushedFumble, true)
+  else assert.equal(pushRes.roll.pushedCostRequired, true)
+
+  // 主检定：同一楼层同一输入，切换档位后下一轮按新档位裁定
+  const gameId = 'game-halo-primary'
+  await saveBinding({ gameId, enabled: true, autoCheck: true, rule: 'd20' })
+  await saveGlobal({ settings: { haloTier: 'off', damperLinkage: false, allowHeuristicFallback: true, autoSuccessEnabled: false, sensitivity: 'strict' } })
+  const input = '我尝试撬开上锁的抽屉'
+  const offInjection = await turnSectionHandler({ gameId, turn: 1, input })
+  assert.match(offInjection, /掷骰结果/, '关闭光环时主检定照常掷骰')
+  assert.doesNotMatch(offInjection, /命运偏置/)
+  await saveGlobal({ settings: { haloTier: 'glow' } })
+  const glowInjection = await turnSectionHandler({ gameId, turn: 1, input })
+  assert.match(glowInjection, /命运偏置（主角光环·微光）/, '开启后主检定注入词出现光环说明')
+  assert.match(glowInjection, /主角光环（微光）\(命运偏置\)/)
+  await saveGlobal({ settings: { haloTier: 'off' } })
+  const offAgain = await turnSectionHandler({ gameId, turn: 2, input })
+  assert.doesNotMatch(offAgain, /命运偏置/, '重新关闭后光环说明消失')
+})
+
+test('主角光环客户端：设置页四档下拉即时保存，胶囊后缀与小窗标签按光环标记渲染', async () => {
+  const clientCode = await readFile(new URL('client.js', PACKAGE_ROOT), 'utf8')
+  assert.match(clientCode, /\["haloTier",FD_HALO_OPTIONS\]/, '客户端设置白名单含 haloTier')
+  assert.match(clientCode, /selectField\("haloTier"/, '检定设置页渲染主角光环下拉')
+  for (const text of ['关闭（真骰原貌）', '微光（大成功约 1.5 倍）', '熠辉（大成功约 2 倍）', '天命（大成功约 3 倍）', '主角光环']) assert.ok(clientCode.includes(text))
+
+  let mod
+  let hook = 0
+  const values = []
+  const react = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState(initial) {
+      const index = hook++
+      if (!(index in values)) values[index] = typeof initial === 'function' ? initial() : initial
+      return [values[index], next => { values[index] = typeof next === 'function' ? next(values[index]) : next }]
+    },
+    useRef: initial => { const index = hook++; return values[index] ??= { current: initial } },
+    useMemo: fn => fn(),
+    useEffect() {}
+  }
+  vm.runInNewContext(clientCode, {
+    console: quiet, setTimeout, clearTimeout,
+    window: { __ModuleLoader__: { load({ factory }) { mod = factory(() => react) } } }
+  })
+  const { fdRollSuffix, fdHaloChip, SettingsTab } = mod.__test
+
+  assert.equal(fdRollSuffix({ tier: 'success' }), '', '无光环字段的升级前记录不加后缀')
+  assert.equal(fdRollSuffix({ tier: 'success', halo: { tier: 'shine', bias: 1.29, applied: false } }), '', '未实际偏置不加后缀')
+  assert.equal(fdRollSuffix({ tier: 'critical', halo: { tier: 'shine', bias: 1.29, applied: true } }), ' · ✧光环')
+  assert.equal(fdRollSuffix({ tier: 'critical', halo: { tier: 'shine', bias: 1.29, applied: true } }, true), ' · 光环')
+  assert.equal(fdRollSuffix({ tier: 'failure', rerollMeta: { mode: 'push' }, halo: { tier: 'off', bias: 0, applied: false } }), ' · 🔥孤注', '孤注一掷仍只显示孤注标记')
+  assert.equal(fdHaloChip({ halo: { tier: 'shine', applied: false } }), null)
+  const chip = fdHaloChip({ halo: { tier: 'shine', applied: true } })
+  assert.equal(chip.type, 'span')
+  assert.equal(chip.children[0], '✧ 主角光环')
+  assert.match(chip.props.title, /主角光环/)
+
+  hook = 0
+  const saved = []
+  const tree = SettingsTab({ view: { settings: { haloTier: 'shine', animation: 'none', multiCheckEnabled: false, preSendPause: false } }, actions: { persistSettings: patch => saved.push(patch) } })
+  const nodes = []
+  const walk = node => { if (Array.isArray(node)) { node.forEach(walk); return } if (!node || typeof node !== 'object') return; nodes.push(node); walk(node.children) }
+  walk(tree)
+  const haloSelect = nodes.find(node => Array.isArray(node.props?.options) && node.props.options.length === 4 && node.props.options[1]?.value === 'glow')
+  assert.ok(haloSelect, '设置页存在四档光环下拉')
+  assert.equal([...haloSelect.props.options].map(o => o.value).join(','), 'off,glow,shine,destiny', '四档顺序固定')
+  assert.equal(haloSelect.props.value, 'shine')
+  haloSelect.props.onChange('destiny')
+  assert.equal(saved.length, 1)
+  assert.equal(Object.keys(saved[0]).join(','), 'haloTier', '只提交被改动的设置项')
+  assert.equal(saved[0].haloTier, 'destiny', '切换档位即时保存')
+})

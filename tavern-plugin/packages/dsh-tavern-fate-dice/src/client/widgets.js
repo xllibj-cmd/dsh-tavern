@@ -55,6 +55,11 @@ function fdRollSuffix(roll, plain) {
       ? (globalThis.__dshTavernT?.("fateDiceWidgets.7222b4f2") ?? " · 锁骰")
       : (globalThis.__dshTavernT?.("fateDiceWidgets.c3f9edfa") ?? " · 🔒锁骰")
   }
+  if (roll && roll.halo && roll.halo.applied) {
+    return plain
+      ? (globalThis.__dshTavernT?.("fateDiceWidgets.d765f830") ?? " · 光环")
+      : (globalThis.__dshTavernT?.("fateDiceWidgets.837974fa") ?? " · ✧光环")
+  }
   return ''
 }
 
@@ -212,6 +217,15 @@ function fdDamperChip(roll) {
   return h('span', { className: 'fd-event-pill', title: damper.reason || (globalThis.__dshTavernT?.("fateDiceWidgets.cc131922") ?? "叙事阻尼器联动标记") }, `${applied ? '⛓' : '⛓̶'} ${text}`)
 }
 
+function fdHaloChip(roll) {
+  const halo = roll && roll.halo
+  if (!halo || !halo.applied) return null
+  return h('span', {
+    className: 'fd-event-pill',
+    title: (globalThis.__dshTavernT?.("fateDiceWidgets.490b6c6c") ?? "主角光环：骰面已按命运偏置落定，大成功更易出现、大失败更稀少")
+  }, (globalThis.__dshTavernT?.("fateDiceWidgets.9845bc2f") ?? "✧ 主角光环"))
+}
+
 function fdRerollChip(roll) {
   const meta = roll && roll.rerollMeta
   if (!meta || !meta.mode) return null
@@ -334,7 +348,8 @@ function LiveRollBanner(props) {
             : `${roll.tierLabel || ''} · ${roll.total}`) : null,
         !rolling && isReused ? h('span', { className: 'fd-event-pill', title: (globalThis.__dshTavernT?.("fateDiceWidgets.d6e3a0b0") ?? "同一楼层输入未变，重新生成已强制复用首次已结算的真骰结果") }, (globalThis.__dshTavernT?.("fateDiceWidgets.be9827d1") ?? "🔒 锁骰复用")) : null,
         !rolling ? fdRerollChip(roll) : null,
-        !rolling ? fdDamperChip(roll) : null),
+        !rolling ? fdDamperChip(roll) : null,
+        !rolling ? fdHaloChip(roll) : null),
       h('div', { className: 'fd-live-sub' }, subText))))
 }
 
@@ -849,6 +864,7 @@ function TurnRollCapsule(props) {
           h('span', { className: 'fd-turn-summary' }, formatRollSummary(roll, peeked)),
           roll.reusedOnRegenerate ? h('span', { className: 'fd-event-pill', title: (globalThis.__dshTavernT?.("fateDiceWidgets.f8574638") ?? "重新生成已复用本轮已锁定的真骰结果") }, (globalThis.__dshTavernT?.("fateDiceWidgets.4d79c56b") ?? "🔒 锁骰")) : null,
           fdRerollChip(roll),
+          fdHaloChip(roll),
           roll.damper ? h('span', { className: 'fd-event-pill' }, (globalThis.__dshTavernT?.("common.23ad45bb") ?? "⛓ 阻尼")) : null),
         h('span', { className: 'fd-tier-pill', 'data-tier': tier },
           covered ? (globalThis.__dshTavernT?.("fateDiceWidgets.80838b8b") ?? "点按揭晓") : (roll.tierLabel || (globalThis.__dshTavernT?.("common.0a2c91ce") ?? "结果")))),

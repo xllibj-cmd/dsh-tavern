@@ -57,6 +57,12 @@ function SettingsTab(props) {
         (globalThis.__dshTavernT?.("fateDiceTabSettings.20d1578d") ?? "英雄（+1 宽容）：目标值整体放宽，角色更容易成功、失败更像插曲，适合爽文、冒险与轻喜剧。"),
         (globalThis.__dshTavernT?.("fateDiceTabSettings.1fe51d47") ?? "严苛（-1 险境）：目标值整体收紧，同样的能力在险境里更容易翻车，适合恐怖、悬疑、末日生存这类需要压迫感的题材。")
       ]),
+      selectField('haloTier', (globalThis.__dshTavernT?.("fateDiceTabSettings.fa59b3fb") ?? "主角光环"), FD_HALO_OPTIONS, [
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.ab51bd97") ?? "默认关闭，骰面按真随机原貌落定。开启后每颗骰子的分布向有利方向偏置：大成功更常见、大失败更稀少，相当于给主角选一档「命运眷顾程度」。"),
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.f7b30c4b") ?? "微光：大成功率约为原来的 1.5 倍，偶有好运，失败仍会真切发生；熠辉：约 2 倍，关键节点更容易出高光；天命：约 3 倍且几乎不会大失败，适合爽文与电影化叙事（d10 天命档大成功封顶 75%）。"),
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.62bf337b") ?? "作用于全部检定掷骰，含逆命重投与宿命序列；交锋对抗中只偏置我方骰子，对手仍是真骰；孤注一掷是行险搏命，不享受光环。"),
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.f167481f") ?? "光环救不了不可能任务——目标值超出角色能力可达范围时失败率不会下降。这是「故事难度」而非外挂：恐怖、悬疑与硬核跑团建议保持关闭。")
+      ]),
       selectField('animation', (globalThis.__dshTavernT?.("fateDiceTabSettings.1d7747a4") ?? "掷骰动画与皮肤"), FD_ANIMATION_OPTIONS, [
         (globalThis.__dshTavernT?.("fateDiceTabSettings.42e37d6e") ?? "骰子结果的呈现方式与媒介质感，纯表现层，不影响任何密码学真骰判定结果。"),
         (globalThis.__dshTavernT?.("fateDiceTabSettings.1535d6e5") ?? "6 款「典藏」跨媒介皮肤：默认「绅士赌桌」（胡桃木托盘与手工车削黄铜/骨瓷），并提供 16-Bit 黄金像素地牢、达芬奇羊皮纸铜版钢笔排线、京都镜面黑漆螺钿、包豪斯哑光白瓷信号橙与威尼斯折射海琉璃，各自配备独立光学/像素管线与材质声学。"),

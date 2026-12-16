@@ -48,6 +48,13 @@ const FD_TONE_OPTIONS = [
   { value: 'gritty', label: (globalThis.__dshTavernT?.("fateDicePresets.197ae179") ?? "严苛（-1 险境）") }
 ]
 
+const FD_HALO_OPTIONS = [
+  { value: 'off', label: (globalThis.__dshTavernT?.("fateDicePresets.a64067b7") ?? "关闭（真骰原貌）") },
+  { value: 'glow', label: (globalThis.__dshTavernT?.("fateDicePresets.247115c9") ?? "微光（大成功约 1.5 倍）") },
+  { value: 'shine', label: (globalThis.__dshTavernT?.("fateDicePresets.ac269b8f") ?? "熠辉（大成功约 2 倍）") },
+  { value: 'destiny', label: (globalThis.__dshTavernT?.("fateDicePresets.e98789c6") ?? "天命（大成功约 3 倍）") }
+]
+
 const FD_ANIMATION_OPTIONS = [
   { value: 'atelier', label: (globalThis.__dshTavernT?.("fateDicePresets.79a6e436") ?? "典藏 · 绅士赌桌（胡桃木与车削黄铜 · 默认）") },
   { value: 'pixel', label: (globalThis.__dshTavernT?.("fateDicePresets.75eab030") ?? "典藏 · 勇者地牢（16-Bit 黄金像素与芯片音）") },
@@ -143,6 +150,7 @@ const FD_DEFAULT_SETTINGS = {
   sensitivity: 'normal',
   alwaysRoll: false,
   toneBias: 'balanced',
+  haloTier: 'off',
   autoHidden: true,
   damperLinkage: true,
   allowHeuristicFallback: false,

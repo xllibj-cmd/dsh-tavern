@@ -1,3 +1,5 @@
+import { HALO_LABELS } from './dice-engine.js'
+
 /**
  * 清理正文中的 HTML 块与长面板标签，保留精简叙事摘要喂给决策模型。
  */
@@ -34,6 +36,25 @@ function isNaturalExtremum(roll) {
     if (Number(roll.rawTotal) >= 96) return 'fumble'
   }
   return null
+}
+
+function haloLabel(halo) {
+  return HALO_LABELS[halo && halo.tier] || (halo && halo.tier) || ''
+}
+
+function haloRollLines(roll, compact = false) {
+  const halo = roll && roll.halo
+  if (!halo || !halo.applied) return []
+  const head = `- 命运偏置（主角光环·${haloLabel(halo)}）：本次骰面已经系统级命运偏置落定，属既定裁定`
+  return [compact
+    ? `${head}；顺势写出水到渠成的巧合与借势，仍须严守角色位阶与世界因果。`
+    : `${head}；请顺势写出水到渠成的巧合与借势，仍须严守角色位阶与世界因果，不得写成无来由的神迹或外挂。`]
+}
+
+function haloTapeLines(tape) {
+  const halo = tape && tape.halo
+  if (!halo || !halo.applied) return []
+  return [`- 命运偏置（主角光环·${haloLabel(halo)}）：本序列骰面已经系统级命运偏置预掷，仍须按序取用，严禁挑骰或改点。`]
 }
 
 /**
@@ -101,6 +122,8 @@ export function buildTurnInjection(payload) {
   if (Array.isArray(roll.resistanceFactors) && roll.resistanceFactors.length) {
     lines.push(`- 客观阻力成因（可在景物/态势描写中自然体现）：${roll.resistanceFactors.map(f => `${f.label}(${f.delta})`).join('、')}`)
   }
+
+  lines.push(...haloRollLines(roll))
 
   const extremum = isNaturalExtremum(roll)
   if (extremum === 'critical' && !roll.hidden) {
@@ -178,6 +201,7 @@ export function buildMultiTurnInjection(rolls) {
       lines.push(`- 掷骰结果：${ruleLine} → 【${roll.tierLabel || '成功'}】`)
     }
     lines.push(`- 演绎要求：${OUTCOME_GUIDANCE[roll.tier] || OUTCOME_GUIDANCE.success}`)
+    lines.push(...haloRollLines(roll, true))
     if (roll.rerollMeta?.mode === 'push') {
       lines.push(
         roll.tier === 'fumble'
@@ -231,6 +255,7 @@ export function buildFateTapeInjection(tape) {
   return [
     `【本轮宿命序列（${tape.rule} 真随机预掷 · 仅在存在不确定性时按 ${firstSym}→${lastSym} 顺序取用）】`,
     `- 可用骰列：[ ${seq} ]`,
+    ...haloTapeLines(tape),
     '- 使用准则：日常无阻力行动无需取骰；若剧情出现真正不确定或风险对抗，请按顺序取用下一组未使用骰面，严禁挑骰或改点，并严禁在正文中直接写出数字或规则字眼。',
     `- 静默回传格式（仅当你本轮实际取用了序列时，在回复最末尾另起一行附加隐藏注释；取用多组时每组一行）：<!-- fate-dice-tape: ${firstSym} check=行动名 diff=moderate mod=0 -->`
   ].join('\n')
@@ -247,6 +272,7 @@ export function buildHybridTapeInjection(tape) {
   return [
     `【本轮备用宿命序列（${tape.rule} 真随机预掷 · 仅在主检定之外出现额外独立风险/突发判定时按 ${firstSym}→${lastSym} 顺序取用）】`,
     `- 备用骰列：[ ${seq} ]`,
+    ...haloTapeLines(tape),
     '- 取用准则：主行动已由上方主检定裁定，禁止重复取骰；仅当玩家输入还包含其他独立风险动作，或剧情展开中突发陷阱/伏兵/二次对抗时，按顺序消耗下一组备用骰。严禁挑骰、改点或在正文露出骰点数字。',
     `- 静默回传格式（仅当实际消耗了备用骰时，在回复最末尾每消耗一组另起一行附加隐藏注释）：<!-- fate-dice-tape: ${firstSym} check=行动名 diff=moderate mod=0 -->`
   ].join('\n')

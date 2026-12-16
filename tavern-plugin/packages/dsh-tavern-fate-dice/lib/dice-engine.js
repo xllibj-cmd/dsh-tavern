@@ -30,6 +30,15 @@ const RIVAL_BONUS_BY_RULE = Object.freeze({
   d20: Object.freeze({ trivial: -3, easy: -1, moderate: 0, hard: 3, extreme: 6 }),
   d100: Object.freeze({ trivial: -15, easy: -8, moderate: 0, hard: 12, extreme: 25 })
 })
+export const HALO_TIERS = Object.freeze(['off', 'glow', 'shine', 'destiny'])
+export const HALO_LABELS = Object.freeze({ off: '关闭', glow: '微光', shine: '熠辉', destiny: '天命' })
+export const HALO_BIAS_BY_RULE = Object.freeze({
+  '2d6': Object.freeze({ glow: 0.28, shine: 0.54, destiny: 1.02 }),
+  d10: Object.freeze({ glow: 0.68, shine: 1.57, destiny: 2.89 }),
+  d20: Object.freeze({ glow: 0.6, shine: 1.29, destiny: 3.11 }),
+  d100: Object.freeze({ glow: 0.52, shine: 1.05, destiny: 2.17 })
+})
+const HALO_UNIFORM_SCALE = 1e9
 const TAPE_SYMBOLS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧']
 const EXPR_PATTERN = /^(\d{0,2})d(\d{1,4})(?:\s*([+-])\s*(\d{1,4}))?$/i
 
@@ -77,6 +86,28 @@ function isNaturalFumble(rule, faces, raw) {
 function drawRuleDice(rule, draw = randomInt) {
   if (rule === '2d6') return [draw(1, 7), draw(1, 7)]
   return [draw(1, SIDES_BY_RULE[rule] + 1)]
+}
+
+export function normalizeHaloTier(tier) {
+  return HALO_TIERS.includes(tier) ? tier : 'off'
+}
+
+export function haloBiasFor(rule, tier) {
+  const activeTier = normalizeHaloTier(tier)
+  return activeTier === 'off' ? 0 : toFinite(HALO_BIAS_BY_RULE[normalizeRule(rule)]?.[activeTier], 0)
+}
+
+export function createHaloDraw(baseDraw = randomInt, { rule = '2d6', bias = 0 } = {}) {
+  const b = toFinite(bias, 0)
+  if (b <= 0) return baseDraw
+  const reflect = normalizeRule(rule) === 'd100'
+  return (lo, hi) => {
+    const base = Math.trunc(toFinite(lo, 0))
+    const span = Math.max(1, Math.trunc(toFinite(hi, base + 1)) - base)
+    const unit = baseDraw(0, HALO_UNIFORM_SCALE) / HALO_UNIFORM_SCALE
+    const x = Math.min(span - 1, Math.floor(span * Math.pow(unit, 1 / (1 + b))))
+    return base + (reflect ? span - 1 - x : x)
+  }
 }
 
 /** 纯函数裁定：不投骰，只把骰面 + 技能加值 + 情景修正 + 难度换算成五档结果。 */
@@ -184,10 +215,11 @@ export function rollCheck(options = {}, draw = randomInt) {
   const attempt = typeof options.attempt === 'string' ? options.attempt.trim().slice(0, 200) : ''
   const reason = typeof options.reason === 'string' ? options.reason.trim().slice(0, 200) : ''
   const stakes = typeof options.stakes === 'string' ? options.stakes.trim().slice(0, 200) : ''
+  const halo = { tier: normalizeHaloTier(options.haloTier), bias: haloBiasFor(rule, options.haloTier), applied: false }
   const base = {
     rule, sides: ruleSides(rule), check: skillName, skillId, skillName, skillBonus, modifier,
     totalModifier: skillBonus + modifier, difficulty, difficultyLabel: DIFFICULTY_LABELS[difficulty],
-    attempt, reason, stakes, rolledAt: Date.now()
+    attempt, reason, stakes, rolledAt: Date.now(), halo
   }
 
   if (!options.forceRoll && canAutoSucceed({ rule, skillBonus, modifier, difficulty, customTarget, checkType, allowAutoSuccess: options.allowAutoSuccess !== false })) {
@@ -201,7 +233,8 @@ export function rollCheck(options = {}, draw = randomInt) {
   }
 
   if (checkType === 'contest') {
-    const allyDice = drawRuleDice(rule, draw), rivalDice = drawRuleDice(rule, draw)
+    halo.applied = halo.bias > 0
+    const allyDice = drawRuleDice(rule, createHaloDraw(draw, { rule, bias: halo.bias })), rivalDice = drawRuleDice(rule, draw)
     const ev = evaluateContestOutcome({ rule, dice: allyDice, rivalDice, skillBonus, modifier, difficulty, rivalBonus: options.rivalBonus })
     const rivalName = typeof options.rivalName === 'string' && options.rivalName.trim() ? options.rivalName.trim().slice(0, 20) : '对手'
     return {
@@ -211,7 +244,8 @@ export function rollCheck(options = {}, draw = randomInt) {
     }
   }
 
-  const dice = drawRuleDice(rule, draw)
+  halo.applied = halo.bias > 0
+  const dice = drawRuleDice(rule, createHaloDraw(draw, { rule, bias: halo.bias }))
   const ev = evaluateOutcome({ rule, dice, skillBonus, modifier, difficulty, customTarget })
   return {
     ...base, checkType: 'normal', modifierEffect: ev.modifierEffect, dice, rawTotal: ev.rawTotal,
@@ -231,16 +265,19 @@ export function aggregateRollTier(rolls) {
 }
 
 /** 生成一轮「宿命序列」预掷密码学真骰带。 */
-export function generateFateTape({ rule = '2d6', count = 6, startIndex = 1 } = {}, draw = randomInt) {
+export function generateFateTape({ rule = '2d6', count = 6, startIndex = 1, haloTier = 'off' } = {}, draw = randomInt) {
   const activeRule = normalizeRule(rule)
+  const halo = { tier: normalizeHaloTier(haloTier), bias: haloBiasFor(rule, haloTier), applied: false }
+  halo.applied = halo.bias > 0
+  const tapeDraw = createHaloDraw(draw, { rule: activeRule, bias: halo.bias })
   const start = clamp(Math.trunc(Number(startIndex) || 1), 1, TAPE_SYMBOLS.length)
   const size = clamp(Math.trunc(Number(count) || 6), 1, TAPE_SYMBOLS.length - start + 1)
   const slots = Array.from({ length: size }, (_, i) => {
     const slotIndex = start + i
-    const dice = drawRuleDice(activeRule, draw)
+    const dice = drawRuleDice(activeRule, tapeDraw)
     return { index: slotIndex, symbol: TAPE_SYMBOLS[slotIndex - 1], dice, rawTotal: dice.reduce((s, n) => s + n, 0) }
   })
-  return { rule: activeRule, sides: ruleSides(activeRule), startIndex: start, slots, createdAt: Date.now() }
+  return { rule: activeRule, sides: ruleSides(activeRule), startIndex: start, slots, halo, createdAt: Date.now() }
 }
 
 /** 从模型输出正文中提取全部宿命序列使用标记，严格校验从 startIndex 开始顺位连续取用。 */
@@ -274,7 +311,8 @@ export function parseAllTapeUsagesFromText(text, tape, { maxCount = 6 } = {}) {
       check: checkName, skillId: 'tape', skillName: checkName, skillBonus, modifier: 0, totalModifier: skillBonus,
       modifierEffect: ev.modifierEffect, dice: slot.dice, rawTotal: ev.rawTotal, total: ev.total, target: ev.target,
       tier: ev.tier, tierLabel: OUTCOME_LABELS[ev.tier], difficulty, difficultyLabel: DIFFICULTY_LABELS[difficulty],
-      hidden: false, attempt: '', reason: `宿命序列 ${slot.symbol} 顺位取骰`, stakes: '', rolledAt: (tape.createdAt || Date.now()) + rolls.length
+      hidden: false, attempt: '', reason: `宿命序列 ${slot.symbol} 顺位取骰`, stakes: '', rolledAt: (tape.createdAt || Date.now()) + rolls.length,
+      ...(tape.halo ? { halo: { ...tape.halo } } : {})
     })
   }
   return rolls

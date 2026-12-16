@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import {
-  DICE_RULES, DIFFICULTY_LABELS, DIFFICULTY_TIERS, OUTCOME_LABELS, OUTCOME_TIERS,
+  DICE_RULES, DIFFICULTY_LABELS, DIFFICULTY_TIERS, HALO_LABELS, HALO_TIERS, OUTCOME_LABELS, OUTCOME_TIERS,
   RULE_LABELS, RULE_TARGETS, SKILL_BUDGET_SPECS,
-  aggregateRollTier, generateFateTape, normalizeDifficulty, normalizeRule,
+  aggregateRollTier, generateFateTape, normalizeDifficulty, normalizeHaloTier, normalizeRule,
   parseAllTapeUsagesFromText, rollCheck, rollExpression
 } from './dice-engine.js'
 import {
@@ -21,7 +21,7 @@ import {
 
 export const name = 'dsh-tavern-fate-dice'
 export const inject = ['tavern']
-export const PLUGIN_VERSION = '1.4.2'
+export const PLUGIN_VERSION = '1.5.0'
 
 const TONE_BIAS_BONUS = Object.freeze({ balanced: 0, heroic: 1, gritty: -1 })
 const SENSITIVITY_VALUES = Object.freeze(['strict', 'normal', 'rare'])
@@ -49,13 +49,13 @@ const BOOL_SETTING_KEYS = Object.freeze([
 const ENUM_SETTING_LISTS = Object.freeze([
   ['sensitivity', SENSITIVITY_VALUES], ['animation', ANIMATION_VALUES],
   ['monogatariActor', MONOGATARI_ACTOR_VALUES], ['monogatariIntroMode', MONOGATARI_INTRO_VALUES],
-  ['toneBias', TONE_VALUES], ['revealTiming', REVEAL_TIMING_VALUES], ['multiCheckMode', MULTI_CHECK_MODES]
+  ['toneBias', TONE_VALUES], ['haloTier', HALO_TIERS], ['revealTiming', REVEAL_TIMING_VALUES], ['multiCheckMode', MULTI_CHECK_MODES]
 ])
 
 export const DEFAULT_GLOBAL_SETTINGS = Object.freeze({
   enabled: false, autoCheck: true, alwaysRoll: false, damperLinkage: true,
   allowHeuristicFallback: false, tapeFallbackEnabled: false, autoSuccessEnabled: true, contestEnabled: true,
-  revealTiming: 'immediate', rule: '2d6', sensitivity: 'normal', toneBias: 'balanced', allowHidden: true,
+  revealTiming: 'immediate', rule: '2d6', sensitivity: 'normal', toneBias: 'balanced', haloTier: 'off', allowHidden: true,
   animation: 'atelier', monogatariActor: 'auto', monogatariIntroMode: 'full', monogatariMediaBase: '',
   preSendPause: false, preSendScope: 'both', preSendWait: PRE_SEND_GATE_WAIT_DEFAULT_SEC,
   multiCheckEnabled: false, multiCheckMode: 'decompose', multiCheckMax: MULTI_CHECK_MAX_DEFAULT
@@ -76,7 +76,7 @@ function extractActionInput(raw) {
 function settingsCacheSignature(s) {
   if (!s || typeof s !== 'object') return ''
   return [
-    s.rule || '2d6', s.sensitivity || 'normal', s.toneBias || 'balanced',
+    s.rule || '2d6', s.sensitivity || 'normal', s.toneBias || 'balanced', s.haloTier || 'off',
     s.alwaysRoll ? 1 : 0, s.allowHidden ? 1 : 0, s.damperLinkage ? 1 : 0,
     s.allowHeuristicFallback ? 1 : 0, s.tapeFallbackEnabled ? 1 : 0,
     s.autoSuccessEnabled !== false ? 1 : 0, s.contestEnabled !== false ? 1 : 0,
@@ -167,6 +167,15 @@ function normalizeFateState(raw) {
     points: Math.max(0, Math.min(MAX_FATE_POINTS, rawPoints)), max: MAX_FATE_POINTS,
     failCount: Math.max(0, toInt(src.failCount, 0)), lastAwardTurn: Math.max(0, toInt(src.lastAwardTurn, 0))
   }
+}
+
+function haloTierForReroll(settings, rerollMode) {
+  return rerollMode === 'push' ? 'off' : normalizeHaloTier(settings && settings.haloTier)
+}
+
+function syncHaloFactor(factors, tier, applied) {
+  const list = (Array.isArray(factors) ? factors : []).filter(item => item && item.source !== 'halo')
+  return applied && HALO_LABELS[tier] ? [...list, { label: `主角光环（${HALO_LABELS[tier]}）`, delta: '命运偏置', source: 'halo' }] : list
 }
 
 function applyPushRollConsequences(roll) {
@@ -515,7 +524,7 @@ export function apply(ctx) {
     const multi = normalizeMultiCheckSettings(settings)
     return {
       enabled: Boolean(settings.enabled), sensitivity: settings.sensitivity, toneBias: settings.toneBias,
-      autoHidden: settings.allowHidden, allowHidden: settings.allowHidden, alwaysRoll: Boolean(settings.alwaysRoll),
+      haloTier: normalizeHaloTier(settings.haloTier), autoHidden: settings.allowHidden, allowHidden: settings.allowHidden, alwaysRoll: Boolean(settings.alwaysRoll),
       damperLinkage: settings.damperLinkage, allowHeuristicFallback: Boolean(settings.allowHeuristicFallback),
       tapeFallbackEnabled: Boolean(settings.tapeFallbackEnabled), autoSuccessEnabled: settings.autoSuccessEnabled !== false,
       contestEnabled: settings.contestEnabled !== false, revealTiming: settings.revealTiming || 'immediate',
@@ -665,7 +674,7 @@ export function apply(ctx) {
     const nextRoll = rollCheck({
       rule: activeRule, checkType: settings.contestEnabled !== false && !hidden && args?.checkType === 'contest' ? 'contest' : 'normal',
       allowAutoSuccess: settings.autoSuccessEnabled !== false, skillId, skillName: checkName, check: checkName,
-      skillBonus: effectiveCap.bonus, difficulty: safeDiff, modifier: toneBonus, hidden,
+      skillBonus: effectiveCap.bonus, difficulty: safeDiff, modifier: toneBonus, hidden, haloTier: settings.haloTier,
       rivalName: typeof args?.rivalName === 'string' ? args.rivalName : undefined,
       attempt, reason: `Agent 实时真骰 #${existingRolls.length + 1}`, stakes: '按真骰五档裁定实时兑现后续剧情'
     })
@@ -674,7 +683,7 @@ export function apply(ctx) {
       modifierBreakdown: {
         skillBonus: effectiveCap.bonus,
         capabilityBreakdown: { baseTraitTier: effectiveCap.baseTraitTier, baseTraitBonus: effectiveCap.baseTraitBonus, tempStateBonus: effectiveCap.tempStateBonus },
-        edgeBonus: 0, varModifier: 0, matchedVars: [], toneBonus, resistanceFactors: []
+        edgeBonus: 0, varModifier: 0, matchedVars: [], toneBonus, resistanceFactors: syncHaloFactor([], nextRoll.halo.tier, nextRoll.halo.applied)
       }
     })
 
@@ -788,6 +797,7 @@ export function apply(ctx) {
     if (!force && turnCacheByGame.has(cacheKey)) return turnCacheByGame.get(cacheKey)
 
     const activeRule = normalizeRule(settings.rule)
+    const rollHaloTier = haloTierForReroll(settings, rerollMode)
     const characterProfile = profileOf(game, activeRule)
 
     if (!force) {
@@ -851,7 +861,7 @@ export function apply(ctx) {
       }
       if (!judgeReady && !settings.allowHeuristicFallback) {
         if (settings.tapeFallbackEnabled) {
-          fateTape = generateFateTape({ rule: activeRule, count: 6 })
+          fateTape = generateFateTape({ rule: activeRule, count: 6, haloTier: rollHaloTier })
           pendingTapeByGame.set(gameId, { turn: storyTurn, rawTurn: damperTurn, tape: fateTape, hybrid: false })
         } else {
           setupRequiredReason = judgeReason
@@ -904,10 +914,10 @@ export function apply(ctx) {
             allowAutoSuccess: settings.autoSuccessEnabled !== false, forceRoll: false,
             skillId: sub.skillId, skillName: sub.skillName || sub.check, check: sub.check,
             skillBonus: Number(sub.skillBonus) || 0, difficulty: normalizeDifficulty(sub.difficulty),
-            modifier: subEdge + toneBonus, hidden: Boolean(sub.hidden),
+            modifier: subEdge + toneBonus, hidden: Boolean(sub.hidden), haloTier: rollHaloTier,
             attempt: sub.attempt || cleanInput.slice(0, 120), reason: sub.reason, stakes: '成功推动预期进展；失败产生真实阻力与新变化'
           })
-          const factors = idx === 0 ? resistanceFactors.slice(0, 6) : []
+          const factors = idx === 0 ? syncHaloFactor(resistanceFactors.slice(0, 6), rollHaloTier, subRoll.halo.applied) : []
           Object.assign(subRoll, {
             index: idx + 1, sourceKind: 'decomposed', ...(sub.dependsOn ? { dependsOn: sub.dependsOn } : {}),
             resistanceFactors: factors,
@@ -923,9 +933,9 @@ export function apply(ctx) {
           allowAutoSuccess: settings.autoSuccessEnabled !== false && !rerollMode, forceRoll: Boolean(rerollMode),
           skillId: judged.skillId, skillName: judged.skillName || judged.check, check: judged.check, skillBonus,
           difficulty: normalizeDifficulty(judged.difficulty), modifier: edgeBonus + toneBonus, hidden: Boolean(judged.hidden),
-          attempt: cleanInput.slice(0, 120), reason: judged.reason, stakes: '成功推动预期进展；失败产生真实阻力与新变化'
+          haloTier: rollHaloTier, attempt: cleanInput.slice(0, 120), reason: judged.reason, stakes: '成功推动预期进展；失败产生真实阻力与新变化'
         })
-        const factors = resistanceFactors.slice(0, 6)
+        const factors = syncHaloFactor(resistanceFactors.slice(0, 6), rollHaloTier, roll.halo.applied)
         Object.assign(roll, {
           index: 1, sourceKind: 'primary', resistanceFactors: factors,
           modifierBreakdown: { skillBonus, capabilityBreakdown: judged.capabilityBreakdown || null, edgeBonus, varModifier: 0, matchedVars, toneBonus, resistanceFactors: factors },
@@ -938,7 +948,7 @@ export function apply(ctx) {
 
       if (multiCfg.enabled && multiCfg.mode === 'hybrid-tape' && rolls.length < multiCfg.maxChecks) {
         const spareCount = Math.max(1, multiCfg.maxChecks - rolls.length)
-        hybridTape = generateFateTape({ rule: activeRule, count: spareCount, startIndex: rolls.length + 1 })
+        hybridTape = generateFateTape({ rule: activeRule, count: spareCount, startIndex: rolls.length + 1, haloTier: rollHaloTier })
         pendingTapeByGame.set(gameId, { turn: storyTurn, rawTurn: damperTurn, tape: hybridTape, hybrid: true, maxExtra: spareCount })
       }
     }
@@ -1646,12 +1656,15 @@ export function apply(ctx) {
         checkType: currentRoll.checkType === 'contest' && !currentRoll.hidden ? 'contest' : 'normal',
         allowAutoSuccess: false, forceRoll: true, skillId: currentRoll.skillId, skillName: currentRoll.skillName || currentRoll.check,
         check: currentRoll.check, skillBonus: Number(currentRoll.skillBonus) || 0, difficulty: normalizeDifficulty(currentRoll.difficulty),
-        modifier: Number(currentRoll.modifier) || 0, hidden: Boolean(currentRoll.hidden),
+        modifier: Number(currentRoll.modifier) || 0, hidden: Boolean(currentRoll.hidden), haloTier: haloTierForReroll(settings, chosenMode),
         attempt: currentRoll.attempt || sourceInput.slice(0, 120), reason: currentRoll.reason || existingJudged?.reason || '',
         stakes: currentRoll.stakes || '成功推动预期进展；失败产生真实阻力与新变化', rivalName: currentRoll.contest?.rivalName
       })
-      if (Array.isArray(currentRoll.resistanceFactors)) rerolled.resistanceFactors = structuredClone(currentRoll.resistanceFactors)
-      if (currentRoll.modifierBreakdown) rerolled.modifierBreakdown = structuredClone(currentRoll.modifierBreakdown)
+      if (Array.isArray(currentRoll.resistanceFactors)) rerolled.resistanceFactors = structuredClone(syncHaloFactor(currentRoll.resistanceFactors, rerolled.halo.tier, rerolled.halo.applied))
+      if (currentRoll.modifierBreakdown) {
+        rerolled.modifierBreakdown = structuredClone(currentRoll.modifierBreakdown)
+        if (Array.isArray(rerolled.modifierBreakdown.resistanceFactors)) rerolled.modifierBreakdown.resistanceFactors = syncHaloFactor(rerolled.modifierBreakdown.resistanceFactors, rerolled.halo.tier, rerolled.halo.applied)
+      }
       Object.assign(rerolled, {
         index: currentRoll.index || (targetIdx + 1), sourceKind: currentRoll.sourceKind || 'primary',
         ...(currentRoll.dependsOn ? { dependsOn: currentRoll.dependsOn } : {}),

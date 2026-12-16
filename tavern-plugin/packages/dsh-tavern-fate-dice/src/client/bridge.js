@@ -154,7 +154,7 @@ function fdNormalizeSettings(raw) {
   if (typeof src.allowHeuristicFallback === 'boolean') settings.allowHeuristicFallback = src.allowHeuristicFallback
   else if (typeof src.heuristicFallback === 'boolean') settings.allowHeuristicFallback = src.heuristicFallback
   for (const [k, opts] of [
-    ['sensitivity', FD_SENSITIVITY_OPTIONS], ['toneBias', FD_TONE_OPTIONS], ['animation', FD_ANIMATION_OPTIONS],
+    ['sensitivity', FD_SENSITIVITY_OPTIONS], ['toneBias', FD_TONE_OPTIONS], ['haloTier', FD_HALO_OPTIONS], ['animation', FD_ANIMATION_OPTIONS],
     ['revealTiming', FD_REVEAL_TIMING_OPTIONS], ['preSendScope', FD_PRE_SEND_SCOPE_OPTIONS], ['multiCheckMode', FD_MULTI_CHECK_MODE_OPTIONS]
   ]) {
     if (opts.some(o => o.value === src[k])) settings[k] = src[k]
