@@ -136,7 +136,9 @@ export function buildTurnInjection(payload) {
     lines.push('- 渐进失败（Fail Forward）：即使裁定未如愿，也必须让剧情向前推进（暴露新线索、产生新危机或迫使角色做出新抉择），禁止原地停滞。')
   }
   if (roll.rerollMeta?.mode === 'push') {
-    if (roll.tier === 'fumble') {
+    if (roll.pushedCritical) {
+      lines.push('- 孤注一掷翻盘（强制兑现）：本次系角色不顾后果搏命一掷，命运强行翻盘为大成功，骰面极值即天意；请写出惊险万分的绝境逆转，但不得违背角色能力位阶把不可能的事写成神迹——超出能力上限的行动应表现为侥幸达成的最小可行结果。')
+    } else if (roll.tier === 'fumble') {
       lines.push('- 孤注一掷反噬（强制兑现）：本次系角色不顾后果强行搏命重投却彻底失手，正文必须体现比常规失败更沉重的反噬、伤势恶化、破绽暴露或局势崩坏。')
     } else if (roll.pushedCostRequired || roll.tier === 'success' || roll.tier === 'costly') {
       lines.push('- 孤注一掷代价（强制兑现）：本次系角色透支潜力或行险搏命才逆转败局；正文在达成行动企图的同时，必须写出真实损耗（挂彩负伤、体力/精力透支、动静过大引来警觉或折损关键筹码），严禁无伤完胜。')
@@ -204,9 +206,11 @@ export function buildMultiTurnInjection(rolls) {
     lines.push(...haloRollLines(roll, true))
     if (roll.rerollMeta?.mode === 'push') {
       lines.push(
-        roll.tier === 'fumble'
-          ? '- 孤注一掷反噬（强制兑现）：搏命重投失手，正文须体现比常规失败更沉重的反噬或破绽。'
-          : '- 孤注一掷代价（强制兑现）：透支潜力逆转败局，须写出真实损耗（挂彩、透支或暴露），严禁无伤完胜。'
+        roll.pushedCritical
+          ? '- 孤注一掷翻盘（强制兑现）：搏命一掷命运翻盘为大成功，骰面极值即天意；写出惊险的绝境逆转，但不得违背角色能力位阶把不可能的事写成神迹。'
+          : roll.tier === 'fumble'
+            ? '- 孤注一掷反噬（强制兑现）：搏命重投失手，正文须体现比常规失败更沉重的反噬或破绽。'
+            : '- 孤注一掷代价（强制兑现）：透支潜力逆转败局，须写出真实损耗（挂彩、透支或暴露），严禁无伤完胜。'
       )
     }
     if (roll.hidden) {

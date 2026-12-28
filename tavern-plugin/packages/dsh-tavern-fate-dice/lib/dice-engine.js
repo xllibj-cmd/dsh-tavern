@@ -110,6 +110,11 @@ export function createHaloDraw(baseDraw = randomInt, { rule = '2d6', bias = 0 } 
   }
 }
 
+export function createExtremumDraw(rule, side = 'best') {
+  const bestIsLow = normalizeRule(rule) === 'd100'
+  return bestIsLow === (side === 'best') ? lo => Math.trunc(lo) : (lo, hi) => Math.trunc(hi) - 1
+}
+
 /** 纯函数裁定：不投骰，只把骰面 + 技能加值 + 情景修正 + 难度换算成五档结果。 */
 export function evaluateOutcome({ rule, dice, skillBonus = 0, modifier = 0, difficulty = 'moderate', customTarget = null } = {}) {
   const activeRule = normalizeRule(rule)
@@ -216,10 +221,11 @@ export function rollCheck(options = {}, draw = randomInt) {
   const reason = typeof options.reason === 'string' ? options.reason.trim().slice(0, 200) : ''
   const stakes = typeof options.stakes === 'string' ? options.stakes.trim().slice(0, 200) : ''
   const halo = { tier: normalizeHaloTier(options.haloTier), bias: haloBiasFor(rule, options.haloTier), applied: false }
+  const forced = options.forced === 'critical' ? 'critical' : null
   const base = {
     rule, sides: ruleSides(rule), check: skillName, skillId, skillName, skillBonus, modifier,
     totalModifier: skillBonus + modifier, difficulty, difficultyLabel: DIFFICULTY_LABELS[difficulty],
-    attempt, reason, stakes, rolledAt: Date.now(), halo
+    attempt, reason, stakes, rolledAt: Date.now(), halo, ...(forced ? { forced } : {})
   }
 
   if (!options.forceRoll && canAutoSucceed({ rule, skillBonus, modifier, difficulty, customTarget, checkType, allowAutoSuccess: options.allowAutoSuccess !== false })) {
@@ -233,8 +239,9 @@ export function rollCheck(options = {}, draw = randomInt) {
   }
 
   if (checkType === 'contest') {
-    halo.applied = halo.bias > 0
-    const allyDice = drawRuleDice(rule, createHaloDraw(draw, { rule, bias: halo.bias })), rivalDice = drawRuleDice(rule, draw)
+    halo.applied = !forced && halo.bias > 0
+    const allyDice = drawRuleDice(rule, forced ? createExtremumDraw(rule, 'best') : createHaloDraw(draw, { rule, bias: halo.bias }))
+    const rivalDice = drawRuleDice(rule, forced ? createExtremumDraw(rule, 'worst') : draw)
     const ev = evaluateContestOutcome({ rule, dice: allyDice, rivalDice, skillBonus, modifier, difficulty, rivalBonus: options.rivalBonus })
     const rivalName = typeof options.rivalName === 'string' && options.rivalName.trim() ? options.rivalName.trim().slice(0, 20) : '对手'
     return {
@@ -244,8 +251,8 @@ export function rollCheck(options = {}, draw = randomInt) {
     }
   }
 
-  halo.applied = halo.bias > 0
-  const dice = drawRuleDice(rule, createHaloDraw(draw, { rule, bias: halo.bias }))
+  halo.applied = !forced && halo.bias > 0
+  const dice = drawRuleDice(rule, forced ? createExtremumDraw(rule, 'best') : createHaloDraw(draw, { rule, bias: halo.bias }))
   const ev = evaluateOutcome({ rule, dice, skillBonus, modifier, difficulty, customTarget })
   return {
     ...base, checkType: 'normal', modifierEffect: ev.modifierEffect, dice, rawTotal: ev.rawTotal,

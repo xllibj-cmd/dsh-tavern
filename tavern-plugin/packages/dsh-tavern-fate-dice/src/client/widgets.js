@@ -232,9 +232,11 @@ function fdRerollChip(roll) {
   if (meta.mode === 'push') {
     return h('span', {
       className: 'fd-event-pill',
-      title: roll.pushedFumble
-        ? (globalThis.__dshTavernT?.("fateDiceWidgets.81f9eb6e") ?? "孤注一掷失手：普通失败已强制恶化为大失败")
-        : (globalThis.__dshTavernT?.("fateDiceWidgets.e1a6679c") ?? "孤注一掷：强行逆转亦须承受挂彩/透支等叙事代价")
+      title: roll.pushedCritical
+        ? (globalThis.__dshTavernT?.("fateDiceWidgets.02fb0a92") ?? "孤注一掷：命运强行翻盘，骰面落最佳面，必出大成功")
+        : roll.pushedFumble
+          ? (globalThis.__dshTavernT?.("fateDiceWidgets.81f9eb6e") ?? "孤注一掷失手：普通失败已强制恶化为大失败")
+          : (globalThis.__dshTavernT?.("fateDiceWidgets.e1a6679c") ?? "孤注一掷：强行逆转亦须承受挂彩/透支等叙事代价")
     }, (globalThis.__dshTavernT?.("fateDiceWidgets.f7504aee") ?? "🔥 孤注一掷"))
   }
   return h('span', {
@@ -826,7 +828,7 @@ function TurnRollCapsule(props) {
     ? record.rerollState
     : {
       allowed: !roll.hidden && !(roll.rerollMeta && roll.rerollMeta.count >= 1) && roll.tier !== 'critical' && roll.tier !== 'success',
-      canFate: fate.points > 0, canPush: true, fatePoints: fate.points, fateMax: fate.max,
+      canFate: fate.points > 0, canPush: true, fatePoints: fate.points, fateMax: fate.max, pushGuaranteedCritical: false,
       reason: roll.hidden
         ? (globalThis.__dshTavernT?.("fateDiceWidgets.9680d22f") ?? "感知/洞察类暗骰不可重投")
         : (roll.rerollMeta && roll.rerollMeta.count >= 1
@@ -917,11 +919,11 @@ function FdRerollActionBox(props) {
           (globalThis.__dshTavernT ? globalThis.__dshTavernT("fateDiceWidgets.920e6b5e", { p0: remPoints, p1: maxPoints }) : (`-1 点 · 余 ${remPoints}/${maxPoints} ▸`)),
           (globalThis.__dshTavernT?.("fateDiceWidgets.4ffd27ed") ?? "无恶化与挂彩惩罚 · 长按反重力星轨蓄力")) : null,
         renderBtn('is-push', pushHold,
-          (globalThis.__dshTavernT?.("fateDiceWidgets.acce9df7") ?? "不耗命运点强行一搏（点按即投；长按按钮激活掌心紧攥剧颤蓄力，松手雷霆猛砸，移出按钮可无损取消）"),
+          state.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceWidgets.f343bb0c") ?? "不耗命运点搏命一掷，必出大成功（点按即投；长按按钮激活掌心紧攥剧颤蓄力，松手雷霆猛砸，移出按钮可无损取消）") : (globalThis.__dshTavernT?.("fateDiceWidgets.acce9df7") ?? "不耗命运点强行一搏（点按即投；长按按钮激活掌心紧攥剧颤蓄力，松手雷霆猛砸，移出按钮可无损取消）"),
           rerolling ? (globalThis.__dshTavernT?.("fateDiceWidgets.79e77fba") ?? "⏳ 搏命中…")
             : (pushHold.charging ? (globalThis.__dshTavernT ? globalThis.__dshTavernT("common.6daf0847", { p0: pushHold.chargePct }) : (`🔥 搏命蓄力 ${pushHold.chargePct}% · 松手猛砸`)) : (globalThis.__dshTavernT?.("fateDiceWidgets.f7504aee") ?? "🔥 孤注一掷")),
-          (globalThis.__dshTavernT?.("fateDiceWidgets.62a1cbf9") ?? "0 点 · 成王败寇 ▸"),
-          (globalThis.__dshTavernT?.("fateDiceWidgets.6cc1e0f7") ?? "败则恶化大失败 · 长按紧攥剧颤蓄力"))),
+          state.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceWidgets.83365890") ?? "0 点 · 必出大成功 ▸") : (globalThis.__dshTavernT?.("fateDiceWidgets.62a1cbf9") ?? "0 点 · 成王败寇 ▸"),
+          state.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceWidgets.806979f0") ?? "骰面落最佳面 · 长按紧攥剧颤蓄力") : (globalThis.__dshTavernT?.("fateDiceWidgets.6cc1e0f7") ?? "败则恶化大失败 · 长按紧攥剧颤蓄力"))),
       h('div', { className: 'fd-reroll-foot' },
         rerollHint || (globalThis.__dshTavernT?.("fateDiceWidgets.056b24f7") ?? "直接点「重新生成正文」将自动复用原骰点；不重投认栽可攒回命运点")))
   }
@@ -1972,9 +1974,9 @@ function fdMountImperativeFloorHeaders(ui) {
               (globalThis.__dshTavernT?.("fateDiceWidgets.21be8638") ?? "消耗 1 点命运点稳妥重掷（点按即投；长按按钮激活 3D 星晶旋涡蓄力，移出取消）"), 'fate') : null,
             buildRerollBtn('is-push',
               entry.rerolling ? (globalThis.__dshTavernT?.("fateDiceWidgets.79e77fba") ?? "⏳ 搏命中…") : (globalThis.__dshTavernT?.("fateDiceWidgets.f7504aee") ?? "🔥 孤注一掷"),
-              (globalThis.__dshTavernT?.("fateDiceWidgets.62a1cbf9") ?? "0 点 · 成王败寇 ▸"),
-              (globalThis.__dshTavernT?.("fateDiceWidgets.5105693b") ?? "败则恶化大失败 · 长按按钮可熔炉蓄力"),
-              (globalThis.__dshTavernT?.("fateDiceWidgets.ef6df746") ?? "不耗命运点强行一搏（点按即投；长按按钮激活 3D 焚天熔炉蓄力，移出取消）"), 'push')
+              rerollState.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceWidgets.83365890") ?? "0 点 · 必出大成功 ▸") : (globalThis.__dshTavernT?.("fateDiceWidgets.62a1cbf9") ?? "0 点 · 成王败寇 ▸"),
+              rerollState.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceWidgets.580d42d9") ?? "骰面落最佳面 · 长按按钮可熔炉蓄力") : (globalThis.__dshTavernT?.("fateDiceWidgets.5105693b") ?? "败则恶化大失败 · 长按按钮可熔炉蓄力"),
+              rerollState.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceWidgets.96f1648b") ?? "不耗命运点搏命一掷，必出大成功（点按即投；长按按钮激活 3D 焚天熔炉蓄力，移出取消）") : (globalThis.__dshTavernT?.("fateDiceWidgets.ef6df746") ?? "不耗命运点强行一搏（点按即投；长按按钮激活 3D 焚天熔炉蓄力，移出取消）"), 'push')
           ]),
           fdEl(doc, 'div', 'fd-reroll-foot', entry.rerollHint || (globalThis.__dshTavernT?.("fateDiceWidgets.e80234c2") ?? "直接点「重新生成正文」将强制复用原骰点；不重投认栽可攒回命运点"))
         ]))

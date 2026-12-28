@@ -2416,3 +2416,248 @@ test('主角光环客户端：设置页四档下拉即时保存，胶囊后缀�
   assert.equal(Object.keys(saved[0]).join(','), 'haloTier', '只提交被改动的设置项')
   assert.equal(saved[0].haloTier, 'destiny', '切换档位即时保存')
 })
+
+test('孤注一掷必出大成功引擎：forced 让我方骰落该骰制最佳面、交锋对手落最差面，优先于光环，未启用时逐位不变', async () => {
+  const { rollCheck, createExtremumDraw } = await import('../tavern-plugin/packages/dsh-tavern-fate-dice/lib/dice-engine.js')
+  const seq = () => { let s = 7; return (lo, hi) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return lo + Math.floor((s / 4294967296) * (hi - lo)) } }
+  const strip = ({ rolledAt, ...rest }) => rest
+
+  assert.equal(createExtremumDraw('d20', 'best')(1, 21), 20)
+  assert.equal(createExtremumDraw('2d6', 'best')(1, 7), 6)
+  assert.equal(createExtremumDraw('d100', 'best')(1, 101), 1, 'd100 掷低为佳，最佳面是最小值')
+  assert.equal(createExtremumDraw('d100', 'worst')(1, 101), 100)
+  assert.equal(createExtremumDraw('2d6', 'worst')(1, 7), 1)
+
+  const best = { '2d6': [6, 6], d10: [10], d20: [20], d100: [1] }
+  const worst = { '2d6': [1, 1], d10: [1], d20: [1], d100: [100] }
+  for (const rule of ['2d6', 'd10', 'd20', 'd100']) {
+    const forced = rollCheck({ rule, skillBonus: 0, difficulty: 'hard', haloTier: 'shine', forced: 'critical' }, seq())
+    assert.deepEqual(forced.dice, best[rule], `${rule} 我方骰落最佳面`)
+    assert.equal(forced.forced, 'critical')
+    assert.equal(forced.halo.applied, false, '强制极值优先于主角光环')
+    const contest = rollCheck({ rule, checkType: 'contest', skillBonus: 0, difficulty: 'moderate', forced: 'critical' }, seq())
+    assert.deepEqual(contest.dice, best[rule])
+    assert.deepEqual(contest.contest.rivalDice, worst[rule], `${rule} 交锋中对手骰落最差面`)
+    assert.equal(contest.tier, 'critical')
+    for (const checkType of ['normal', 'contest']) {
+      const plain = strip(rollCheck({ rule, checkType, skillBonus: 2, difficulty: 'moderate' }, seq()))
+      const unused = strip(rollCheck({ rule, checkType, skillBonus: 2, difficulty: 'moderate', forced: 'none' }, seq()))
+      assert.deepEqual(plain, unused, `${rule} ${checkType} 未启用 forced 时与改动前逐位一致`)
+      assert.equal('forced' in plain, false, '未启用时不带 forced 字段')
+    }
+  }
+
+  for (const rule of ['2d6', 'd20', 'd100']) {
+    assert.equal(rollCheck({ rule, skillBonus: 0, difficulty: 'extreme', forced: 'critical' }, seq()).tier, 'critical', `${rule} 极值面自然判大成功`)
+  }
+  const d10 = rollCheck({ rule: 'd10', skillBonus: -2, difficulty: 'extreme', forced: 'critical' }, seq())
+  assert.deepEqual(d10.dice, [10], 'd10 骰面落满骰')
+  assert.notEqual(d10.tier, 'critical', 'd10 满骰但总值不足目标−2 时引擎不判大成功，由服务端兜底')
+})
+
+test('孤注一掷必出大成功服务端：开关默认关闭并走白名单持久化，开启后重投必为大成功，关闭时原规则不变', async () => {
+  const { default: fateDicePlugin, DEFAULT_GLOBAL_SETTINGS } = await import('../tavern-plugin/packages/dsh-tavern-fate-dice/lib/index.js')
+  assert.equal(DEFAULT_GLOBAL_SETTINGS.pushGuaranteedCritical, false, '开关默认关闭')
+
+  const kv = new Map()
+  const handlers = new Map()
+  const mockTavern = {
+    capabilities: {},
+    handle: (name, fn) => handlers.set(name, fn),
+    turnSection: () => {},
+    onTurnSettled: () => {},
+    onChatChanged: () => {},
+    readGameData: async ({ gameId }) => kv.get(gameId) ?? null,
+    saveGameData: async ({ gameId, data }) => { kv.set(gameId, structuredClone(data)) },
+    async getTurn() { return { turn: 1, text: '上一轮', variables: null } },
+    publishState: async () => {}
+  }
+  fateDicePlugin.apply({ tavern: mockTavern, on: () => {} })
+
+  const saveGlobal = handlers.get('fate-dice:save-global-settings')
+  const rerollTurn = handlers.get('fate-dice:reroll-turn')
+
+  let res = await saveGlobal({ settings: { pushGuaranteedCritical: true } })
+  assert.equal(res.settings.pushGuaranteedCritical, true, '保存并回传给客户端')
+  res = await saveGlobal({ settings: { pushGuaranteedCritical: 'yes' } })
+  assert.equal(res.settings.pushGuaranteedCritical, true, '非布尔值被白名单拒绝，保留上一次合法值')
+
+  const makeGame = (gameId, roll) => mockTavern.saveGameData({
+    gameId,
+    data: {
+      config: { enabled: true, rule: roll.rule },
+      fate: { points: 3, maxPoints: 3, failCount: 0 },
+      lastTurn: 1,
+      settledRolls: { 1: { turn: 1, input: '我翻墙潜入档案馆', inputHash: 'h1', roll, judged: null, damperUsed: false, rerollCount: 0 } }
+    }
+  })
+  const d20 = { rule: 'd20', checkType: 'normal', check: '潜行', skillId: 'stealth', skillName: '潜行', skillBonus: 4, modifier: 0, difficulty: 'hard', difficultyLabel: '困难', dice: [2], rawTotal: 2, total: 6, target: 20, tier: 'failure', tierLabel: '失败', attempt: '我翻墙潜入档案馆', rolledAt: 1 }
+
+  await makeGame('game-guaranteed-on', d20)
+  const on = await rerollTurn({ gameId: 'game-guaranteed-on', turn: 1, mode: 'push' })
+  assert.equal(on.ok, true)
+  assert.equal(on.roll.tier, 'critical')
+  assert.equal(on.roll.tierLabel, '大成功')
+  assert.deepEqual(on.roll.dice, [20], '骰面落最佳面')
+  assert.equal(on.roll.forced, 'critical')
+  assert.equal(on.roll.pushedCritical, true)
+  for (const key of ['pushedFumble', 'pushedCapped', 'pushedCostRequired']) assert.equal(key in on.roll, false, `开启后不再出现 ${key}`)
+  assert.equal(on.roll.rerollMeta.mode, 'push')
+  assert.equal(on.fate.points, 3, '仍为零消耗')
+  assert.match(on.injection, /孤注一掷翻盘/)
+  assert.doesNotMatch(on.injection, /孤注一掷反噬|孤注一掷代价/, '不再注入反噬或代价条款')
+  assert.match(on.injection, /严禁违背世界观战力位阶神化角色/, '位阶约束保留')
+  assert.match(on.injection, /命运巧合（天然极值）/, '极值骰面自然触发命运巧合演绎')
+  assert.equal(on.rerollState.pushGuaranteedCritical, true, '开关状态随重投状态下发')
+  assert.equal(kv.get('game-guaranteed-on').settledRolls['1'].roll.pushedCritical, true, '标记随结算结果持久化')
+  const again = await rerollTurn({ gameId: 'game-guaranteed-on', turn: 1, mode: 'push' })
+  assert.equal(again.ok, false)
+  assert.equal(again.code, 'ALREADY_REROLLED', '每楼层限 1 次的硬限制不变')
+
+  await makeGame('game-guaranteed-d10', { ...d20, rule: 'd10', skillBonus: -2, difficulty: 'extreme', difficultyLabel: '极难', dice: [3], rawTotal: 3, total: 1, target: 11 })
+  const d10 = await rerollTurn({ gameId: 'game-guaranteed-d10', turn: 1, mode: 'push' })
+  assert.equal(d10.ok, true)
+  assert.deepEqual(d10.roll.dice, [10], 'd10 骰面落满骰')
+  assert.equal(d10.roll.tier, 'critical', '满骰但总值不足时由结论兜底为大成功')
+  assert.equal(d10.roll.pushedCritical, true)
+
+  await makeGame('game-guaranteed-contest', { ...d20, checkType: 'contest', difficulty: 'moderate', difficultyLabel: '中等', dice: [5], rawTotal: 5, total: 9, target: 12, contest: { rivalName: '守卫', rivalDice: [8], rivalRawTotal: 8, rivalBonus: 4, rivalTotal: 12, margin: -3, counterAttack: true } })
+  const contest = await rerollTurn({ gameId: 'game-guaranteed-contest', turn: 1, mode: 'push' })
+  assert.equal(contest.ok, true)
+  assert.deepEqual(contest.roll.dice, [20], '交锋中我方骰落最佳面')
+  assert.deepEqual(contest.roll.contest.rivalDice, [1], '交锋中对手骰落最差面')
+  assert.equal(contest.roll.tier, 'critical')
+  assert.equal(contest.roll.pushedCritical, true)
+
+  await makeGame('game-guaranteed-fate', d20)
+  const fate = await rerollTurn({ gameId: 'game-guaranteed-fate', turn: 1, mode: 'fate' })
+  assert.equal(fate.ok, true)
+  assert.equal(fate.roll.rerollMeta.mode, 'fate')
+  assert.equal('forced' in fate.roll, false, '逆命重投不受开关影响')
+  assert.equal('pushedCritical' in fate.roll, false)
+  assert.equal(fate.fate.points, 2, '逆命重投照常扣 1 点')
+
+  await saveGlobal({ settings: { pushGuaranteedCritical: false } })
+  await makeGame('game-guaranteed-off', d20)
+  const off = await rerollTurn({ gameId: 'game-guaranteed-off', turn: 1, mode: 'push' })
+  assert.equal(off.ok, true)
+  assert.equal(off.rerollState.pushGuaranteedCritical, false)
+  assert.equal('forced' in off.roll, false)
+  assert.equal('pushedCritical' in off.roll, false)
+  assert.ok(['success', 'costly', 'fumble'].includes(off.roll.tier), '关闭时保持原规则档位')
+  if (off.roll.tier === 'fumble') assert.equal(off.roll.pushedFumble, true)
+  else assert.equal(off.roll.pushedCostRequired, true)
+  assert.doesNotMatch(off.injection, /孤注一掷翻盘/)
+})
+
+test('孤注一掷必出大成功联动：孤注换来的大成功按「成功」档回写阻尼器，首投与逆命重投不受影响', async () => {
+  const { default: fateDicePlugin } = await import('../tavern-plugin/packages/dsh-tavern-fate-dice/lib/index.js')
+  const kv = new Map()
+  const handlers = new Map()
+  const shifts = []
+  let turnSectionHandler = null
+  let damperQuestionsHandler = null
+  const mockTavern = {
+    capabilities: { decisionJudge: 1, narrativeDamper: 1, toolInstructions: 1 },
+    handle: (name, fn) => handlers.set(name, fn),
+    turnSection: ({ text }) => { turnSectionHandler = text },
+    damperTurnQuestions: ({ questions }) => { damperQuestionsHandler = questions },
+    onTurnSettled: () => {},
+    settlementSection() {},
+    settlementTool() {},
+    toolModes() { return () => {} },
+    async publishState() {},
+    async readPluginData() { return kv.get('__plugin__') || null },
+    async savePluginData({ data }) { kv.set('__plugin__', structuredClone(data)) },
+    async readGameData({ gameId }) { return kv.get(gameId) || null },
+    async saveGameData({ gameId, data }) { kv.set(gameId, structuredClone(data)) },
+    async getTurn() { return { turn: 1, text: '上一轮', variables: null } },
+    async getTurnState() { return { turn: 1, settled: false, generating: true } },
+    async decisionJudgeStatus() { return { available: true, provider: 'gemini', capabilities: { choice: true, score: true } } },
+    async judgeDecision() {
+      return {
+        provider: 'gemini', judgeTier: 'full',
+        answers: { needs_check: { probability: 0.9 }, difficulty_tier: { choice: 'extreme' }, character_capability: { score: 0 }, check_category: { choice: 'stealth' }, situation_edge: { score: 0 }, is_contest: { probability: 0.1 } }
+      }
+    },
+    async getDamperTurnContext() {
+      return {
+        answers: { needs_check: { probability: 0.9 }, difficulty_tier: { choice: 'extreme' }, character_capability: { score: 0 }, check_category: { choice: 'stealth' }, situation_edge: { score: 0 }, is_contest: { probability: 0.1 } },
+        ruling: { rulingTier: 'full_accept', deltaBudget: 'breakthrough' }
+      }
+    },
+    async applyDamperDiceShift(payload) { shifts.push(payload); return { applied: true, ruling: { rulingTier: 'full_accept', deltaBudget: 'micro_step' } } }
+  }
+  fateDicePlugin.apply({ tavern: mockTavern, on: () => {} })
+
+  const saveGlobal = handlers.get('fate-dice:save-global-settings')
+  const saveBinding = handlers.get('fate-dice:save-binding')
+  const rerollTurn = handlers.get('fate-dice:reroll-turn')
+  const gameId = 'game-guaranteed-damper'
+  await saveBinding({ gameId, enabled: true, autoCheck: true, rule: 'd20' })
+  await saveGlobal({ gameId, pushGuaranteedCritical: true, multiCheckEnabled: false, autoSuccessEnabled: false })
+  await damperQuestionsHandler({ gameId, protocol: 'gemini' })
+  const input = '我尝试撬开上锁的抽屉'
+  await turnSectionHandler({ gameId, turn: 1, input })
+  const before = shifts.length
+  const reroll = await rerollTurn({ gameId, turn: 1, mode: 'push' })
+  assert.equal(reroll.ok, true)
+  assert.equal(reroll.roll.pushedCritical, true)
+  assert.ok(shifts.length > before, '重投结果回写了阻尼器')
+  assert.equal(shifts.at(-1).tier, 'success', '孤注换来的大成功按成功档回写，不把配额顶到最大')
+})
+
+test('孤注一掷必出大成功客户端：设置页开关即时保存，胶囊标签与按钮文案随开关切换', async () => {
+  const clientCode = await readFile(new URL('client.js', PACKAGE_ROOT), 'utf8')
+  assert.match(clientCode, /"pushGuaranteedCritical"/, '客户端设置白名单含开关键')
+  assert.match(clientCode, /switchRow\("pushGuaranteedCritical"/, '设置页渲染开关')
+  assert.match(clientCode, /payload\.pushGuaranteedCritical/, '发前闸门按钮读取载荷中的开关')
+  for (const text of ['🔥 孤注一掷必出大成功', '孤注一掷：命运强行翻盘，骰面落最佳面，必出大成功', '0 点 · 必出大成功 ▸']) assert.ok(clientCode.includes(text), `产物应含文案：${text}`)
+
+  let mod
+  let hook = 0
+  const values = []
+  const react = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState(initial) {
+      const index = hook++
+      if (!(index in values)) values[index] = typeof initial === 'function' ? initial() : initial
+      return [values[index], next => { values[index] = typeof next === 'function' ? next(values[index]) : next }]
+    },
+    useRef: initial => { const index = hook++; return values[index] ??= { current: initial } },
+    useMemo: fn => fn(),
+    useEffect() {}
+  }
+  vm.runInNewContext(clientCode, {
+    console: quiet, setTimeout, clearTimeout,
+    window: { __ModuleLoader__: { load({ factory }) { mod = factory(() => react) } } }
+  })
+  const { fdRerollChip, SettingsTab } = mod.__test
+
+  const chipOn = fdRerollChip({ tier: 'critical', rerollMeta: { mode: 'push', count: 1 }, pushedCritical: true })
+  assert.match(chipOn.props.title, /必出大成功/)
+  const chipOff = fdRerollChip({ tier: 'costly', rerollMeta: { mode: 'push', count: 1 }, pushedCostRequired: true })
+  assert.match(chipOff.props.title, /挂彩/, '未开启或旧记录仍显示原代价说明')
+
+  const render = async settings => {
+    hook = 0
+    const saved = []
+    const tree = SettingsTab({ view: { settings }, actions: { persistSettings: patch => saved.push(patch) } })
+    const nodes = []
+    const walk = node => { if (Array.isArray(node)) { node.forEach(walk); return } if (!node || typeof node !== 'object') return; nodes.push(node); walk(node.children) }
+    walk(tree)
+    return { saved, nodes }
+  }
+  const off = await render({ pushGuaranteedCritical: false, animation: 'none', multiCheckEnabled: false, preSendPause: false })
+  const switchOff = off.nodes.find(node => node.props?.label === '🔥 孤注一掷必出大成功' && typeof node.props.onChange === 'function')
+  assert.ok(switchOff, '设置页存在「孤注一掷必出大成功」开关')
+  assert.equal(switchOff.props.on, false, '默认关闭')
+  switchOff.props.onChange(true)
+  assert.equal(off.saved.length, 1)
+  assert.equal(Object.keys(off.saved[0]).join(','), 'pushGuaranteedCritical', '只提交被改动的设置项')
+  assert.equal(off.saved[0].pushGuaranteedCritical, true, '切换即时保存')
+  const on = await render({ pushGuaranteedCritical: true, animation: 'none', multiCheckEnabled: false, preSendPause: false })
+  const switchOn = on.nodes.find(node => node.props?.label === '🔥 孤注一掷必出大成功' && typeof node.props.onChange === 'function')
+  assert.equal(switchOn.props.on, true)
+})

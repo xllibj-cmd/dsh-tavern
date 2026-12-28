@@ -188,20 +188,36 @@ function SettingsTab(props) {
         }))) : null),
 
     h(FdSection, {
+      title: (globalThis.__dshTavernT?.("fateDiceTabSettings.6f6a0471") ?? "🔥 孤注一掷必出大成功"),
+      note: (globalThis.__dshTavernT?.("fateDiceTabSettings.9034dd27") ?? "默认关闭 · 开启后零消耗搏命必出大成功"),
+      help: [
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.3ae504e8") ?? "开启后，「🔥 孤注一掷」重投不再掷随机骰：我方骰面强制落在该骰制的最佳面（d20 的 20、2d6 的双 6、d10 的 10、d100 的 1），交锋中对手骰落在最差面，结论必定为大成功，不再有失败恶化为大失败的风险，也不再强制挂彩代价。"),
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.4eaf4704") ?? "平衡提醒：零消耗且必定大成功，会让「✦ 逆命重投」与命运点失去意义，难度与能力加值也不再影响最终成败。建议只在爽文、纯剧情向或休闲玩法时开启；跑团与硬核玩法保持关闭。"),
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.f66ff0b9") ?? "为了不让剧情推进失控，孤注一掷换来的大成功在叙事阻尼器联动中按「成功」而非「大成功」放宽配额；越权动作仍会被阻尼器剥离，正文仍须遵守角色能力位阶，不可能的事不会因此写成神迹。"),
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.11224479") ?? "仍受现有重投限制约束：仅最新楼层、非暗骰、首次未成功、每楼层限 1 次。关闭本开关后恢复原规则：失败恶化为大失败，翻盘封顶普通成功并带代价。")
+      ].join('\n')
+    },
+      switchRow('pushGuaranteedCritical',
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.6f6a0471") ?? "🔥 孤注一掷必出大成功"),
+        (globalThis.__dshTavernT?.("fateDiceTabSettings.9034dd27") ?? "默认关闭 · 开启后零消耗搏命必出大成功"), [
+          (globalThis.__dshTavernT?.("fateDiceTabSettings.4eaf4704") ?? "平衡提醒：零消耗且必定大成功，会让「✦ 逆命重投」与命运点失去意义，难度与能力加值也不再影响最终成败。建议只在爽文、纯剧情向或休闲玩法时开启；跑团与硬核玩法保持关闭。"),
+          (globalThis.__dshTavernT?.("fateDiceTabSettings.f66ff0b9") ?? "为了不让剧情推进失控，孤注一掷换来的大成功在叙事阻尼器联动中按「成功」而非「大成功」放宽配额；越权动作仍会被阻尼器剥离，正文仍须遵守角色能力位阶，不可能的事不会因此写成神迹。")
+        ])),
+    h(FdSection, {
       title: (globalThis.__dshTavernT?.("fateDiceTabSettings.cd2f12fd") ?? "✦ 失败时暂停发送"),
       note: (globalThis.__dshTavernT?.("fateDiceTabSettings.cf99e8fd") ?? "默认关闭 · 开启后失败先问你要不要逆命"),
       help: [
         (globalThis.__dshTavernT?.("fateDiceTabSettings.1287149a") ?? "开启后，每一次自动检定只要掷出「失败」或「大失败」，正文请求会先被按住不发送：屏幕中央弹出「骰已落定 · 正文还没发送」小窗，让你当场决定 ✦ 消耗 1 点命运点逆命重投、🔥 零消耗孤注一掷，或者接受这次的坏运气照常推进。"),
         (globalThis.__dshTavernT?.("fateDiceTabSettings.57b65399") ?? "和楼层胶囊里的重投按钮不同：胶囊是正文写完之后再重投（要再点一次重新生成），这里是发送前就拦下来，所以重投结果会直接决定这一段正文怎么写，不会白写一段再推翻。"),
         (globalThis.__dshTavernT?.("fateDiceTabSettings.5410b818") ?? "暂停期间宿主请求处在等待状态，最多等 10~24 秒（见下方「暂停等待时长」）；倒计时结束会自动按原骰点发送，绝不会把正文卡死。"),
-        (globalThis.__dshTavernT?.("fateDiceTabSettings.b0572383") ?? "暗骰（感知/洞察类）不参与暂停：提前拦截会剧透成败，所以仍按原有规则只在正文里给主观感受。每轮最多重投 1 次的硬限制不变，孤注一掷失败照样会恶化为大失败。")
+        settings.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceTabSettings.bbe446f8") ?? "暗骰（感知/洞察类）不参与暂停：提前拦截会剧透成败，所以仍按原有规则只在正文里给主观感受。每轮最多重投 1 次的硬限制不变；本局已开启「孤注一掷必出大成功」，闸门里选择孤注一掷必定翻盘。") : (globalThis.__dshTavernT?.("fateDiceTabSettings.b0572383") ?? "暗骰（感知/洞察类）不参与暂停：提前拦截会剧透成败，所以仍按原有规则只在正文里给主观感受。每轮最多重投 1 次的硬限制不变，孤注一掷失败照样会恶化为大失败。")
       ].join('\n')
     },
       switchRow('preSendPause',
         (globalThis.__dshTavernT?.("fateDiceTabSettings.8fef196a") ?? "失败 / 大失败时暂停正文发送"),
         (globalThis.__dshTavernT?.("fateDiceTabSettings.7a014b2a") ?? "发送前弹窗询问：✦ 逆命重投 / 🔥 孤注一掷 / 接受命运"), [
           (globalThis.__dshTavernT?.("fateDiceTabSettings.ac099ff4") ?? "开启后，检定结果一落定为失败或大失败，就把这一轮的正文请求按住，先弹窗问你怎么处理：掷骰面板里那颗失败骰已经看得见，但字还没开始写。"),
-          (globalThis.__dshTavernT?.("fateDiceTabSettings.bd021afb") ?? "选择「✦ 逆命重投」会立刻消耗 1 点命运点重新掷骰，新结果直接进入这一次正文生成；选择「🔥 孤注一掷」不耗命运点，但失败会强制恶化成大失败、翻盘成功也要背负挂彩代价；选择「接受命运」则按原骰点照常生成。"),
+          settings.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceTabSettings.dd8c5939") ?? "选择「✦ 逆命重投」会立刻消耗 1 点命运点重新掷骰，新结果直接进入这一次正文生成；选择「🔥 孤注一掷」不耗命运点，且因本局已开启「必出大成功」，骰面落最佳面、必定翻盘；选择「接受命运」则按原骰点照常生成。") : (globalThis.__dshTavernT?.("fateDiceTabSettings.bd021afb") ?? "选择「✦ 逆命重投」会立刻消耗 1 点命运点重新掷骰，新结果直接进入这一次正文生成；选择「🔥 孤注一掷」不耗命运点，但失败会强制恶化成大失败、翻盘成功也要背负挂彩代价；选择「接受命运」则按原骰点照常生成。"),
           (globalThis.__dshTavernT?.("fateDiceTabSettings.3f7eab94") ?? "适合不想让「一段失败的正文」先写出来再推翻的玩法；如果你更喜欢读完整段再决定，保持关闭即可，楼层胶囊里的重投按钮随时可用。")
         ]),
       settings.preSendPause ? selectField('preSendScope', (globalThis.__dshTavernT?.("fateDiceTabSettings.5f2c2d15") ?? "暂停触发范围"), FD_PRE_SEND_SCOPE_OPTIONS, [

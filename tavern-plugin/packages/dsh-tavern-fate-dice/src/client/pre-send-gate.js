@@ -305,8 +305,8 @@ function fdRenderPreSendGate(payload) {
         (globalThis.__dshTavernT ? globalThis.__dshTavernT("fateDicePreSendGate.935ee12f", { p0: points, p1: maxPoints }) : (`消耗 1 点命运点稳妥重掷（当前 ${points}/${maxPoints}）；长按可聚能蓄力`)))
       : (points <= 0 ? fdGateEl('button', 'fd-presend-btn is-fate', (globalThis.__dshTavernT?.("fateDicePreSendGate.e13ba2f0") ?? "✦ 命运点已耗尽"), { type: 'button', disabled: true }) : null),
     showPushSlot
-      ? makeHoldBtn('is-push', 'push', (globalThis.__dshTavernT?.("fateDicePreSendGate.e427c4c3") ?? "🔥 孤注一掷 · 0 点"),
-        (globalThis.__dshTavernT?.("fateDicePreSendGate.1529f5be") ?? "不耗命运点强行一搏：失败会恶化为大失败，成功也要背负挂彩/透支代价；长按可熔炉蓄力"))
+      ? makeHoldBtn('is-push', 'push', payload.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDicePreSendGate.0fa2ead0") ?? "🔥 孤注一掷 · 0 点 · 必出大成功") : (globalThis.__dshTavernT?.("fateDicePreSendGate.e427c4c3") ?? "🔥 孤注一掷 · 0 点"),
+        payload.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDicePreSendGate.35d0248c") ?? "不耗命运点搏命一掷：骰面落最佳面，必定大成功；长按可熔炉蓄力") : (globalThis.__dshTavernT?.("fateDicePreSendGate.1529f5be") ?? "不耗命运点强行一搏：失败会恶化为大失败，成功也要背负挂彩/透支代价；长按可熔炉蓄力"))
       : null,
     acceptBtn
   ])

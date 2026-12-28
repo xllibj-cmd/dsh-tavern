@@ -127,7 +127,7 @@ function ChecksTab(props) {
         (globalThis.__dshTavernT?.("fateDiceTabChecks.b354f130") ?? "为什么需要命运点？如果点击酒馆「重新生成」就能无限重掷骰子，真骰检定就会退化成刷到满意为止的假随机。因此本插件默认锁死同楼层骰点（未改写行动直接点「重新生成正文」将 100% 复用首次真骰结果）。"),
         (globalThis.__dshTavernT?.("fateDiceTabChecks.d999ae4b") ?? "什么时候允许重投？必须同时满足 4 条铁律：① 仅限当前最新一轮楼层（历史楼层已锁定）；② 仅限非暗骰（感知/洞察类暗骰严禁看底牌悔棋）；③ 首次检定未达成成功（仅「代价成功 / 失败 / 大失败」可重投，已成功不可刷大成功）；④ 每个楼层最多重投 1 次。"),
         (globalThis.__dshTavernT?.("fateDiceTabChecks.5add8a58") ?? "方式一【✦ 逆命重投（耗 1 点命运点）】：每局开局自带 2 点命运点（上限 3 点）。消耗 1 点即可无任何额外惩罚重掷一次真骰，适合关键剧情稳妥改命。"),
-        (globalThis.__dshTavernT?.("fateDiceTabChecks.c93ab6e6") ?? "方式二【🔥 孤注一掷（耗 0 点，高危搏命）】：当命运点用光，或你想省下命运点留给决战时，仍可强行搏命重投 1 次——但代价极重：① 若重投仍失败，普通失败将【强制恶化升级为大失败】并收紧叙事阻尼器配额；② 就算重投逆转成功，最高封顶为普通【成功】（不出无伤大成功），且系统会向正文强制注入挂彩负伤、体力/魔力透支或暴露行踪的实质代价！"),
+        settings.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceTabChecks.e03d22a0") ?? "方式二【🔥 孤注一掷（耗 0 点 · 必出大成功）】：本局已开启「孤注一掷必出大成功」——仍可零消耗强行重投 1 次，骰面强制落在最佳面，结论必定为大成功，不再有恶化大失败的风险，也不强制挂彩代价。注意：这会让「✦ 逆命重投」与命运点失去意义。") : (globalThis.__dshTavernT?.("fateDiceTabChecks.c93ab6e6") ?? "方式二【🔥 孤注一掷（耗 0 点，高危搏命）】：当命运点用光，或你想省下命运点留给决战时，仍可强行搏命重投 1 次——但代价极重：① 若重投仍失败，普通失败将【强制恶化升级为大失败】并收紧叙事阻尼器配额；② 就算重投逆转成功，最高封顶为普通【成功】（不出无伤大成功），且系统会向正文强制注入挂彩负伤、体力/魔力透支或暴露行踪的实质代价！"),
         (globalThis.__dshTavernT?.("fateDiceTabChecks.b90b79f2") ?? "命运点怎么恢复（厄运回充）？只有当你【不重投、坦然接受坏结果落盘结算】时才会回充：接受 1 次「大失败」立刻恢复 +1 点；或累计接受 2 次普通「失败」自动恢复 +1 点（最多存满 3 点）。"),
         (globalThis.__dshTavernT?.("fateDiceTabChecks.b2475cb6") ?? "操作步骤：在本卡片下方或聊天楼层顶栏点开检定胶囊 → 点击「✦ 逆命重投」或「🔥 孤注一掷」掷出新点数 → 再点击聊天框下方的「重新生成正文」，AI 就会按新骰点重写本轮剧情。")
       ].join('\n')
@@ -167,7 +167,7 @@ function ChecksTab(props) {
       h('div', { className: 'fd-fate-footnote', role: 'note' },
         h('span', { className: 'fd-fate-footnote-title' }, (globalThis.__dshTavernT?.("fateDiceTabChecks.a1b0180c") ?? "📖 锁骰与重投规则说明")),
         h('p', { className: 'fd-fate-footnote-item' }, (globalThis.__dshTavernT?.("fateDiceTabChecks.14c760e0") ?? "• 锁骰防刷：未改行动直接点「重新生成正文」必锁原骰；仅【最新楼层 · 非暗骰 · 首次未成功】开放 1 次重投，认栽吃瘪才能攒回命运点。")),
-        h('p', { className: 'fd-fate-footnote-item' }, (globalThis.__dshTavernT?.("fateDiceTabChecks.25bf7f0f") ?? "• 两种改命：耗 1 点命运点可无惩罚「逆命重投」；0 点「孤注一掷」若败强制恶化为大失败，就算翻盘也封顶普通成功且正文必写挂彩代价。")))),
+        h('p', { className: 'fd-fate-footnote-item' }, settings.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceTabChecks.c21b2b65") ?? "• 两种改命：耗 1 点命运点可无惩罚「逆命重投」；0 点「孤注一掷」在本局设定下必出大成功（骰面落最佳面，无失败风险、无强制代价）。") : (globalThis.__dshTavernT?.("fateDiceTabChecks.25bf7f0f") ?? "• 两种改命：耗 1 点命运点可无惩罚「逆命重投」；0 点「孤注一掷」若败强制恶化为大失败，就算翻盘也封顶普通成功且正文必写挂彩代价。")))),
 
     h(FdSection, {
       title: (globalThis.__dshTavernT?.("fateDiceTabChecks.ceaaf59b") ?? "⚡ 自动行动检定"),
@@ -176,7 +176,7 @@ function ChecksTab(props) {
         (globalThis.__dshTavernT?.("fateDiceTabChecks.473ceaaa") ?? "你在主聊天框照常发送一行行动描述后，插件会在生成正文前把它交给叙事阻尼器的决策模型评估本次行动的不确定性。"),
         (globalThis.__dshTavernT?.("fateDiceTabChecks.c2f5cff1") ?? "模型会结合【角色卡/玩家人设 + 启用世界书 + 当前 MVU 变量 + 近期正文】实时评定主角在该行动上的能力加减值（−2 ~ +3），并按处境裁定 5 档难度（极难 / 困难 / 普通 / 容易 / 极易）——无需任何手填技能表。"),
         (globalThis.__dshTavernT?.("fateDiceTabChecks.40da04d7") ?? "随后由密码学真随机数投骰，把骰面、总计、档位结论注入本轮上下文，再交还给宿主继续生成正文——整个过程不额外消耗一次主模型对话轮次。"),
-        (globalThis.__dshTavernT?.("fateDiceTabChecks.3ee02621") ?? "防刷与重投规则：同一楼层未改写行动时，点「重新生成」强制复用首次真骰结果。仅最新楼层、非暗骰、且首次未成功时允许重投 1 次——可花 1 点「✦ 命运点」稳妥逆命重投（坦然接受 1 次大失败或累计 2 次失败不重投自动回充 +1 点），或选「🔥 孤注一掷」（重投成功必带挂彩/透支代价，若仍失败则直接恶化为大失败）。"),
+        settings.pushGuaranteedCritical ? (globalThis.__dshTavernT?.("fateDiceTabChecks.f74e96ff") ?? "防刷与重投规则：同一楼层未改写行动时，点「重新生成」强制复用首次真骰结果。仅最新楼层、非暗骰、且首次未成功时允许重投 1 次——可花 1 点「✦ 命运点」稳妥逆命重投（坦然接受 1 次大失败或累计 2 次失败不重投自动回充 +1 点），或选「🔥 孤注一掷」（本局设定下必出大成功：骰面落最佳面，无失败风险）。") : (globalThis.__dshTavernT?.("fateDiceTabChecks.3ee02621") ?? "防刷与重投规则：同一楼层未改写行动时，点「重新生成」强制复用首次真骰结果。仅最新楼层、非暗骰、且首次未成功时允许重投 1 次——可花 1 点「✦ 命运点」稳妥逆命重投（坦然接受 1 次大失败或累计 2 次失败不重投自动回充 +1 点），或选「🔥 孤注一掷」（重投成功必带挂彩/透支代价，若仍失败则直接恶化为大失败）。"),
         (globalThis.__dshTavernT?.("fateDiceTabChecks.d0a8974b") ?? "关闭本开关后不再自动检定：正文照常生成，只是没有骰子与难度裁定。")
       ].join('\n')
     },

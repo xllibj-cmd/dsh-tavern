@@ -146,7 +146,7 @@ function fdEvictLru(map, max) {
 function fdNormalizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {}
   const settings = { ...FD_DEFAULT_SETTINGS }
-  for (const k of ['enabled', 'alwaysRoll', 'damperLinkage', 'tapeFallbackEnabled', 'autoSuccessEnabled', 'contestEnabled', 'preSendPause', 'multiCheckEnabled']) {
+  for (const k of ['enabled', 'alwaysRoll', 'damperLinkage', 'tapeFallbackEnabled', 'autoSuccessEnabled', 'contestEnabled', 'preSendPause', 'multiCheckEnabled', 'pushGuaranteedCritical']) {
     if (typeof src[k] === 'boolean') settings[k] = src[k]
   }
   if (typeof src.autoHidden === 'boolean') settings.autoHidden = src.autoHidden

@@ -21,7 +21,7 @@ import {
 
 export const name = 'dsh-tavern-fate-dice'
 export const inject = ['tavern']
-export const PLUGIN_VERSION = '1.5.0'
+export const PLUGIN_VERSION = '1.6.0'
 
 const TONE_BIAS_BONUS = Object.freeze({ balanced: 0, heroic: 1, gritty: -1 })
 const SENSITIVITY_VALUES = Object.freeze(['strict', 'normal', 'rare'])
@@ -44,7 +44,7 @@ const GAME_CONFIG_OVERRIDE_KEYS = Object.freeze(['autoCheck', 'enabled', 'rule']
 const BOOL_SETTING_KEYS = Object.freeze([
   'enabled', 'autoCheck', 'alwaysRoll', 'damperLinkage', 'allowHidden',
   'allowHeuristicFallback', 'tapeFallbackEnabled', 'autoSuccessEnabled',
-  'contestEnabled', 'preSendPause', 'multiCheckEnabled'
+  'contestEnabled', 'preSendPause', 'multiCheckEnabled', 'pushGuaranteedCritical'
 ])
 const ENUM_SETTING_LISTS = Object.freeze([
   ['sensitivity', SENSITIVITY_VALUES], ['animation', ANIMATION_VALUES],
@@ -57,7 +57,7 @@ export const DEFAULT_GLOBAL_SETTINGS = Object.freeze({
   allowHeuristicFallback: false, tapeFallbackEnabled: false, autoSuccessEnabled: true, contestEnabled: true,
   revealTiming: 'immediate', rule: '2d6', sensitivity: 'normal', toneBias: 'balanced', haloTier: 'off', allowHidden: true,
   animation: 'atelier', monogatariActor: 'auto', monogatariIntroMode: 'full', monogatariMediaBase: '',
-  preSendPause: false, preSendScope: 'both', preSendWait: PRE_SEND_GATE_WAIT_DEFAULT_SEC,
+  preSendPause: false, preSendScope: 'both', preSendWait: PRE_SEND_GATE_WAIT_DEFAULT_SEC, pushGuaranteedCritical: false,
   multiCheckEnabled: false, multiCheckMode: 'decompose', multiCheckMax: MULTI_CHECK_MAX_DEFAULT
 })
 
@@ -80,7 +80,8 @@ function settingsCacheSignature(s) {
     s.alwaysRoll ? 1 : 0, s.allowHidden ? 1 : 0, s.damperLinkage ? 1 : 0,
     s.allowHeuristicFallback ? 1 : 0, s.tapeFallbackEnabled ? 1 : 0,
     s.autoSuccessEnabled !== false ? 1 : 0, s.contestEnabled !== false ? 1 : 0,
-    s.multiCheckEnabled ? 1 : 0, s.multiCheckMode || 'decompose', s.multiCheckMax || MULTI_CHECK_MAX_DEFAULT
+    s.multiCheckEnabled ? 1 : 0, s.multiCheckMode || 'decompose', s.multiCheckMax || MULTI_CHECK_MAX_DEFAULT,
+    s.pushGuaranteedCritical ? 1 : 0
   ].join(':')
 }
 
@@ -178,17 +179,21 @@ function syncHaloFactor(factors, tier, applied) {
   return applied && HALO_LABELS[tier] ? [...list, { label: `主角光环（${HALO_LABELS[tier]}）`, delta: '命运偏置', source: 'halo' }] : list
 }
 
-function applyPushRollConsequences(roll) {
+function applyPushRollConsequences(roll, { guaranteedCritical = false } = {}) {
   if (!roll || typeof roll !== 'object') return roll
-  if (roll.tier === 'failure') { roll.tier = 'fumble'; roll.tierLabel = OUTCOME_LABELS.fumble; roll.pushedFumble = true }
-  else if (roll.tier === 'critical') { roll.tier = 'success'; roll.tierLabel = OUTCOME_LABELS.success; roll.pushedCapped = true }
-  if (roll.tier === 'success' || roll.tier === 'costly') roll.pushedCostRequired = true
+  if (guaranteedCritical) {
+    roll.tier = 'critical'; roll.tierLabel = OUTCOME_LABELS.critical; roll.pushedCritical = true
+  } else {
+    if (roll.tier === 'failure') { roll.tier = 'fumble'; roll.tierLabel = OUTCOME_LABELS.fumble; roll.pushedFumble = true }
+    else if (roll.tier === 'critical') { roll.tier = 'success'; roll.tierLabel = OUTCOME_LABELS.success; roll.pushedCapped = true }
+    if (roll.tier === 'success' || roll.tier === 'costly') roll.pushedCostRequired = true
+  }
   roll.rerollMeta = { count: 1, mode: 'push', label: '孤注一掷' }
   return roll
 }
 
-function applyRerollMode(roll, mode, fate) {
-  if (mode === 'push') applyPushRollConsequences(roll)
+function applyRerollMode(roll, mode, fate, options = {}) {
+  if (mode === 'push') applyPushRollConsequences(roll, options)
   else if (mode === 'fate') {
     roll.rerollMeta = { count: 1, mode: 'fate', label: '逆命重投', fateRemaining: Math.max(0, normalizeFateState(fate).points - 1) }
   }
@@ -208,12 +213,13 @@ function isUnconfiguredDamper(damperContext) {
   return code === 'DAMPER_NO_KEY' || code === 'DAMPER_INVALID_CONFIG' || code === 'DAMPER_AUTH_ERROR' ? code : ''
 }
 
-function evaluateRerollEligibility({ turn, game, roll, rolls = null, pending = null, settledLock = null, liveLatestTurn = 0, inFlightPreSend = false } = {}) {
+function evaluateRerollEligibility({ turn, game, roll, rolls = null, pending = null, settledLock = null, liveLatestTurn = 0, inFlightPreSend = false, settings = null } = {}) {
   const fate = normalizeFateState(game?.fate)
   const list = normalizeRollList(rolls && rolls.length ? rolls : roll)
   const primaryRoll = list[0] || roll || null
   const base = {
     allowed: false, canFate: false, canPush: false, recommendedMode: null,
+    pushGuaranteedCritical: Boolean(settings && settings.pushGuaranteedCritical === true),
     fatePoints: fate.points, fateMax: fate.max, failCount: fate.failCount,
     rerollCount: 0, rerollableIndices: [], code: 'NO_ROLL', reason: '本轮无检定记录'
   }
@@ -529,6 +535,7 @@ export function apply(ctx) {
       tapeFallbackEnabled: Boolean(settings.tapeFallbackEnabled), autoSuccessEnabled: settings.autoSuccessEnabled !== false,
       contestEnabled: settings.contestEnabled !== false, revealTiming: settings.revealTiming || 'immediate',
       animation: settings.animation, preSendPause: Boolean(settings.preSendPause),
+      pushGuaranteedCritical: settings.pushGuaranteedCritical === true,
       preSendScope: gate.scope, preSendWait: gate.waitSec,
       multiCheckEnabled: Boolean(settings.multiCheckEnabled), multiCheckMode: multi.mode, multiCheckMax: multi.maxChecks
     }
@@ -583,7 +590,7 @@ export function apply(ctx) {
     if (damperUsed && primaryRoll && settings.damperLinkage && typeof tavern.applyDamperDiceShift === 'function') {
       try {
         damperShiftResult = await tavern.applyDamperDiceShift({
-          gameId, turn, tier: effectiveTier,
+          gameId, turn, tier: effectiveTier === 'critical' && list.some(r => r && r.pushedCritical === true) ? 'success' : effectiveTier,
           check: list.length > 1 ? `${primaryRoll.check}等${list.length}项` : primaryRoll.check, summary: summaryText
         })
       } catch {}
@@ -933,7 +940,8 @@ export function apply(ctx) {
           allowAutoSuccess: settings.autoSuccessEnabled !== false && !rerollMode, forceRoll: Boolean(rerollMode),
           skillId: judged.skillId, skillName: judged.skillName || judged.check, check: judged.check, skillBonus,
           difficulty: normalizeDifficulty(judged.difficulty), modifier: edgeBonus + toneBonus, hidden: Boolean(judged.hidden),
-          haloTier: rollHaloTier, attempt: cleanInput.slice(0, 120), reason: judged.reason, stakes: '成功推动预期进展；失败产生真实阻力与新变化'
+          haloTier: rollHaloTier, attempt: cleanInput.slice(0, 120), reason: judged.reason, stakes: '成功推动预期进展；失败产生真实阻力与新变化',
+          ...(rerollMode === 'push' && settings.pushGuaranteedCritical === true ? { forced: 'critical' } : {})
         })
         const factors = syncHaloFactor(resistanceFactors.slice(0, 6), rollHaloTier, roll.halo.applied)
         Object.assign(roll, {
@@ -942,7 +950,7 @@ export function apply(ctx) {
           judgeSource: judged.source || 'heuristic', judgeTier: judged.judgeTier || null,
           retriedSafetyFallback: Boolean(judged.retriedSafetyFallback), damperSync: judged.damperSync || null
         })
-        applyRerollMode(roll, rerollMode, game.fate)
+        applyRerollMode(roll, rerollMode, game.fate, { guaranteedCritical: rerollMode === 'push' && settings.pushGuaranteedCritical === true })
         rolls = [roll]
       }
 
@@ -1038,7 +1046,7 @@ export function apply(ctx) {
     const liveLatestTurn = await readLiveLatestTurn(gameId)
     const gateTarget = pickGateTargetRoll(record, settings)
     const targetRoll = gateTarget.roll || record.roll
-    const rerollState = evaluateRerollEligibility({ turn: record.turn, game, roll: targetRoll, rolls: normalizeRollList(record), pending: record, liveLatestTurn, inFlightPreSend: true })
+    const rerollState = evaluateRerollEligibility({ turn: record.turn, game, roll: targetRoll, rolls: normalizeRollList(record), pending: record, liveLatestTurn, inFlightPreSend: true, settings })
     const plan = planPreSendGate({
       settings, roll: targetRoll, turn: record.turn, fatePoints: fate.points, rerollState,
       reused: Boolean(record.reusedSettled && record.preSendHandled),
@@ -1062,6 +1070,7 @@ export function apply(ctx) {
         })
         const payload = buildGatePayload({ gameId, record, plan, fate, waitMs: roundWaitMs, deadlineAt: Date.now() + roundWaitMs, round, error: gateError, targetRoll, rollIndex: gateTarget.rollIndex, failedIndices: gateTarget.failedIndices })
         payload.gateId = gateId
+        payload.pushGuaranteedCritical = settings.pushGuaranteedCritical === true
         await publishPreSendGate(gameId, payload)
 
         const decision = await opened.promise.catch(() => ({ action: 'accept', code: 'WAIT_FAILED' }))
@@ -1522,7 +1531,7 @@ export function apply(ctx) {
       return makeView({
         turn: pTurn, streaming: true, roll: pRoll, rolls: pRolls, judged: pending.judged,
         setupRequiredReason: pending.setupRequiredReason || null, characterProfile: pending.characterProfile || null,
-        rerollState: evaluateRerollEligibility({ turn: pTurn, game, roll: pRoll, rolls: pRolls, pending, settledLock: game.settledRolls?.[String(pTurn)] || null })
+        rerollState: evaluateRerollEligibility({ turn: pTurn, game, roll: pRoll, rolls: pRolls, pending, settledLock: game.settledRolls?.[String(pTurn)] || null, settings })
       })
     }
 
@@ -1535,7 +1544,7 @@ export function apply(ctx) {
           textVersion: memStored?.textVersion ?? null, roll: lockRoll, rolls: lockRolls,
           judged: settledLock.judged || memStored?.data?.judged || null,
           characterProfile: memStored?.data?.characterProfile || game.characterProfile || null,
-          rerollState: evaluateRerollEligibility({ turn, game, roll: lockRoll, rolls: lockRolls, settledLock, liveLatestTurn })
+          rerollState: evaluateRerollEligibility({ turn, game, roll: lockRoll, rolls: lockRolls, settledLock, liveLatestTurn, settings })
         })
       }
     }
@@ -1545,7 +1554,7 @@ export function apply(ctx) {
       return makeView({
         textVersion: stored?.textVersion ?? null, roll: game.lastRoll, rolls: [game.lastRoll], judged: null,
         characterProfile: stored?.data?.characterProfile || game.characterProfile || null,
-        rerollState: evaluateRerollEligibility({ turn, game, roll: game.lastRoll, rolls: [game.lastRoll], settledLock, liveLatestTurn })
+        rerollState: evaluateRerollEligibility({ turn, game, roll: game.lastRoll, rolls: [game.lastRoll], settledLock, liveLatestTurn, settings })
       })
     }
     if (stored && stored.turn === turn && stored.data) {
@@ -1554,7 +1563,7 @@ export function apply(ctx) {
         textVersion: stored.textVersion ?? null, roll: storedRoll, rolls: storedRolls, judged: stored.data.judged || null,
         characterProfile: stored.data.characterProfile || null,
         profileChanges: Array.isArray(stored.data.profileChanges) ? stored.data.profileChanges : [],
-        rerollState: evaluateRerollEligibility({ turn, game, roll: storedRoll, rolls: storedRolls, settledLock: stored.data.rerollCount ? { rerollCount: stored.data.rerollCount } : settledLock, liveLatestTurn })
+        rerollState: evaluateRerollEligibility({ turn, game, roll: storedRoll, rolls: storedRolls, settledLock: stored.data.rerollCount ? { rerollCount: stored.data.rerollCount } : settledLock, liveLatestTurn, settings })
       })
     }
     return wantLatest ? makeView({ roll: null, judged: null, setupRequiredReason: null, characterProfile: game.characterProfile || null, rerollState: null }) : null
@@ -1626,7 +1635,8 @@ export function apply(ctx) {
     const legacyRoll = (!activePending && !settledLock?.roll && !storedTurn?.data?.roll && turn === toInt(game.lastTurn, 0) && game.lastRoll) ? game.lastRoll : null
     const currentRolls = normalizeRollList(activePending || settledLock || storedTurn?.data || legacyRoll)
     const effectiveLock = settledLock || (storedTurn?.data?.rerollCount ? { rerollCount: storedTurn.data.rerollCount } : null)
-    const check = evaluateRerollEligibility({ turn, game, roll: currentRolls[0] || null, rolls: currentRolls, pending: activePending, settledLock: effectiveLock, liveLatestTurn })
+    const settings = effectiveSettings(globalStore, game)
+    const check = evaluateRerollEligibility({ turn, game, roll: currentRolls[0] || null, rolls: currentRolls, pending: activePending, settledLock: effectiveLock, liveLatestTurn, settings })
     if (!check.allowed) return { ok: false, turn, code: check.code, error: check.reason, fate: game.fate, rerollState: check }
 
     const requestedIdx = params.rollIndex !== undefined && params.rollIndex !== null && params.rollIndex !== '' ? Math.trunc(Number(params.rollIndex)) : NaN
@@ -1640,7 +1650,6 @@ export function apply(ctx) {
     if (!sourceInput) return { ok: false, code: 'MISSING_INPUT', error: '缺少原始输入，无法重投该轮', turn, fate: game.fate, rerollState: check }
 
     const wasSettled = Boolean((settledLock || storedTurn?.data?.roll || legacyRoll) && !activePending)
-    const settings = effectiveSettings(globalStore, game)
     const existingJudged = activePending?.judged || settledLock?.judged || storedTurn?.data?.judged || null
     const damperUsed = Boolean(activePending?.damperUsed ?? settledLock?.damperUsed ?? storedTurn?.data?.damperUsed ?? Boolean(currentRoll?.damperSync || currentRoll?.damper))
     const damperTurn = activePending?.rawTurn ?? turn
@@ -1657,6 +1666,7 @@ export function apply(ctx) {
         allowAutoSuccess: false, forceRoll: true, skillId: currentRoll.skillId, skillName: currentRoll.skillName || currentRoll.check,
         check: currentRoll.check, skillBonus: Number(currentRoll.skillBonus) || 0, difficulty: normalizeDifficulty(currentRoll.difficulty),
         modifier: Number(currentRoll.modifier) || 0, hidden: Boolean(currentRoll.hidden), haloTier: haloTierForReroll(settings, chosenMode),
+        ...(chosenMode === 'push' && settings.pushGuaranteedCritical === true ? { forced: 'critical' } : {}),
         attempt: currentRoll.attempt || sourceInput.slice(0, 120), reason: currentRoll.reason || existingJudged?.reason || '',
         stakes: currentRoll.stakes || '成功推动预期进展；失败产生真实阻力与新变化', rivalName: currentRoll.contest?.rivalName
       })
@@ -1673,7 +1683,7 @@ export function apply(ctx) {
         retriedSafetyFallback: Boolean(currentRoll.retriedSafetyFallback),
         damperSync: currentRoll.damperSync ? structuredClone(currentRoll.damperSync) : (existingJudged?.damperSync ? structuredClone(existingJudged.damperSync) : null)
       })
-      applyRerollMode(rerolled, chosenMode, game.fate)
+      applyRerollMode(rerolled, chosenMode, game.fate, { guaranteedCritical: chosenMode === 'push' && settings.pushGuaranteedCritical === true })
 
       const nextRolls = currentRolls.length > 1 ? currentRolls.map((item, idx) => (idx === targetIdx ? rerolled : structuredClone(item))) : [rerolled]
       const primaryRoll = nextRolls[0]
@@ -1733,7 +1743,7 @@ export function apply(ctx) {
 
     return {
       ok: true, turn, mode: chosenMode, rollIndex: targetIdx, fate: nextFate,
-      rerollState: evaluateRerollEligibility({ turn, game: { ...game, fate: nextFate }, roll: record.roll, pending: wasSettled ? null : record, settledLock: wasSettled ? { rerollCount: 1 } : null }),
+      rerollState: evaluateRerollEligibility({ turn, game: { ...game, fate: nextFate }, roll: record.roll, pending: wasSettled ? null : record, settledLock: wasSettled ? { rerollCount: 1 } : null, settings }),
       roll: record.roll || null, rolls: normalizeRollList(record), rerolledRoll: record.rerolledRoll || record.roll || null, injection: record.injection || ''
     }
   }

@@ -151,6 +151,7 @@ const FD_DEFAULT_SETTINGS = {
   alwaysRoll: false,
   toneBias: 'balanced',
   haloTier: 'off',
+  pushGuaranteedCritical: false,
   autoHidden: true,
   damperLinkage: true,
   allowHeuristicFallback: false,
