@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 
 const require = createRequire(import.meta.url);
 const load = () => require('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/runtime-integrity.cjs');
-const sha = value => createHash('sha256').update(value).digest('hex');
+const sha = (value) => createHash('sha256').update(value).digest('hex');
 async function fixture(t) {
   const parent = await mkdtemp(path.join(realpathSync(tmpdir()), 'runtime-integrity-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
@@ -23,14 +23,14 @@ async function fixture(t) {
   return { parent, root, expected };
 }
 
-test('verifier returns the DFS tree digest and actual manifest hash with legacy or pinned baselines', async t => {
+test('verifier returns the DFS tree digest and actual manifest hash with legacy or pinned baselines', async (t) => {
   const { root, expected } = await fixture(t);
   const { verifyRuntimeTree, assertManagedParent } = load();
   assert.equal(await assertManagedParent(root), root);
   const manifestSha256 = sha(await readFile(path.join(root, 'runtime-manifest.json')));
   for (const baseline of [expected, { ...expected, manifestSha256 }]) {
     const progress = [];
-    const result = await verifyRuntimeTree(root, baseline, { onProgress: event => progress.push(event) });
+    const result = await verifyRuntimeTree(root, baseline, { onProgress: (event) => progress.push(event) });
     assert.equal(result.treeSha256, expected.treeSha256);
     assert.equal(result.manifestSha256, manifestSha256);
     assert.equal(result.files, 2);
@@ -40,20 +40,26 @@ test('verifier returns the DFS tree digest and actual manifest hash with legacy 
   }
 });
 
-test('verifier enforces inventory bounds before hashing surplus content and validates baselines', async t => {
+test('verifier enforces inventory bounds before hashing surplus content and validates baselines', async (t) => {
   const { root, expected } = await fixture(t);
   const { verifyRuntimeTree } = load();
-  for (const invalid of [null, {}, { ...expected, files: -1 }, { ...expected, bytes: Infinity }, { ...expected, manifestSha256: '' }]) {
+  for (const invalid of [
+    null,
+    {},
+    { ...expected, files: -1 },
+    { ...expected, bytes: Infinity },
+    { ...expected, manifestSha256: '' },
+  ]) {
     await assert.rejects(verifyRuntimeTree(root, invalid), /INVALID_RUNTIME_EXPECTED/);
   }
   await assert.rejects(verifyRuntimeTree(root, { ...expected, bytes: 9 }), /INVENTORY/);
   await writeFile(path.join(root, 'z-extra'), '');
   const progress = [];
-  await assert.rejects(verifyRuntimeTree(root, expected, { onProgress: event => progress.push(event) }), /INVENTORY/);
-  assert.ok(progress.every(event => event.files <= expected.files && event.bytes <= expected.bytes));
+  await assert.rejects(verifyRuntimeTree(root, expected, { onProgress: (event) => progress.push(event) }), /INVENTORY/);
+  assert.ok(progress.every((event) => event.files <= expected.files && event.bytes <= expected.bytes));
 });
 
-test('verifier rejects changed/missing files, pinned manifest changes, links and special nodes', async t => {
+test('verifier rejects changed/missing files, pinned manifest changes, links and special nodes', async (t) => {
   const { symlink, unlink } = await import('node:fs/promises');
   const { execFileSync } = await import('node:child_process');
   const { verifyRuntimeTree, assertManagedParent } = load();
@@ -84,24 +90,36 @@ test('verifier rejects changed/missing files, pinned manifest changes, links and
   }
 });
 
-test('large file verification cooperatively yields without whole-file reads', async t => {
+test('large file verification cooperatively yields without whole-file reads', async (t) => {
   const { root } = await fixture(t);
   await rm(path.join(root, 'a'), { recursive: true });
   await rm(path.join(root, 'a.txt'));
   const content = Buffer.alloc(2 * 1024 * 1024, 120);
   await writeFile(path.join(root, 'large'), content);
-  const expected = { files: 1, bytes: content.length, treeSha256: sha(Buffer.concat([Buffer.from('large\0'), content])) };
-  let turns = 0, active = true;
-  const tick = () => { if (active) { turns++; setImmediate(tick); } };
+  const expected = {
+    files: 1,
+    bytes: content.length,
+    treeSha256: sha(Buffer.concat([Buffer.from('large\0'), content])),
+  };
+  let turns = 0,
+    active = true;
+  const tick = () => {
+    if (active) {
+      turns++;
+      setImmediate(tick);
+    }
+  };
   setImmediate(tick);
   try {
     const result = await load().verifyRuntimeTree(root, expected);
     assert.equal(result.bytes, content.length);
     assert.ok(turns >= 32, `only ${turns} turns`);
-  } finally { active = false; }
+  } finally {
+    active = false;
+  }
 });
 
-test('progress is throttled rather than emitted per file and ends with full verification totals', async t => {
+test('progress is throttled rather than emitted per file and ends with full verification totals', async (t) => {
   const { parent } = await fixture(t);
   const root = path.join(parent, 'many-files');
   await mkdir(root);
@@ -113,14 +131,23 @@ test('progress is throttled rather than emitted per file and ends with full veri
   }
   const expected = { files: 256, bytes: 256, treeSha256: hash.digest('hex') };
   await writeFile(path.join(root, 'runtime-manifest.json'), JSON.stringify(expected));
-  const events = [], start = performance.now();
-  await load().verifyRuntimeTree(root, expected, { onProgress: event => events.push({ event, time: performance.now() }) });
+  const events = [],
+    start = performance.now();
+  await load().verifyRuntimeTree(root, expected, {
+    onProgress: (event) => events.push({ event, time: performance.now() }),
+  });
   const duration = performance.now() - start;
   assert.ok(events.length <= Math.floor(duration / 200) + 1, `${events.length} progress events in ${duration}ms`);
   for (let index = 1; index < events.length - 1; index++) assert.ok(events[index].time - events[index - 1].time >= 190);
-  assert.deepEqual(events.at(-1).event, { phase: 'verifying', files: 256, bytes: 256, totalFiles: 256, totalBytes: 256 });
+  assert.deepEqual(events.at(-1).event, {
+    phase: 'verifying',
+    files: 256,
+    bytes: 256,
+    totalFiles: 256,
+    totalBytes: 256,
+  });
 });
-test('fast verifier validates pinned manifest hash and tavern-v36 sentinels without full tree read', async t => {
+test('fast verifier validates pinned manifest hash and tavern-v36 sentinels without full tree read', async (t) => {
   const { root, expected } = await fixture(t);
   const { verifyRuntimeFast } = load();
   const manifestSha256 = sha(await readFile(path.join(root, 'runtime-manifest.json')));
@@ -139,7 +166,7 @@ test('fast verifier validates pinned manifest hash and tavern-v36 sentinels with
     'node_modules/@deepseek-ai/dsh-app-boot/lib/index.js',
     'tavern-plugin/package.json',
     'tavern-plugin/lib/index.js',
-    'tavern-plugin/lib/client.js'
+    'tavern-plugin/lib/client.js',
   ]) {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
     await writeFile(path.join(root, rel), '{}');

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-const hash = value => createHash('sha256').update(value).digest('hex');
+const hash = (value) => createHash('sha256').update(value).digest('hex');
 export const PATCH_VERSION = 'native-loopback-network-v1';
 const BASELINE = '319cc46762af6ccb7ac74c9bab37ab8377be212dad9de4dba1f892b7e5b4d8a1';
 export function patchLoopbackConnection(input) {
@@ -10,7 +10,9 @@ export function patchLoopbackConnection(input) {
   // navigator.onLine describes an external network, not this process's loopback
   // carrier. Keep real WebSocket errors/backoff; never mutate navigator or force
   // a connection generation. Only the native host boot declaration opts in.
-  const after = before + `
+  const after =
+    before +
+    `
             // DSH_OHOS_NATIVE_LOOPBACK_NETWORK_V1
             if (typeof globalThis.__DSH_HARMONY_BOOT_ID__ === "string"
                 && typeof location !== "undefined" && isLoopbackHostname(location.hostname)) return () => {};

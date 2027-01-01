@@ -5,7 +5,13 @@ export async function tryLockExclusive(fd) {
   await new Promise((resolve, reject) => {
     fstat(fd, (error) => {
       if (!error) return resolve();
-      reject(Object.assign(new Error(`${error.code}: flock failed`), { code: error.code, errno: -error.errno, syscall: 'flock' }));
+      reject(
+        Object.assign(new Error(`${error.code}: flock failed`), {
+          code: error.code,
+          errno: -error.errno,
+          syscall: 'flock',
+        }),
+      );
     });
   });
 }

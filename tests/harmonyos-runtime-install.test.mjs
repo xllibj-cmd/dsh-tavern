@@ -30,9 +30,12 @@ async function createRuntimeTree(root) {
     files: 2,
     bytes: 10,
     treeSha256: hash.digest('hex'),
-    profile: { name: 'harmony-tavern', dataProfile: 'tavern-mobile', mobileCapabilities: 'harmonyos-basic' }
+    profile: { name: 'harmony-tavern', dataProfile: 'tavern-mobile', mobileCapabilities: 'harmonyos-basic' },
   };
-  await writeFile(path.join(root, 'runtime-manifest.json'), JSON.stringify(manifest, null, 2) + String.fromCharCode(10));
+  await writeFile(
+    path.join(root, 'runtime-manifest.json'),
+    JSON.stringify(manifest, null, 2) + String.fromCharCode(10),
+  );
   return manifest;
 }
 
@@ -46,7 +49,7 @@ test('runtime installer extracts a packaged runtime, verifies it, and reuses an 
     const result = await installer.installRuntime({
       payloadPath: path.join(payloadDirectory, 'runtime-payload.tar.gz'),
       manifestPath: path.join(payloadDirectory, 'runtime-payload.json'),
-      parentDirectory: root
+      parentDirectory: root,
     });
     assert.equal(result.reused, false);
     assert.equal(result.runtimeRoot, path.join(root, payload.runtimeDirectory));
@@ -57,7 +60,7 @@ test('runtime installer extracts a packaged runtime, verifies it, and reuses an 
     const reused = await installer.installRuntime({
       payloadPath: path.join(payloadDirectory, 'runtime-payload.tar.gz'),
       manifestPath: path.join(payloadDirectory, 'runtime-payload.json'),
-      parentDirectory: root
+      parentDirectory: root,
     });
     assert.equal(reused.reused, true);
     assert.equal(reused.runtimeRoot, result.runtimeRoot);
@@ -77,11 +80,14 @@ test('runtime installer rejects a corrupted archive without publishing a runtime
     const archive = await readFile(archivePath);
     archive[archive.length - 1] ^= 1;
     await writeFile(archivePath, archive);
-    await assert.rejects(installer.installRuntime({
-      payloadPath: archivePath,
-      manifestPath: path.join(payloadDirectory, 'runtime-payload.json'),
-      parentDirectory: root
-    }), /ARCHIVE_MISMATCH/);
+    await assert.rejects(
+      installer.installRuntime({
+        payloadPath: archivePath,
+        manifestPath: path.join(payloadDirectory, 'runtime-payload.json'),
+        parentDirectory: root,
+      }),
+      /ARCHIVE_MISMATCH/,
+    );
     assert.equal(existsSync(path.join(root, payload.runtimeDirectory)), false);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -113,12 +119,14 @@ test('runtime installer rejects path traversal before writing outside the stagin
     const payloadDirectory = path.join(root, 'payload');
     await mkdir(payloadDirectory, { recursive: true });
     const content = Buffer.from('x');
-    const archive = gzipSync(Buffer.concat([
-      tarHeader('../escape.txt', content.length),
-      content,
-      Buffer.alloc(512 - content.length),
-      Buffer.alloc(1024)
-    ]));
+    const archive = gzipSync(
+      Buffer.concat([
+        tarHeader('../escape.txt', content.length),
+        content,
+        Buffer.alloc(512 - content.length),
+        Buffer.alloc(1024),
+      ]),
+    );
     const archivePath = path.join(payloadDirectory, 'runtime-payload.tar.gz');
     await writeFile(archivePath, archive);
     const payloadManifest = {
@@ -128,13 +136,21 @@ test('runtime installer rejects path traversal before writing outside the stagin
       runtimeDirectory: 'dsh-tavern-runtime-v13-aaaaaaaa',
       dshVersion: '0.1.5-rc.2',
       tavernVersion: '2.7.0',
-      archive: { name: 'runtime-payload.tar.gz', format: 'ustar-gzip', sha256: createHash('sha256').update(archive).digest('hex'), bytes: archive.length },
+      archive: {
+        name: 'runtime-payload.tar.gz',
+        format: 'ustar-gzip',
+        sha256: createHash('sha256').update(archive).digest('hex'),
+        bytes: archive.length,
+      },
       runtime: { files: 1, bytes: 1, treeSha256: '0'.repeat(64) },
-      profile: { name: 'harmony-tavern', dataProfile: 'tavern-mobile', mobileCapabilities: 'harmonyos-basic' }
+      profile: { name: 'harmony-tavern', dataProfile: 'tavern-mobile', mobileCapabilities: 'harmonyos-basic' },
     };
     const manifestPath = path.join(payloadDirectory, 'runtime-payload.json');
     await writeFile(manifestPath, JSON.stringify(payloadManifest, null, 2) + String.fromCharCode(10));
-    await assert.rejects(installer.installRuntime({ payloadPath: archivePath, manifestPath, parentDirectory: root }), /INVALID_TAR_PATH/);
+    await assert.rejects(
+      installer.installRuntime({ payloadPath: archivePath, manifestPath, parentDirectory: root }),
+      /INVALID_TAR_PATH/,
+    );
     assert.equal(existsSync(path.join(root, 'escape.txt')), false);
     assert.equal(existsSync(path.join(root, payloadManifest.runtimeDirectory)), false);
   } finally {
@@ -145,30 +161,55 @@ test('runtime installer rejects path traversal before writing outside the stagin
 test('runtime selection cannot be committed without a transaction and authenticated receipt', async () => {
   const root = realpathSync(await mkdtemp(path.join(tmpdir(), 'dsh-runtime-receipt-')));
   try {
-    const hostRoot = path.join(root,'host');await mkdir(hostRoot);
-    assert.throws(() => installer.commitRuntimeSelection(hostRoot, {runtimeDirectory:'dsh-tavern-runtime-v13-aaaaaaaa',archive:{sha256:'a'.repeat(64)}}), /INSTALL_TRANSACTION_MISSING/);
-  } finally { await rm(root,{recursive:true,force:true}); }
+    const hostRoot = path.join(root, 'host');
+    await mkdir(hostRoot);
+    assert.throws(
+      () =>
+        installer.commitRuntimeSelection(hostRoot, {
+          runtimeDirectory: 'dsh-tavern-runtime-v13-aaaaaaaa',
+          archive: { sha256: 'a'.repeat(64) },
+        }),
+      /INSTALL_TRANSACTION_MISSING/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
-test('space checks and ENOSPC during extraction clean only owned staging, retaining old runtime and home', async t => {
-  const root=realpathSync(await mkdtemp(path.join(tmpdir(),'dsh-runtime-space-')));
-  t.after(()=>rm(root,{recursive:true,force:true}));
-  const source=path.join(root,'source'),payloadDirectory=path.join(root,'payload');await createRuntimeTree(source);
-  const payload=await packageRuntimePayload({source,destination:payloadDirectory,runtimeSequence:14});
-  for(const directory of ['dsh-tavern-runtime-v13-aaaaaaaa','dsh-home-harmony-v2']) {
-    await mkdir(path.join(root,directory));await writeFile(path.join(root,directory,'keep'),'unchanged');
+test('space checks and ENOSPC during extraction clean only owned staging, retaining old runtime and home', async (t) => {
+  const root = realpathSync(await mkdtemp(path.join(tmpdir(), 'dsh-runtime-space-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'source'),
+    payloadDirectory = path.join(root, 'payload');
+  await createRuntimeTree(source);
+  const payload = await packageRuntimePayload({ source, destination: payloadDirectory, runtimeSequence: 14 });
+  for (const directory of ['dsh-tavern-runtime-v13-aaaaaaaa', 'dsh-home-harmony-v2']) {
+    await mkdir(path.join(root, directory));
+    await writeFile(path.join(root, directory, 'keep'), 'unchanged');
   }
-  const fs=require('node:fs'),statfs=fs.statfsSync,write=fs.writeSync;
-  const options={payloadPath:path.join(payloadDirectory,'runtime-payload.tar.gz'),manifestPath:path.join(payloadDirectory,'runtime-payload.json'),parentDirectory:root};
+  const fs = require('node:fs'),
+    statfs = fs.statfsSync,
+    write = fs.writeSync;
+  const options = {
+    payloadPath: path.join(payloadDirectory, 'runtime-payload.tar.gz'),
+    manifestPath: path.join(payloadDirectory, 'runtime-payload.json'),
+    parentDirectory: root,
+  };
   try {
-    fs.statfsSync=()=>({bavail:0,bsize:4096});
-    await assert.rejects(installer.installRuntime(options),/RUNTIME_INSTALL_SPACE_INSUFFICIENT/);
-    fs.statfsSync=statfs;
-    fs.writeSync=()=>{throw Object.assign(Error('no space'),{code:'ENOSPC'});};
-    await assert.rejects(installer.installRuntime(options),{code:'ENOSPC'});
-  } finally {fs.statfsSync=statfs;fs.writeSync=write;}
-  const {readdir}=await import('node:fs/promises');
-  assert.ok(!(await readdir(root)).some(name=>name.startsWith('.runtime-install-')));
-  assert.equal(existsSync(path.join(root,payload.runtimeDirectory)),false);
-  for(const directory of ['dsh-tavern-runtime-v13-aaaaaaaa','dsh-home-harmony-v2']) assert.equal(await readFile(path.join(root,directory,'keep'),'utf8'),'unchanged');
+    fs.statfsSync = () => ({ bavail: 0, bsize: 4096 });
+    await assert.rejects(installer.installRuntime(options), /RUNTIME_INSTALL_SPACE_INSUFFICIENT/);
+    fs.statfsSync = statfs;
+    fs.writeSync = () => {
+      throw Object.assign(Error('no space'), { code: 'ENOSPC' });
+    };
+    await assert.rejects(installer.installRuntime(options), { code: 'ENOSPC' });
+  } finally {
+    fs.statfsSync = statfs;
+    fs.writeSync = write;
+  }
+  const { readdir } = await import('node:fs/promises');
+  assert.ok(!(await readdir(root)).some((name) => name.startsWith('.runtime-install-')));
+  assert.equal(existsSync(path.join(root, payload.runtimeDirectory)), false);
+  for (const directory of ['dsh-tavern-runtime-v13-aaaaaaaa', 'dsh-home-harmony-v2'])
+    assert.equal(await readFile(path.join(root, directory, 'keep'), 'utf8'), 'unchanged');
 });

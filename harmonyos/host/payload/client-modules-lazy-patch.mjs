@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 
 export const PATCH_VERSION = 'client-modules-lazy-map-v1';
 export const BASELINE_SHA256 = '4a44f8cf7b61a26a1e6d9c829f60b405d5a0e0886e5e148175164b1129006d18';
-const digest = value => createHash('sha256').update(value).digest('hex');
+const digest = (value) => createHash('sha256').update(value).digest('hex');
 
 // Preserve the eager implementation as the map oracle. The getter closes over
 // detached records so a late request for the previous graph cannot see HMR bytes.
@@ -37,12 +37,20 @@ export function patchClientModules(input) {
     code = code.replace(before, after);
   }
   replaceOnce('function buildCombo(records, revision) {', 'function buildComboEager(records, revision) {');
-  replaceOnce('/** Add initial-load scheduling metadata to a combo artifact. */', lazyCombo + '/** Add initial-load scheduling metadata to a combo artifact. */');
+  replaceOnce(
+    '/** Add initial-load scheduling metadata to a combo artifact. */',
+    lazyCombo + '/** Add initial-load scheduling metadata to a combo artifact. */',
+  );
   // Spreading the artifact would eagerly evaluate the getter. Keep its descriptor.
-  replaceOnce('\t\t...artifact,\n\t\tdescriptor:', '\t\turl: artifact.url,\n\t\trev: artifact.rev,\n\t\tentries: artifact.entries,\n\t\tscript: artifact.script,\n\t\tsourceMapUrl: artifact.sourceMapUrl,\n\t\tget sourceMap() { return artifact.sourceMap; },\n\t\tdescriptor:');
+  replaceOnce(
+    '\t\t...artifact,\n\t\tdescriptor:',
+    '\t\turl: artifact.url,\n\t\trev: artifact.rev,\n\t\tentries: artifact.entries,\n\t\tscript: artifact.script,\n\t\tsourceMapUrl: artifact.sourceMapUrl,\n\t\tget sourceMap() { return artifact.sourceMap; },\n\t\tdescriptor:',
+  );
   for (const table of ['batchResponses', 'responses']) {
-    replaceOnce(`${table}.set(artifact.sourceMapUrl, {\n\t\t\t\tbody: artifact.sourceMap,`,
-      `${table}.set(artifact.sourceMapUrl, {\n\t\t\t\tget body() { return artifact.sourceMap; },`);
+    replaceOnce(
+      `${table}.set(artifact.sourceMapUrl, {\n\t\t\t\tbody: artifact.sourceMap,`,
+      `${table}.set(artifact.sourceMapUrl, {\n\t\t\t\tget body() { return artifact.sourceMap; },`,
+    );
   }
   return { code, audit: { version: PATCH_VERSION, beforeSha256, afterSha256: digest(code) } };
 }

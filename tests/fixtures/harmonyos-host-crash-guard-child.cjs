@@ -10,17 +10,35 @@ const filesRoot = process.env.TEST_FILES_ROOT;
 const runtimeRoot = process.env.TEST_RUNTIME_ROOT;
 const scenario = process.env.TEST_SCENARIO || 'rejection';
 const crashPolicy = process.env.TEST_CRASH_POLICY || '';
-for (const key of Object.keys(process.env)) { if (key !== 'UV_USE_IO_URING') delete process.env[key]; }
+for (const key of Object.keys(process.env)) {
+  if (key !== 'UV_USE_IO_URING') delete process.env[key];
+}
 if (crashPolicy) process.env.DSH_HARMONY_CRASH_POLICY = crashPolicy;
 process.chdir('/');
 
-const boot = require(path.join(repo, 'harmonyos', 'host', 'entry', 'src', 'main', 'resources', 'rawfile', 'node-runtime', 'boot-server.cjs'));
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const boot = require(
+  path.join(
+    repo,
+    'harmonyos',
+    'host',
+    'entry',
+    'src',
+    'main',
+    'resources',
+    'rawfile',
+    'node-runtime',
+    'boot-server.cjs',
+  ),
+);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 (async () => {
   const hostRoot = path.join(filesRoot, 'host-' + scenario);
   fs.mkdirSync(hostRoot, { recursive: true });
-  fs.writeFileSync(path.join(hostRoot, 'launch.json'), JSON.stringify({ deviceType: 'phone', coldStartId: 'crash-guard-' + scenario }));
+  fs.writeFileSync(
+    path.join(hostRoot, 'launch.json'),
+    JSON.stringify({ deviceType: 'phone', coldStartId: 'crash-guard-' + scenario }),
+  );
   const statusPath = path.join(hostRoot, 'node-status.json');
   const { stop } = await boot.startHost({ root: hostRoot, statusPath, runtimeRoot, port: 9237, deviceType: 'phone' });
   await sleep(1500);
@@ -28,9 +46,14 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     Promise.reject(new Error('probe-rejection'));
     await sleep(2500);
   } else {
-    setTimeout(() => { throw new Error('probe-uncaught'); }, 100);
+    setTimeout(() => {
+      throw new Error('probe-uncaught');
+    }, 100);
     await sleep(3000);
   }
   await stop();
   process.stdout.write(JSON.stringify({ scenario, stillAlive: true }) + '\n');
-})().catch(error => { process.stderr.write('[crash-guard] FATAL ' + String(error && error.stack || error) + '\n'); process.exitCode = 1; });
+})().catch((error) => {
+  process.stderr.write('[crash-guard] FATAL ' + String((error && error.stack) || error) + '\n');
+  process.exitCode = 1;
+});

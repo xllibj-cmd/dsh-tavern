@@ -41,11 +41,27 @@ export class SharpPipeline {
     return this;
   }
 
-  webp(options = {}) { this.outputFormat = 'webp'; this.outputOptions = options; return this; }
-  jpeg(options = {}) { this.outputFormat = 'jpeg'; this.outputOptions = options; return this; }
-  png(options = {}) { this.outputFormat = 'png'; this.outputOptions = options; return this; }
-  ensureAlpha() { return this; }
-  raw() { return this; }
+  webp(options = {}) {
+    this.outputFormat = 'webp';
+    this.outputOptions = options;
+    return this;
+  }
+  jpeg(options = {}) {
+    this.outputFormat = 'jpeg';
+    this.outputOptions = options;
+    return this;
+  }
+  png(options = {}) {
+    this.outputFormat = 'png';
+    this.outputOptions = options;
+    return this;
+  }
+  ensureAlpha() {
+    return this;
+  }
+  raw() {
+    return this;
+  }
 
   clone() {
     const copy = new SharpPipeline(this.data, { ...this.options });

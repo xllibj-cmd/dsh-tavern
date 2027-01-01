@@ -14,7 +14,7 @@ const allowedPayloadEntries = new Set([
   'resources/resfile/runtime-payload/runtime-payload.json',
   'resources/resfile/runtime-payload/runtime-payload.tar.gz',
   'resources/rawfile/runtime-payload/runtime-payload.json',
-  'resources/rawfile/runtime-payload/runtime-payload.tar.gz'
+  'resources/rawfile/runtime-payload/runtime-payload.tar.gz',
 ]);
 
 function failure(code, entry = '') {
@@ -24,15 +24,19 @@ function failure(code, entry = '') {
 async function sourceInventory(directory = sourceRoot, parent = '') {
   const entries = [];
   for (const name of await readdir(directory)) {
-    const absolute = path.join(directory, name), relative = parent + name;
+    const absolute = path.join(directory, name),
+      relative = parent + name;
     const info = await lstat(absolute);
     if (info.isSymbolicLink()) throw failure('HOST_ARTIFACT_SOURCE_UNSAFE', relative);
-    if (info.isDirectory()) entries.push(...await sourceInventory(absolute, relative + '/'));
+    if (info.isDirectory()) entries.push(...(await sourceInventory(absolute, relative + '/')));
     else {
       if (!info.isFile()) throw failure('HOST_ARTIFACT_SOURCE_UNSAFE', relative);
       const hash = createHash('sha256');
       let bytes = 0;
-      for await (const chunk of createReadStream(absolute)) { hash.update(chunk); bytes += chunk.length; }
+      for await (const chunk of createReadStream(absolute)) {
+        hash.update(chunk);
+        bytes += chunk.length;
+      }
       if (bytes !== info.size) throw failure('HOST_ARTIFACT_SOURCE_LENGTH_MISMATCH', relative);
       if (bytes === 0) throw failure('HOST_ARTIFACT_SOURCE_EMPTY', relative);
       entries.push({ path: relative, bytes, sha256: hash.digest('hex') });
@@ -66,7 +70,10 @@ function locateCentralDirectory(fd, fileSize) {
   for (let i = tailSize - 22; i >= 0; i--) {
     if (tail.readUInt32LE(i) === 0x06054b50) {
       const commentLen = tail.readUInt16LE(i + 20);
-      if (i + 22 + commentLen === tailSize) { eocdPos = i; break; }
+      if (i + 22 + commentLen === tailSize) {
+        eocdPos = i;
+        break;
+      }
     }
   }
   if (eocdPos < 0) throw failure('HOST_ARTIFACT_INVALID_ZIP');
@@ -170,8 +177,12 @@ function inspectHapZip(filename, limits) {
       }
 
       const isDir = name.endsWith('/');
-      const isSymlink = (((externalAttr >>> 16) & 0o170000) === 0o120000);
-      if ((name.startsWith(rawfilePayloadPrefix) || name.startsWith(resfilePayloadPrefix)) && !isDir && !allowedPayloadEntries.has(name)) {
+      const isSymlink = ((externalAttr >>> 16) & 0o170000) === 0o120000;
+      if (
+        (name.startsWith(rawfilePayloadPrefix) || name.startsWith(resfilePayloadPrefix)) &&
+        !isDir &&
+        !allowedPayloadEntries.has(name)
+      ) {
         throw failure('HOST_ARTIFACT_UNDECLARED_PAYLOAD', name);
       }
       if (name === prefix.slice(0, -1)) {
@@ -182,12 +193,17 @@ function inspectHapZip(filename, limits) {
       if (isDir) {
         if (uncompressedSize !== 0 || isSymlink) throw failure('HOST_ARTIFACT_UNSAFE_PATH');
         const directory = relative.replace(/\/+$/, '');
-        if (directory && !limitKeys.some(p => p.startsWith(directory + '/'))) {
+        if (directory && !limitKeys.some((p) => p.startsWith(directory + '/'))) {
           throw failure('HOST_ARTIFACT_EXTRA', relative);
         }
         continue;
       }
-      if (!relative || relative.includes('\\') || relative.split('/').some(p => p === '' || p === '.' || p === '..') || /[\x00-\x1f]/.test(relative)) {
+      if (
+        !relative ||
+        relative.includes('\\') ||
+        relative.split('/').some((p) => p === '' || p === '.' || p === '..') ||
+        /[\x00-\x1f]/.test(relative)
+      ) {
         throw failure('HOST_ARTIFACT_UNSAFE_PATH');
       }
       if (seen.has(relative)) throw failure('HOST_ARTIFACT_DUPLICATE', relative);
@@ -222,7 +238,7 @@ function inspectHapZip(filename, limits) {
         readOffset += size;
         remaining -= size;
       }
-      if ((actualCrc >>> 0) !== (expectedCrc >>> 0)) throw failure('HOST_ARTIFACT_INVALID_ZIP');
+      if (actualCrc >>> 0 !== expectedCrc >>> 0) throw failure('HOST_ARTIFACT_INVALID_ZIP');
       result.push({ path: relative, bytes: uncompressedSize, sha256: hash.digest('hex') });
     }
     return result;
@@ -236,24 +252,36 @@ export async function verifyHostArtifact(hap) {
   const filename = path.resolve(hap);
   const expected = await sourceInventory();
   if (!expected.length) throw failure('HOST_ARTIFACT_SOURCE_EMPTY');
-  const limits = Object.fromEntries(expected.map(entry => [entry.path, entry.bytes]));
+  const limits = Object.fromEntries(expected.map((entry) => [entry.path, entry.bytes]));
   const entries = inspectHapZip(filename, limits);
-  const actual = new Map(entries.map(entry => [entry.path, entry]));
+  const actual = new Map(entries.map((entry) => [entry.path, entry]));
   for (const entry of expected) {
     const found = actual.get(entry.path);
     if (!found) throw failure('HOST_ARTIFACT_MISSING', entry.path);
     if (found.bytes !== entry.bytes) throw failure('HOST_ARTIFACT_LENGTH_MISMATCH', entry.path);
     if (found.sha256 !== entry.sha256) throw failure('HOST_ARTIFACT_HASH_MISMATCH', entry.path);
   }
-  return { schema: 1, status: 'passed', hap: filename, files: expected.length,
-    bytes: expected.reduce((sum, entry) => sum + entry.bytes, 0), entries: expected };
+  return {
+    schema: 1,
+    status: 'passed',
+    hap: filename,
+    files: expected.length,
+    bytes: expected.reduce((sum, entry) => sum + entry.bytes, 0),
+    entries: expected,
+  };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv.length !== 3) {
-    console.error('Usage: node verify-host-artifact.mjs HAP'); process.exitCode = 1;
+    console.error('Usage: node verify-host-artifact.mjs HAP');
+    process.exitCode = 1;
   } else {
-    verifyHostArtifact(process.argv[2]).then(report => console.log(JSON.stringify(report, null, 2)),
-      error => { console.error(error.message); process.exitCode = 1; });
+    verifyHostArtifact(process.argv[2]).then(
+      (report) => console.log(JSON.stringify(report, null, 2)),
+      (error) => {
+        console.error(error.message);
+        process.exitCode = 1;
+      },
+    );
   }
 }

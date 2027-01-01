@@ -7,7 +7,19 @@
  * DSH version, lock digest, file count, and applied shims in runtime-manifest.json.
  */
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -29,17 +41,26 @@ const connectionPath = 'node_modules/@deepseek-ai/dsh-client-connection/lib/clie
 function canonicalPath(input) {
   if (existsSync(input)) return realpathSync(input);
   const parent = dirname(input);
-  return parent === input ? input : join(canonicalPath(parent), input.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
+  return parent === input
+    ? input
+    : join(canonicalPath(parent), input.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
 }
 function overlaps(a, b) {
   return a === b || a.startsWith(b + sep) || b.startsWith(a + sep);
 }
 if (lazyMaps) {
-  const protectedRoots = [source, join(repository, 'output/harmonyos-toolchain/dsh-runtime'),
-    join(repository, 'output/harmonyos-toolchain/dsh-runtime-device')].map(canonicalPath);
+  const protectedRoots = [
+    source,
+    join(repository, 'output/harmonyos-toolchain/dsh-runtime'),
+    join(repository, 'output/harmonyos-toolchain/dsh-runtime-device'),
+  ].map(canonicalPath);
   const candidate = canonicalPath(destination);
-  if (!optionValue('--destination') || existsSync(destination) || existsSync(destination + '.staging')
-      || protectedRoots.some(root => overlaps(candidate, root))) {
+  if (
+    !optionValue('--destination') ||
+    existsSync(destination) ||
+    existsSync(destination + '.staging') ||
+    protectedRoots.some((root) => overlaps(candidate, root))
+  ) {
     throw new Error('Lazy maps require an explicit, new, non-overlapping candidate destination');
   }
   // Reject linked patch inputs rather than trusting cp's platform-dependent
@@ -56,7 +77,9 @@ if (lazyMaps) {
   clientModulesPatch = patchClientModules(readFileSync(join(source, clientModulesPath), 'utf8'));
   patches.push({ path: clientModulesPath, ...clientModulesPatch.audit });
   if (loopbackNetwork) {
-    const { patchLoopbackConnection } = await import(pathToFileURL(join(host, 'payload/loopback-connection-patch.mjs')));
+    const { patchLoopbackConnection } = await import(
+      pathToFileURL(join(host, 'payload/loopback-connection-patch.mjs'))
+    );
     connectionPatch = patchLoopbackConnection(readFileSync(join(source, connectionPath), 'utf8'));
     patches.push({ path: connectionPath, ...connectionPatch.audit });
   }
@@ -71,7 +94,9 @@ if (!existsSync(join(source, 'node_modules/@deepseek-ai/dsh/package.json'))) {
   throw new Error('DSH runtime source is missing the pinned @deepseek-ai/dsh package');
 }
 const dshVersion = JSON.parse(readFileSync(join(source, 'node_modules/@deepseek-ai/dsh/package.json'), 'utf8')).version;
-const adaptedVersion = JSON.parse(readFileSync(join(repository, 'config/dsh-compatibility.json'), 'utf8')).adaptedDshVersion;
+const adaptedVersion = JSON.parse(
+  readFileSync(join(repository, 'config/dsh-compatibility.json'), 'utf8'),
+).adaptedDshVersion;
 if (dshVersion !== adaptedVersion) {
   throw new Error(`Runtime DSH ${dshVersion} does not match adapted version ${adaptedVersion}`);
 }
@@ -83,7 +108,8 @@ cpSync(source, staging, { recursive: true, verbatimSymlinks: false, dereference:
 
 if (clientModulesPatch) {
   const target = join(staging, clientModulesPath);
-  if (!realpathSync(target).startsWith(realpathSync(staging) + sep)) throw new Error('Candidate patch target escapes staging');
+  if (!realpathSync(target).startsWith(realpathSync(staging) + sep))
+    throw new Error('Candidate patch target escapes staging');
   // Check the copied bytes too; a source change during copy cannot bypass the guard.
   const copiedDigest = createHash('sha256').update(readFileSync(target)).digest('hex');
   if (copiedDigest !== clientModulesPatch.audit.beforeSha256) {
@@ -95,7 +121,8 @@ if (clientModulesPatch) {
 
 if (connectionPatch) {
   const target = join(staging, connectionPath);
-  if (!realpathSync(target).startsWith(realpathSync(staging) + sep)) throw new Error('Candidate patch target escapes staging');
+  if (!realpathSync(target).startsWith(realpathSync(staging) + sep))
+    throw new Error('Candidate patch target escapes staging');
   if (createHash('sha256').update(readFileSync(target)).digest('hex') !== connectionPatch.audit.beforeSha256) {
     rmSync(staging, { recursive: true, force: true });
     throw new Error('Client connection changed during staging');
@@ -106,11 +133,7 @@ if (connectionPatch) {
 const nodeModules = join(staging, 'node_modules');
 // Phone candidates never run CLI tools or publish development-machine links.
 if (lazyMaps) rmSync(join(nodeModules, '.bin'), { recursive: true, force: true });
-const prunedDirectories = [
-  'node-pty',
-  '@img',
-  'sharp.upstream'
-];
+const prunedDirectories = ['node-pty', '@img', 'sharp.upstream'];
 for (const entry of prunedDirectories) rmSync(join(nodeModules, entry), { recursive: true, force: true });
 for (const scope of ['@koromix', '@vscode']) {
   const root = join(nodeModules, scope);
@@ -141,7 +164,8 @@ if (!existsSync(flockDestination)) throw new Error('node-addon-system flock entr
 writeFileSync(flockDestination, readFileSync(join(host, 'payload/shims/node-addon-system-flock.js'), 'utf8'));
 
 const flockMarker = 'DSH_OHOS_FLOCK_STUB';
-if (!readFileSync(flockDestination, 'utf8').includes(flockMarker)) throw new Error('flock shim marker missing after replacement');
+if (!readFileSync(flockDestination, 'utf8').includes(flockMarker))
+  throw new Error('flock shim marker missing after replacement');
 const sharpManifest = JSON.parse(readFileSync(join(nodeModules, 'sharp/package.json'), 'utf8'));
 if (sharpManifest.dshTavern?.shim !== 'sharp-header-only') throw new Error('sharp shim manifest missing');
 
@@ -174,7 +198,7 @@ const manifest = {
   bytes,
   shims: ['sharp-header-only', 'node-addon-system-flock-single-process'],
   pruned: ['node-pty', 'platform-koffi', 'ripgrep', 'platform-node-addons', 'dsh-win32-process'],
-  preparedAt: new Date().toISOString()
+  preparedAt: new Date().toISOString(),
 };
 writeFileSync(join(staging, 'runtime-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 if (!lazyMaps) rmSync(destination, { recursive: true, force: true });

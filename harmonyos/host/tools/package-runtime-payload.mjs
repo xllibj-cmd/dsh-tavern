@@ -11,7 +11,17 @@ import { createGzip } from 'node:zlib';
 import { createWriteStream, realpathSync, openSync, readSync, fstatSync, closeSync, constants } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { Readable } from 'node:stream';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import path from 'node:path';
@@ -20,12 +30,9 @@ import { DAILY_RUNTIME_SOURCE } from './prepare-daily-runtime.mjs';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const defaultSource = DAILY_RUNTIME_SOURCE;
-const defaultDestination = path.join(
-  repository,
-  'harmonyos/host/entry/src/main/resources/resfile/runtime-payload'
-);
+const defaultDestination = path.join(repository, 'harmonyos/host/entry/src/main/resources/resfile/runtime-payload');
 
-const digest = value => createHash('sha256').update(value).digest('hex');
+const digest = (value) => createHash('sha256').update(value).digest('hex');
 const octal = (value, width) => value.toString(8).padStart(width, '0') + '\0';
 
 function contains(parent, child) {
@@ -52,18 +59,36 @@ function assertRepositoryMirror(source, relative, repositoryRelative, options = 
   const runtimeRoot = path.join(source, relative);
   const repositoryRoot = path.join(repository, repositoryRelative);
   for (const root of [runtimeRoot, repositoryRoot]) {
-    if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error('RUNTIME_SOURCE_DRIFT: missing mirror ' + root);
+    if (!existsSync(root) || !statSync(root).isDirectory())
+      throw new Error('RUNTIME_SOURCE_DRIFT: missing mirror ' + root);
   }
-  const forbidden = new Set(['.git', '.bin', '.pnpm', '.DS_Store', '.env', '.npmrc', '.yarnrc', '.yarnrc.yml', 'coverage', 'tests', 'test']);
+  const forbidden = new Set([
+    '.git',
+    '.bin',
+    '.pnpm',
+    '.DS_Store',
+    '.env',
+    '.npmrc',
+    '.yarnrc',
+    '.yarnrc.yml',
+    'coverage',
+    'tests',
+    'test',
+  ]);
   function collect(root) {
     const files = new Map();
     function walk(directory) {
-      for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      )) {
         if (forbidden.has(entry.name)) continue;
         if (options.omitModules && entry.isDirectory() && entry.name === 'node_modules') continue;
         const filename = path.join(directory, entry.name);
         if (entry.isSymbolicLink()) throw new Error('RUNTIME_SOURCE_DRIFT: link in ' + filename);
-        if (entry.isDirectory()) { walk(filename); continue; }
+        if (entry.isDirectory()) {
+          walk(filename);
+          continue;
+        }
         if (!entry.isFile()) throw new Error('RUNTIME_SOURCE_DRIFT: special file ' + filename);
         files.set(path.relative(root, filename).split(path.sep).join('/'), digest(readFileSync(filename)));
       }
@@ -86,7 +111,13 @@ export function assertRuntimeMatchesRepository(source) {
   for (const name of ['lib', 'prompts']) {
     assertRepositoryMirror(source, `${aggregate}/tavern-plugin/${name}`, `tavern-plugin/${name}`);
   }
-  for (const name of ['dsh-tavern-remote', 'dsh-better-sidebar', 'dsh-dream-skin', 'dsh-image-gen', 'dsh-tavern-card-memory']) {
+  for (const name of [
+    'dsh-tavern-remote',
+    'dsh-better-sidebar',
+    'dsh-dream-skin',
+    'dsh-image-gen',
+    'dsh-tavern-card-memory',
+  ]) {
     assertRepositoryMirror(source, `${aggregate}/tavern-plugin/packages/${name}`, `tavern-plugin/packages/${name}`);
   }
   assertRepositoryMirror(source, 'node_modules/dsh-web-mobile', 'node_modules/dsh-web-mobile', { omitModules: true });
@@ -98,9 +129,12 @@ export function assertRuntimeMatchesRepository(source) {
     [`${aggregate}/LICENSE`, 'LICENSE'],
     [`${aggregate}/config/dsh-compatibility.json`, 'config/dsh-compatibility.json'],
     [`${aggregate}/config/plugin-web.patch.yml`, 'config/plugin-web.patch.yml'],
-    [`${aggregate}/config/plugin-web.LICENSE`, 'config/plugin-web.LICENSE']
+    [`${aggregate}/config/plugin-web.LICENSE`, 'config/plugin-web.LICENSE'],
   ]) {
-    if (digest(readFileSync(path.join(source, runtimeFile))) !== digest(readFileSync(path.join(repository, repositoryFile)))) {
+    if (
+      digest(readFileSync(path.join(source, runtimeFile))) !==
+      digest(readFileSync(path.join(repository, repositoryFile)))
+    ) {
       throw new Error('RUNTIME_SOURCE_DRIFT: ' + runtimeFile);
     }
   }
@@ -133,11 +167,23 @@ function assertNotSecret(relative) {
   const name = parts.at(-1);
   // Exact operational names/extensions, never broad 'key'/'profile' substring
   // matching: packages such as object-keys and keys.js are public code.
-  if (parts.some(part => ['.ssh', '.aws', '.gnupg', '.git'].includes(part))
-      || ['data', 'profiles', 'signing'].includes(parts[0])
-      || /^\.env(?:\.|$)/.test(name)
-      || ['.npmrc', '.yarnrc', '.yarnrc.yml', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'signing-config.json', 'signingconfig.json', 'credentials.json'].includes(name)
-      || /\.(p12|pfx|p7b|jks|keystore|mobileprovision|provisionprofile)$/.test(name)) {
+  if (
+    parts.some((part) => ['.ssh', '.aws', '.gnupg', '.git'].includes(part)) ||
+    ['data', 'profiles', 'signing'].includes(parts[0]) ||
+    /^\.env(?:\.|$)/.test(name) ||
+    [
+      '.npmrc',
+      '.yarnrc',
+      '.yarnrc.yml',
+      'id_rsa',
+      'id_ed25519',
+      'id_ecdsa',
+      'signing-config.json',
+      'signingconfig.json',
+      'credentials.json',
+    ].includes(name) ||
+    /\.(p12|pfx|p7b|jks|keystore|mobileprovision|provisionprofile)$/.test(name)
+  ) {
     throw new Error('Runtime payload secret/private file is forbidden: ' + relative);
   }
 }
@@ -160,7 +206,8 @@ function collectEntries(root, inventory, directory = root, entries = [], totals 
     }
     if (relative !== 'runtime-manifest.json') {
       totals.files++;
-      if (totals.files > inventory.files || info.size > inventory.bytes - totals.bytes) throw new Error('Runtime inventory exceeds staged manifest');
+      if (totals.files > inventory.files || info.size > inventory.bytes - totals.bytes)
+        throw new Error('Runtime inventory exceeds staged manifest');
       totals.bytes += info.size;
     }
     entries.push({ relative, absolute, isDirectory: false, size: info.size, info });
@@ -214,12 +261,14 @@ export async function packageRuntimePayload(options = {}) {
   const runtimeSequence = Number.isInteger(options.runtimeSequence) ? options.runtimeSequence : 15;
   assertPublicName(archiveName);
   assertPublicName(manifestName);
-  if (archiveName === manifestName || archiveName + '.tmp' === manifestName || manifestName + '.tmp' === archiveName) throw new Error('Conflicting payload output names');
+  if (archiveName === manifestName || archiveName + '.tmp' === manifestName || manifestName + '.tmp' === archiveName)
+    throw new Error('Conflicting payload output names');
   // Inspect raw components before path.resolve can hide a link followed by '..'.
-  const absoluteInput = value => path.isAbsolute(value) ? value : process.cwd() + path.sep + value;
+  const absoluteInput = (value) => (path.isAbsolute(value) ? value : process.cwd() + path.sep + value);
   assertCanonicalPath(absoluteInput(options.source || defaultSource));
   assertCanonicalPath(absoluteInput(options.destination || defaultDestination), true);
-  if (!existsSync(source) || !statSync(source).isDirectory()) throw new Error('Runtime payload source is missing: ' + source);
+  if (!existsSync(source) || !statSync(source).isDirectory())
+    throw new Error('Runtime payload source is missing: ' + source);
   assertNoOverlap(source, destination);
 
   const runtimeManifestPath = path.join(source, 'runtime-manifest.json');
@@ -228,17 +277,26 @@ export async function packageRuntimePayload(options = {}) {
   if (!existsSync(runtimeManifestPath)) throw new Error('Runtime manifest is missing: ' + runtimeManifestPath);
   const manifestContent = readFileSync(runtimeManifestPath);
   const runtimeManifest = JSON.parse(manifestContent);
-  if (!Number.isSafeInteger(runtimeManifest.files) || runtimeManifest.files < 1
-      || !Number.isSafeInteger(runtimeManifest.bytes) || runtimeManifest.bytes < 0
-      || !/^[a-f0-9]{64}$/.test(runtimeManifest.treeSha256 || '')) throw new Error('Invalid runtime inventory');
+  if (
+    !Number.isSafeInteger(runtimeManifest.files) ||
+    runtimeManifest.files < 1 ||
+    !Number.isSafeInteger(runtimeManifest.bytes) ||
+    runtimeManifest.bytes < 0 ||
+    !/^[a-f0-9]{64}$/.test(runtimeManifest.treeSha256 || '')
+  )
+    throw new Error('Invalid runtime inventory');
   if (runtimeManifest.refresh?.strategy === 'repository-owned-code-refresh-v1') {
     assertRuntimeMatchesRepository(source);
   }
   const entries = collectEntries(source, runtimeManifest);
-  const files = entries.filter(entry => !entry.isDirectory && entry.relative !== 'runtime-manifest.json');
+  const files = entries.filter((entry) => !entry.isDirectory && entry.relative !== 'runtime-manifest.json');
   if (files.length === 0) throw new Error('Runtime payload is empty');
 
-  const sourceRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repository, encoding: 'utf8', timeout: 10000 }).trim();
+  const sourceRevision = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: repository,
+    encoding: 'utf8',
+    timeout: 10000,
+  }).trim();
   mkdirSync(destination, { recursive: true });
   const archivePath = path.join(destination, archiveName);
   const manifestPath = path.join(destination, manifestName);
@@ -246,8 +304,11 @@ export async function packageRuntimePayload(options = {}) {
   for (const filename of [archivePath, manifestPath, temporaryArchive, manifestPath + '.tmp']) {
     try {
       const info = lstatSync(filename);
-      if (info.isSymbolicLink() || !info.isFile()) throw new Error('Runtime payload output symlink/special file: ' + filename);
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (info.isSymbolicLink() || !info.isFile())
+        throw new Error('Runtime payload output symlink/special file: ' + filename);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
   rmSync(temporaryArchive, { force: true });
 
@@ -259,7 +320,7 @@ export async function packageRuntimePayload(options = {}) {
     transform(chunk, encoding, callback) {
       archiveHash.update(chunk);
       callback(null, chunk);
-    }
+    },
   });
   // Readable.from + pipeline propagate backpressure and destroy every stream on
   // either producer or destination failure. No orphaned drain/error promises.
@@ -268,16 +329,29 @@ export async function packageRuntimePayload(options = {}) {
       yield tarHeader(entry.relative, entry.size, entry.isDirectory);
       if (entry.isDirectory) continue;
       const current = lstatSync(entry.absolute);
-      if (current.isSymbolicLink() || !current.isFile() || current.ino !== entry.info.ino || current.dev !== entry.info.dev) {
+      if (
+        current.isSymbolicLink() ||
+        !current.isFile() ||
+        current.ino !== entry.info.ino ||
+        current.dev !== entry.info.dev
+      ) {
         throw new Error('Runtime payload file changed while packaging: ' + entry.relative);
       }
-      const fd = openSync(entry.absolute, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+      const fd = openSync(
+        entry.absolute,
+        constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0),
+      );
       let total = 0;
       const isManifest = entry.relative === 'runtime-manifest.json';
       const fileHash = isManifest ? createHash('sha256') : treeHash;
       try {
         const opened = fstatSync(fd);
-        if (!opened.isFile() || opened.ino !== current.ino || opened.dev !== current.dev || opened.size !== entry.size) {
+        if (
+          !opened.isFile() ||
+          opened.ino !== current.ino ||
+          opened.dev !== current.dev ||
+          opened.size !== entry.size
+        ) {
           throw new Error('Runtime payload file changed while packaging: ' + entry.relative);
         }
         if (!isManifest) fileHash.update(entry.relative + '\0');
@@ -294,15 +368,25 @@ export async function packageRuntimePayload(options = {}) {
           if (!isManifest) bytes += count;
           yield content;
         }
-        const after = fstatSync(fd), named = lstatSync(entry.absolute);
-        if (total !== entry.size || after.size !== entry.size || after.mtimeMs !== entry.info.mtimeMs
-            || after.ctimeMs !== entry.info.ctimeMs || named.isSymbolicLink()
-            || named.ino !== current.ino || named.dev !== current.dev) {
+        const after = fstatSync(fd),
+          named = lstatSync(entry.absolute);
+        if (
+          total !== entry.size ||
+          after.size !== entry.size ||
+          after.mtimeMs !== entry.info.mtimeMs ||
+          after.ctimeMs !== entry.info.ctimeMs ||
+          named.isSymbolicLink() ||
+          named.ino !== current.ino ||
+          named.dev !== current.dev
+        ) {
           throw new Error('Runtime payload file changed while packaging: ' + entry.relative);
         }
-        if (isManifest && fileHash.digest('hex') !== digest(manifestContent)) throw new Error('Runtime manifest changed while packaging');
-      } finally { closeSync(fd); }
-      const padding = (512 - entry.size % 512) % 512;
+        if (isManifest && fileHash.digest('hex') !== digest(manifestContent))
+          throw new Error('Runtime manifest changed while packaging');
+      } finally {
+        closeSync(fd);
+      }
+      const padding = (512 - (entry.size % 512)) % 512;
       if (padding) yield Buffer.alloc(padding);
     }
     yield Buffer.alloc(1024);
@@ -330,7 +414,9 @@ export async function packageRuntimePayload(options = {}) {
     schema: 1,
     hostCompatibility: runtimeManifest.dshVersion === '0.2.2-rc.5' ? 'harmony-v36-v1' : 'harmony-basic-v1',
     sourceRevision,
-    ...(runtimeManifest.cliRuntimeLockSha256 === undefined ? {} : { cliRuntimeLockSha256: runtimeManifest.cliRuntimeLockSha256 }),
+    ...(runtimeManifest.cliRuntimeLockSha256 === undefined
+      ? {}
+      : { cliRuntimeLockSha256: runtimeManifest.cliRuntimeLockSha256 }),
     ...(runtimeManifest.tavernLockSha256 === undefined ? {} : { tavernLockSha256: runtimeManifest.tavernLockSha256 }),
     kind: 'harmony-tavern-runtime-payload',
     runtimeSequence,
@@ -369,13 +455,20 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         options.runtimeSequence = value;
         continue;
       }
-      if (!['--source', '--destination', '--archive-name', '--manifest-name'].includes(name) || !process.argv[index + 1]) {
-        throw new Error('Usage: package-runtime-payload.mjs [--source PATH] [--destination DIR] [--runtime-sequence N]');
+      if (
+        !['--source', '--destination', '--archive-name', '--manifest-name'].includes(name) ||
+        !process.argv[index + 1]
+      ) {
+        throw new Error(
+          'Usage: package-runtime-payload.mjs [--source PATH] [--destination DIR] [--runtime-sequence N]',
+        );
       }
       options[name.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = process.argv[++index];
     }
     const manifest = await packageRuntimePayload(options);
-    console.log(`Packaged runtime ${manifest.runtimeDirectory}: ${manifest.runtime.files} files, archive sha256=${manifest.archive.sha256}`);
+    console.log(
+      `Packaged runtime ${manifest.runtimeDirectory}: ${manifest.runtime.files} files, archive sha256=${manifest.archive.sha256}`,
+    );
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
