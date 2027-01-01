@@ -46,10 +46,12 @@ async function checkUndici() {
     const port = server.address().port;
     const base = 'http://127.0.0.1:' + port;
     const profileDir = join(sandbox, 'home', 'profiles', 'tavern');
-    const installAnchor = join(sandbox, 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
-    mkdirSync(join(sandbox, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true });
+    // The runtime anchor lives outside <home>'s ancestor chain (on device the runtime tree and
+    // DSH_HOME are siblings), so only the hook's fallback can resolve bare imports from it.
+    const installAnchor = join(sandbox, 'runtime', 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
+    mkdirSync(join(sandbox, 'runtime', 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true });
     writeFileSync(installAnchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-rc.5' }));
-    const hooks = boot.installProfileModuleResolution(profileDir, installAnchor, null, new Map());
+    const hooks = boot.installProfileModuleResolution(profileDir, installAnchor, null, new Map(), null, join(sandbox, 'home', 'profile-data', 'tavern', 'data'));
     try {
       const shimPath = join(runtimeDir, 'jitless', 'undici-shim.cjs');
       const resolved = createRequire(join(profileDir, 'anchor.cjs')).resolve('undici');
@@ -72,13 +74,29 @@ async function checkUndici() {
       cjs.setGlobalDispatcher(agent);
       const globalSwapped = cjs.getGlobalDispatcher() === agent && typeof previous.close === 'function';
       cjs.setGlobalDispatcher(previous);
+
+      // Tavern user plugins sit under <DSH_HOME>/profile-data/tavern/data/plugins (not profiles/):
+      // their bare imports must fall back to the runtime anchor as well.
+      const pluginDir = join(sandbox, 'home', 'profile-data', 'tavern', 'data', 'plugins', 'probe');
+      const runtimeModules = join(sandbox, 'runtime', 'node_modules');
+      mkdirSync(join(runtimeModules, 'probe-peer'), { recursive: true });
+      writeFileSync(join(runtimeModules, 'probe-peer', 'package.json'), JSON.stringify({ name: 'probe-peer', type: 'module', main: 'index.js' }));
+      writeFileSync(join(runtimeModules, 'probe-peer', 'index.js'), 'export const marker = "profile-data-fallback";');
+      mkdirSync(pluginDir, { recursive: true });
+      writeFileSync(join(pluginDir, 'entry.mjs'), 'import { marker } from "probe-peer"; export { marker };');
+      let profileDataFallback;
+      try { ({ marker: profileDataFallback } = await import(pathToFileURL(join(pluginDir, 'entry.mjs')).href)); }
+      catch (error) { profileDataFallback = 'ERR:' + (error && error.code); }
       report.undici = {
         resolvedIsShim: resolved === shimPath,
         sameFetch: esm.fetch === cjs.fetch,
-        kinds: ['Agent', 'Pool', 'Client', 'ProxyAgent', 'EnvHttpProxyAgent', 'Dispatcher'].every(name => typeof cjs[name] === 'function'),
+        kinds: ['Agent', 'Pool', 'Client', 'ProxyAgent', 'EnvHttpProxyAgent', 'Dispatcher', 'request'].every(name => typeof cjs[name] === 'function'),
+        // ESM importers must see the same named exports (cjs-module-lexer drops the whole
+        // object when one property value is a conditional expression).
+        esmNamed: ['Agent', 'ProxyAgent', 'request', 'Headers'].every(name => typeof esm[name] === 'function'),
         direct, viaCjs, viaEsm,
         lookupWired: agent.connect.lookup === lookup,
-        lookups, pinned, globalSwapped
+        lookups, pinned, globalSwapped, profileDataFallback
       };
     } finally { hooks.deregister(); }
   } finally {

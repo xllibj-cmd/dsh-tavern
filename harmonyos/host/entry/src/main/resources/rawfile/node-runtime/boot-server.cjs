@@ -649,12 +649,15 @@ function isRelativeSpecifier(specifier) {
   return specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../');
 }
 
-function installProfileModuleResolution(profileRoot, installAnchor, runtimeRoot, markerRedirects, resolveCache = null) {
+function installProfileModuleResolution(profileRoot, installAnchor, runtimeRoot, markerRedirects, resolveCache = null, userPluginRoot = '') {
   if (typeof registerHooks !== 'function') throw new Error('SYNC_MODULE_HOOKS_UNAVAILABLE');
   const profileUrl = pathToFileURL(path.resolve(profileRoot) + path.sep).href;
   const anchorUrl = pathToFileURL(installAnchor).href;
   const roots = runtimeRoot ? workspacePackageRoots(runtimeRoot) : null;
   const runtimeUrl = runtimeRoot ? pathToFileURL(path.resolve(runtimeRoot) + path.sep).href : '';
+  // Tavern user plugins live under the data root (<DSH_HOME>/profile-data/tavern/data), not under
+  // <DSH_HOME>/profiles, so their bare imports (DSH peer packages) need the same anchor fallback.
+  const dataUrl = userPluginRoot ? pathToFileURL(path.resolve(userPluginRoot) + path.sep).href : '';
   const redirects = markerRedirects instanceof Map && markerRedirects.size > 0 ? markerRedirects : null;
   const jitlessUndiciPath = typeof WebAssembly === 'undefined' ? path.join(__dirname, 'jitless', 'undici-shim.cjs') : null;
   const patchCjs = Boolean(roots || redirects || jitlessUndiciPath);
@@ -721,7 +724,7 @@ function installProfileModuleResolution(profileRoot, installAnchor, runtimeRoot,
         const bare = !nextSpecifier.startsWith('.') && !nextSpecifier.startsWith('/')
           && !nextSpecifier.startsWith('#') && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(nextSpecifier);
         const parentUrl = String(nextContext.parentURL || '');
-        const inScope = parentUrl.startsWith(profileUrl) || (runtimeUrl !== '' && parentUrl.startsWith(runtimeUrl));
+        const inScope = parentUrl.startsWith(profileUrl) || (runtimeUrl !== '' && parentUrl.startsWith(runtimeUrl)) || (dataUrl !== '' && parentUrl.startsWith(dataUrl));
         if (!bare || !inScope
             || !['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'].includes(error && error.code)) throw error;
         return nextResolve(nextSpecifier, { ...nextContext, parentURL: anchorUrl });
@@ -999,7 +1002,7 @@ async function startHost(options) {
     appBoot.initProfile(profileDir, bundles);
     ensureProfileManifestBundles(profileDir, bundles);
     const markerRedirects = tavern ? ensureWorkspaceBundleMarkers(profileDir, runtimeRoot) : new Map();
-    profileHooks = installProfileModuleResolution(path.join(homeRoot, 'profiles'), dshManifest, runtimeRoot, markerRedirects, resolveCache);
+    profileHooks = installProfileModuleResolution(path.join(homeRoot, 'profiles'), dshManifest, runtimeRoot, markerRedirects, resolveCache, tavern ? resolveHarmonyTavernDataRoot(homeRoot) : '');
     if (tavern) await preSyncUserPluginsBeforeBoot(runtimeRoot, homeRoot);
     const profile = appBoot.loadProfileDirectory('dsh', profileDir, dshManifest);
     for (const layer of profile.layers) rewriteMarkerPatchEntries(layer.patches, markerRedirects);

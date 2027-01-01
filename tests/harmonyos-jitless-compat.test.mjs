@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { gzipSync, deflateSync, brotliCompressSync } from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
 import fetchShimModule from '../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/jitless/fetch-shim.js';
@@ -16,6 +17,7 @@ const { installIfNeeded: installCompat } = compatModule;
 
 const execFileAsync = promisify(execFile);
 const fixtureDir = fileURLToPath(new URL('.', import.meta.url));
+const undiciShimPath = fileURLToPath(new URL('../harmonyos/host/entry/src/main/resources/rawfile/node-runtime/jitless/undici-shim.cjs', import.meta.url));
 
 async function withServer(handler, run) {
   const server = createServer(handler);
@@ -210,10 +212,59 @@ test('the Tavern runtime degrades without WebAssembly under node --jitless', asy
     hostEscape: 'script：process is not defined'
   });
   assert.deepEqual(report.undici, {
-    resolvedIsShim: true, sameFetch: true, kinds: true,
+    resolvedIsShim: true, sameFetch: true, kinds: true, esmNamed: true,
     direct: 'ok-undici:/direct', viaCjs: 'ok-undici:/cjs', viaEsm: 'ok-undici:/esm',
-    lookupWired: true, lookups: 1, pinned: 'ok-undici:/pinned', globalSwapped: true
+    lookupWired: true, lookups: 1, pinned: 'ok-undici:/pinned', globalSwapped: true,
+    profileDataFallback: 'profile-data-fallback'
   });
   assert.deepEqual(report.templateWorker, { executor: 'worker', first: '42', second: '42' });
   assert.doesNotMatch(stderr, /WebAssembly|xxhash-wasm|模板显示处理失败/);
+});
+test('undici shim exposes every named export to ESM importers', async () => {
+  // cjs-module-lexer drops the whole exports object as soon as one property value is a
+  // conditional expression, so each name an ESM plugin may import must be checked by name.
+  const esm = await import(pathToFileURL(undiciShimPath).href);
+  const cjs = createRequire(import.meta.url)(undiciShimPath);
+  for (const name of ['fetch', 'request', 'Agent', 'ProxyAgent', 'EnvHttpProxyAgent', 'Pool', 'Client', 'Dispatcher',
+    'Headers', 'Request', 'Response', 'FormData', 'Blob', 'File', 'getGlobalDispatcher', 'setGlobalDispatcher']) {
+    assert.equal(typeof esm[name], 'function', `ESM named export "${name}" is missing`);
+    assert.equal(esm[name], cjs[name], `ESM named export "${name}" differs from CommonJS`);
+  }
+});
+
+test('undici shim request() takes flat header lists and returns an undici-shaped response', async () => {
+  let seen = null;
+  await withServer((request, response) => {
+    const chunks = [];
+    request.on('data', chunk => chunks.push(chunk));
+    request.on('end', () => {
+      seen = { method: request.method, headers: request.headers, body: Buffer.concat(chunks).toString('utf8') };
+      response.writeHead(201, { 'content-type': 'application/json' });
+      response.end('{"ok":true}');
+    });
+  }, async base => {
+    const { request: shimRequest } = await import(pathToFileURL(undiciShimPath).href);
+    const response = await shimRequest(base + '/private', {
+      method: 'POST',
+      headers: ['content-type', 'application/json', 'x-probe', 'flat'],
+      body: '{"q":1}',
+      signal: AbortSignal.timeout(5000)
+    });
+    assert.equal(response.statusCode, 201);
+    assert.equal(response.headers['content-type'], 'application/json');
+    assert.deepEqual(response.trailers, {});
+    assert.equal(typeof response.body.destroy, 'function');
+    const text = await new Promise((resolve, reject) => {
+      let out = '';
+      response.body.setEncoding('utf8');
+      response.body.on('data', chunk => { out += chunk; });
+      response.body.on('end', () => resolve(out));
+      response.body.on('error', reject);
+    });
+    assert.equal(text, '{"ok":true}');
+    assert.equal(seen.method, 'POST');
+    assert.equal(seen.headers['content-type'], 'application/json');
+    assert.equal(seen.headers['x-probe'], 'flat');
+    assert.equal(seen.body, '{"q":1}');
+  });
 });
