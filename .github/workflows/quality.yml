@@ -9,6 +9,7 @@ on:
       - 'harmonyos/**'
       - 'bin/bundled-tavern-plugins.mjs'
       - 'bin/check-child-process-error-listener.mjs'
+      - 'bin/check-empty-catch.mjs'
       - 'tavern-plugin/**'
       - 'tests/harmonyos-*.test.mjs'
       - 'tests/fixtures/harmonyos-*.cjs'
@@ -21,6 +22,7 @@ on:
       - 'harmonyos/**'
       - 'bin/bundled-tavern-plugins.mjs'
       - 'bin/check-child-process-error-listener.mjs'
+      - 'bin/check-empty-catch.mjs'
       - 'tavern-plugin/**'
       - 'tests/harmonyos-*.test.mjs'
       - 'tests/fixtures/harmonyos-*.cjs'
@@ -42,8 +44,8 @@ jobs:
       - name: Check formatting and lint with the pinned Biome version
         run: npx --yes @biomejs/biome@2.6.12 ci
 
-  child-process-error-listener:
-    name: Child process error listener audit
+  host-audits:
+    name: HarmonyOS host code audits
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
@@ -52,6 +54,10 @@ jobs:
           node-version: 24.12.0
       - name: Audit spawn sites for missing error listeners
         run: node bin/check-child-process-error-listener.mjs
+      - name: Install acorn for the AST-based empty catch audit
+        run: npm install --no-save --no-audit --no-fund acorn@8.15.0
+      - name: Audit host code for empty catch blocks
+        run: node bin/check-empty-catch.mjs
 
   coverage-gate:
     name: HarmonyOS test coverage gate (50% lines on harmonyos/**)
