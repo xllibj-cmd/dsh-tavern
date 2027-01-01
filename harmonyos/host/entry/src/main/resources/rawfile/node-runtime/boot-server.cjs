@@ -64,6 +64,54 @@ function writeStatus(statusPath, value) {
   writeJsonAtomicSync(path.join(path.dirname(statusPath), 'boot-metrics.json'), metrics);
 }
 
+// Crash guard. On device Node's stdout/stderr are invisible, so without this any uncaught
+// error inside a plugin, shim or worker just makes the app disappear with no trace. Every
+// uncaught exception / unhandled rejection is appended to <hostRoot>/node-crash.log and the
+// former also stamps node-status.json with stage "crashed". Default policy keeps Node's
+// semantics (uncaught exception exits the process, rejection only logs); set
+// DSH_HARMONY_CRASH_POLICY=continue to keep a host with uncaught exceptions alive instead.
+const CRASH_LOG_NAME = 'node-crash.log';
+const CRASH_DEDUPE_WINDOW_MS = 10000;
+const crashGuard = { logPath: '', statusPath: '', report: null, policy: 'exit', recent: new Map(), installed: false };
+
+function recordCrash(kind, error) {
+  const message = String(error && error.message || error);
+  const now = Date.now();
+  const key = kind + '\u0000' + message;
+  const last = crashGuard.recent.get(key);
+  crashGuard.recent.set(key, now);
+  if (last && now - last < CRASH_DEDUPE_WINDOW_MS) return;
+  const entry = {
+    at: new Date().toISOString(), kind, message,
+    stack: String(error && error.stack || ''),
+    stage: crashGuard.report ? crashGuard.report.stage : '',
+    coldStartId: crashGuard.report ? crashGuard.report.coldStartId : '',
+    pid: process.pid, node: process.version
+  };
+  try { fs.appendFileSync(crashGuard.logPath, JSON.stringify(entry) + '\n'); } catch {}
+  try { process.stderr.write('[harmony-boot] ' + kind + ': ' + message + '\n' + entry.stack + '\n'); } catch {}
+  const fatal = kind === 'uncaughtException' && crashGuard.policy !== 'continue';
+  if (fatal && crashGuard.report && crashGuard.statusPath) {
+    crashGuard.report.stage = 'crashed';
+    crashGuard.report.crash = { kind, message, at: entry.at };
+    try { writeStatus(crashGuard.statusPath, crashGuard.report); } catch {}
+  }
+}
+
+function installCrashGuard({ root, statusPath, report }) {
+  crashGuard.logPath = path.join(root, CRASH_LOG_NAME);
+  crashGuard.statusPath = statusPath;
+  crashGuard.report = report;
+  crashGuard.policy = process.env.DSH_HARMONY_CRASH_POLICY === 'continue' ? 'continue' : 'exit';
+  if (crashGuard.installed) return;
+  crashGuard.installed = true;
+  process.on('unhandledRejection', reason => recordCrash('unhandledRejection', reason));
+  process.on('uncaughtException', error => {
+    recordCrash('uncaughtException', error);
+    if (crashGuard.policy !== 'continue') process.exit(1);
+  });
+}
+
 const LINK_DENIED_CODES = new Set(['EACCES', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS']);
 
 function absoluteLinkTarget(target, destination) {
@@ -409,7 +457,11 @@ async function preSyncUserPluginsBeforeBoot(runtimeRoot, homeRoot) {
   }
 }
 
-const silentLogger = { info() {}, warn() {}, error() {}, debug() {} };
+// Bundled-plugin sync runs before the logger service exists; it stays silent on device unless
+// DSH_HARMONY_BOOT_LOG=1 is set (there is no console to read on device).
+const silentLogger = process.env.DSH_HARMONY_BOOT_LOG === '1'
+  ? { info: console.log, warn: console.warn, error: console.error, debug: console.debug }
+  : { info() {}, warn() {}, error() {}, debug() {} };
 
 function summarizeCompat(compat) {
   return {
@@ -791,6 +843,7 @@ async function startHost(options) {
   report.deviceType = deviceType;
   report.coldStartId = typeof launch.coldStartId === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(launch.coldStartId) ? launch.coldStartId : '';
   report.timing = trace.stage('compat');
+  installCrashGuard({ root, statusPath, report });
   const stage = name => {
     report.stage = name;
     report.timing = trace.stage(name);

@@ -168,6 +168,8 @@ export function relaunchApp(exe, { continueProfile = false, env = process.env } 
     ? [exe, []] : relaunchCommand(exe)
   // The helper itself runs the app binary as node; the reopened app must not.
   const child = spawn(command, args, { windowsHide: true, detached: true, stdio: 'ignore', env: relaunchEnvironment(env, continueProfile) })
+  // spawn() reports ENOENT asynchronously; without a listener the reopen failure would crash the helper.
+  child.on('error', () => {})
   child.unref()
   return child
 }
