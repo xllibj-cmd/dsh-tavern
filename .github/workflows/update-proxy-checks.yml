@@ -2,7 +2,7 @@ name: Update proxy checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'v*-harmony']
     paths:
       - '.github/workflows/update-proxy-checks.yml'
       - 'android/native/shims/source-update.mjs'

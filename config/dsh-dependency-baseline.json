@@ -242,6 +242,15 @@
   "tavern-plugin/lib/user-tools-bridge.js": [
     "@deepseek-ai/dsh-agent-preset"
   ],
+  "tavern-plugin/packages/dsh-antigravity-gateway/lib/dsh/adapter.js": [
+    "@deepseek-ai/dsh-llm"
+  ],
+  "tavern-plugin/packages/dsh-antigravity-gateway/lib/dsh/config.js": [
+    "@deepseek-ai/schemastery"
+  ],
+  "tavern-plugin/packages/dsh-antigravity-gateway/lib/dsh/stream-assembler.js": [
+    "@deepseek-ai/dsh-llm"
+  ],
   "tavern-plugin/packages/dsh-asset-library/lib/client.cjs": [
     "@deepseek-ai/dsh-client-ui-primitives"
   ],

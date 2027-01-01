@@ -2,7 +2,7 @@ name: DSH compatibility checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'v*-harmony']
     paths:
       - 'bin/**'
       - 'config/dsh-*.json'

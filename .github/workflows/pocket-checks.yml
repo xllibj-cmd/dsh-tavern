@@ -2,7 +2,7 @@ name: Pocket integration checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'v*-harmony']
     paths:
       - '.github/workflows/pocket-checks.yml'
       - 'package.json'

@@ -1,0 +1,66 @@
+name: Quality
+
+on:
+  push:
+    branches: [main, 'v*-harmony']
+    paths:
+      - '.github/workflows/quality.yml'
+      - 'harmonyos/**'
+      - 'bin/check-child-process-error-listener.mjs'
+      - 'tavern-plugin/**'
+      - 'tests/harmonyos-*.test.mjs'
+      - 'tests/fixtures/harmonyos-*.cjs'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  pull_request:
+    paths:
+      - '.github/workflows/quality.yml'
+      - 'harmonyos/**'
+      - 'bin/check-child-process-error-listener.mjs'
+      - 'tavern-plugin/**'
+      - 'tests/harmonyos-*.test.mjs'
+      - 'tests/fixtures/harmonyos-*.cjs'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  child-process-error-listener:
+    name: Child process error listener audit
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.12.0
+      - name: Audit spawn sites for missing error listeners
+        run: node bin/check-child-process-error-listener.mjs
+
+  coverage-report:
+    name: HarmonyOS test coverage report
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.8.0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.12.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Report production dependency advisories
+        continue-on-error: true
+        run: pnpm audit --prod
+      - name: Run HarmonyOS tests with coverage
+        run: node --test --test-timeout=30000 --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage.lcov tests/harmonyos-*.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harmonyos-coverage
+          path: coverage.lcov
+          if-no-files-found: warn
+          retention-days: 7
