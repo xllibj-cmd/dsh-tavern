@@ -46,7 +46,9 @@ function createResolveCache({ runtimeRoot, cachePath, cacheKey, enabled = true }
         }
       }
     }
-  } catch {}
+  } catch {
+    // Missing, oversized or corrupt cache: start cold.
+  }
 
   function parentToRel(parentURL) {
     if (typeof parentURL !== 'string' || !parentURL.startsWith('file://')) return null;

@@ -106,17 +106,23 @@ function recordCrash(kind, error) {
   };
   try {
     fs.appendFileSync(crashGuard.logPath, JSON.stringify(entry) + '\n');
-  } catch {}
+  } catch {
+    // The crash log itself must never throw.
+  }
   try {
     process.stderr.write('[harmony-boot] ' + kind + ': ' + message + '\n' + entry.stack + '\n');
-  } catch {}
+  } catch {
+    // stderr may already be closed; nothing is left to report to.
+  }
   const fatal = kind === 'uncaughtException' && crashGuard.policy !== 'continue';
   if (fatal && crashGuard.report && crashGuard.statusPath) {
     crashGuard.report.stage = 'crashed';
     crashGuard.report.crash = { kind, message, at: entry.at };
     try {
       writeStatus(crashGuard.statusPath, crashGuard.report);
-    } catch {}
+    } catch {
+      // Best effort: the crash status is advisory.
+    }
   }
 }
 
@@ -218,7 +224,9 @@ function installNoHardLinkFallback() {
     } catch (error) {
       try {
         fs.rmSync(tmp, { force: true });
-      } catch {}
+      } catch {
+        // Best effort: drop the temp file before rethrowing.
+      }
       throw error;
     }
   }
@@ -369,7 +377,9 @@ function ensureSandboxEnvironment(homeRoot) {
     try {
       const value = sandboxOsOriginals.homedir.call(os);
       if (typeof value === 'string' && value.length > 0) return value;
-    } catch {}
+    } catch {
+      // Fall through to the sandbox home below.
+    }
     return process.env.HOME || resolvedHome;
   };
   os.userInfo = function harmonyUserInfo(options) {
@@ -396,7 +406,9 @@ function ensureSandboxEnvironment(homeRoot) {
   if (needsChdir) {
     try {
       process.chdir(workspaceRoot);
-    } catch {}
+    } catch {
+      // The cwd is cosmetic for the host; keep going.
+    }
   }
   return { homeRoot: resolvedHome, tmpRoot, workspaceRoot, agentsRoot };
 }
@@ -466,7 +478,12 @@ function removeMisplacedBundledPlugins(homeRoot) {
       removed++;
     }
     if (fs.readdirSync(legacyRoot).length === 0) fs.rmdirSync(legacyRoot);
-  } catch {}
+  } catch (error) {
+    // Best effort: a failed reclaim must not block startup, but it leaves a trace.
+    process.stderr.write(
+      '[harmony-boot] bundled plugin reclaim warning: ' + String((error && error.message) || error) + '\n',
+    );
+  }
   return removed;
 }
 
@@ -734,7 +751,9 @@ function resolveWorkspaceSpecifier(specifier, roots) {
 function writeFileIfChangedSync(targetPath, content) {
   try {
     if (fs.readFileSync(targetPath, 'utf8') === content) return;
-  } catch {}
+  } catch {
+    // Missing or different content: write it below.
+  }
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const temporary = targetPath + '.tmp-' + process.pid;
   const fd = fs.openSync(temporary, 'w', 0o600);
@@ -761,7 +780,9 @@ function ensureWorkspaceBundleMarkers(profileDir, runtimeRoot) {
     let parsed = null;
     try {
       parsed = JSON.parse(rawManifest);
-    } catch {}
+    } catch {
+      // A malformed manifest is treated as having no patch.
+    }
     const patchDecl = parsed?.dsh?.bundle?.patch;
     const patchFiles = typeof patchDecl === 'string' ? [patchDecl] : Array.isArray(patchDecl) ? patchDecl : [];
     for (const relPatch of patchFiles) {
@@ -948,7 +969,9 @@ function installProfileModuleResolution(
     deregister() {
       try {
         hook.deregister();
-      } catch {}
+      } catch {
+        // Best effort: the hook is being replaced anyway.
+      }
       if (patchCjs && typeof originalResolveFilename === 'function') {
         Module._resolveFilename = originalResolveFilename;
       }
@@ -973,7 +996,9 @@ function ensureProfileManifestBundles(profileDir, bundles) {
   let current = {};
   try {
     current = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  } catch {}
+  } catch {
+    // Missing or malformed manifest: start from an empty bundle list.
+  }
   const existing = Array.isArray(current?.dsh?.profile?.bundles) ? current.dsh.profile.bundles : [];
   const merged = [...bundles];
   for (const extra of existing) {
@@ -1024,7 +1049,9 @@ async function startHost(options) {
     let port = 0;
     try {
       port = resolveHostWebPort(root);
-    } catch {}
+    } catch {
+      // The port is only used to enrich the error message.
+    }
     const normalized = normalizeBootError(error, port);
     report.timing = trace.snapshot();
     report.status = 'failed';
@@ -1041,6 +1068,7 @@ async function startHost(options) {
   let activeCacheKey = '';
   let activeHomeRoot = '';
   let compileCacheEnabled = false;
+  let compileCacheError = null;
   let bootedContext = null;
   let stopReadiness = null;
   let runtimeDecision = null;
@@ -1054,11 +1082,15 @@ async function startHost(options) {
   const flushStartupCaches = () => {
     try {
       resolveCache?.flush?.();
-    } catch {}
+    } catch {
+      // Best effort flush before exit.
+    }
     if (compileCacheEnabled && typeof flushCompileCache === 'function') {
       try {
         flushCompileCache();
-      } catch {}
+      } catch {
+        // Best effort flush; the compile cache is optional by design.
+      }
     }
   };
   const scheduleStorageCleanup = () => {
@@ -1080,7 +1112,11 @@ async function startHost(options) {
           activeCacheKey,
         });
         writeStatus(statusPath, report);
-      } catch {}
+      } catch (error) {
+        process.stderr.write(
+          '[harmony-boot] storage cleanup warning: ' + String((error && error.message) || error) + '\n',
+        );
+      }
     }, 3000);
     cleanupTimer.unref();
   };
@@ -1131,7 +1167,9 @@ async function startHost(options) {
         try {
           if (stopReadiness) await stopReadiness();
           if (bootedContext) await bootedContext.fiber.dispose();
-        } catch {}
+        } catch {
+          // Best effort: shutdown continues even if dispose fails.
+        }
       },
       Math.max(1, 360000 - launchOffset),
     );
@@ -1226,7 +1264,9 @@ async function startHost(options) {
         fs.mkdirSync(ccDir, { recursive: true });
         const ccStatus = enableCompileCache(ccDir);
         compileCacheEnabled = ccStatus?.status === 1 || ccStatus?.status === 2;
-      } catch {}
+      } catch (error) {
+        compileCacheError = String((error && error.message) || error);
+      }
     }
     resolveCache = createResolveCache({
       runtimeRoot,
@@ -1449,12 +1489,15 @@ async function startHost(options) {
     if (compileCacheEnabled && typeof flushCompileCache === 'function') {
       try {
         flushCompileCache();
-      } catch {}
+      } catch {
+        // Best effort flush on exit; nothing left to do on failure.
+      }
     }
     report.startupCache = {
       compileCache: compileCacheEnabled,
       resolveCache: { ...(resolveCache?.stats?.() || {}), written: resolveFlush.written },
       fsProbeCache: fsProbeCache?.stats?.() || null,
+      compileCacheError,
     };
     report.entryUrl = entryUrl;
     report.entryOrigin = new URL(entryUrl).origin;
@@ -1503,16 +1546,22 @@ async function startHost(options) {
     let port = 0;
     try {
       port = resolveHostWebPort(root);
-    } catch {}
+    } catch {
+      // The port is only used to enrich the error message.
+    }
     const normalized = normalizeBootError(error, port);
     const classified = classifyBootErrorCode(normalized, report.stage);
     markRuntimeInstallFailed(root, Object.assign(new Error(classified), { cause: normalized }));
     try {
       if (stopReadiness) await stopReadiness();
-    } catch {}
+    } catch {
+      // Best effort: the readiness server is going away anyway.
+    }
     try {
       if (bootedContext !== null) await bootedContext.fiber.dispose();
-    } catch {}
+    } catch {
+      // Best effort: shutdown continues even if dispose fails.
+    }
     if (profileHooks) {
       profileHooks.deregister();
       profileHooks = null;

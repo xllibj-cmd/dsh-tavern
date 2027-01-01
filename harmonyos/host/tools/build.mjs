@@ -67,7 +67,9 @@ async function resolveToolchain() {
           sdk: path.join(layout.root, layout.sdk),
           java: path.join(layout.root, layout.java),
         };
-      } catch {}
+      } catch {
+        // This layout is unusable; try the next candidate.
+      }
     }
   }
   throw new Error(
@@ -93,7 +95,7 @@ run([path.join(project, '../../bin/build-tavern-client.mjs'), '--check']);
 run(['tools/prepare-runtime.mjs']);
 const runtimeSource = path.resolve(project, '../../output/harmonyos-toolchain/dsh-tavern-v36-runtime-device');
 const sequenceIndex = process.argv.indexOf('--runtime-sequence');
-const runtimeSequence = sequenceIndex < 0 ? 85 : Number(process.argv[sequenceIndex + 1]);
+const runtimeSequence = sequenceIndex < 0 ? 86 : Number(process.argv[sequenceIndex + 1]);
 if (!Number.isSafeInteger(runtimeSequence) || runtimeSequence < 30 || runtimeSequence > 100000)
   throw new Error('Invalid runtime sequence');
 rmSync(path.join(project, 'entry/src/main/resources/rawfile/runtime-payload'), { recursive: true, force: true });
@@ -120,7 +122,9 @@ let hapToVerify = unsignedHap;
 try {
   await access(signedHap);
   hapToVerify = signedHap;
-} catch {}
+} catch {
+  // No signed HAP: verify the unsigned one.
+}
 run(['tools/verify-host-artifact.mjs', hapToVerify]);
 run([
   'tools/verify-host-bytecode.mjs',

@@ -80,7 +80,9 @@ window.__ModuleLoader__.load({
                 if (ctx.connection.state.getSnapshot() === 'disconnected') {
                   try {
                     ctx.connection.reconnect();
-                  } catch {}
+                  } catch {
+                    // Best effort: the readiness probe retries on its own.
+                  }
                 }
               }, delay);
             };

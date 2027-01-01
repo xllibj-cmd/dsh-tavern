@@ -551,10 +551,15 @@ function pruneRetiredArtifacts(parent, options = {}) {
   return { skipped: false, removedRuntimes, removedPayloads, removedHosts, errors };
 }
 
+function describeCleanupError(error) {
+  return String(error?.code || error?.message || error);
+}
+
 async function pruneStaleUploadsAndCaches(homeRoot, activeCacheKey, staleUploadAgeMs = 2 * 60 * 60 * 1000) {
   let removedCaches = 0,
     removedUploads = 0;
-  if (!homeRoot || typeof homeRoot !== 'string') return { removedCaches, removedUploads };
+  const errors = [];
+  if (!homeRoot || typeof homeRoot !== 'string') return { removedCaches, removedUploads, errors };
   const cacheDir = path.join(homeRoot, '.cache');
   if (fs.existsSync(cacheDir)) {
     try {
@@ -573,10 +578,14 @@ async function pruneStaleUploadsAndCaches(homeRoot, activeCacheKey, staleUploadA
           try {
             await fs.promises.rm(path.join(cacheDir, entry.name), { recursive: true, force: true });
             removedCaches++;
-          } catch {}
+          } catch (error) {
+            errors.push(entry.name + ':' + describeCleanupError(error));
+          }
         }
       }
-    } catch {}
+    } catch (error) {
+      errors.push(path.basename(cacheDir) + ':' + describeCleanupError(error));
+    }
   }
   const now = Date.now();
   const dataRoot = path.join(homeRoot, 'profile-data', 'tavern', 'data');
@@ -595,11 +604,15 @@ async function pruneStaleUploadsAndCaches(homeRoot, activeCacheKey, staleUploadA
             await fs.promises.rm(full, { recursive: true, force: true });
             removedUploads++;
           }
-        } catch {}
+        } catch (error) {
+          errors.push(path.basename(full) + ':' + describeCleanupError(error));
+        }
       }
-    } catch {}
+    } catch (error) {
+      errors.push(path.basename(dir) + ':' + describeCleanupError(error));
+    }
   }
-  return { removedCaches, removedUploads };
+  return { removedCaches, removedUploads, errors };
 }
 
 async function pruneRetiredArtifactsAsync(parent, options = {}) {
@@ -646,7 +659,9 @@ async function pruneRetiredArtifactsAsync(parent, options = {}) {
     try {
       state.previous = null;
       save(managed, state);
-    } catch {}
+    } catch (error) {
+      errors.push('state:' + describeCleanupError(error));
+    }
   }
   const payloadRoot = path.join(managed, 'runtime-payload');
   for (const name of candidates.payloads) {
@@ -655,7 +670,9 @@ async function pruneRetiredArtifactsAsync(parent, options = {}) {
   if (options.clearLegacyPayloads === true && fs.existsSync(payloadRoot)) {
     try {
       if (fs.readdirSync(payloadRoot).length === 0) await fs.promises.rm(payloadRoot, { recursive: true, force: true });
-    } catch {}
+    } catch (error) {
+      errors.push(path.basename(payloadRoot) + ':' + describeCleanupError(error));
+    }
   }
   for (const name of candidates.hosts) {
     if (await removeSafe(path.join(managed, name))) removedHosts++;
@@ -672,7 +689,7 @@ async function pruneRetiredArtifactsAsync(parent, options = {}) {
     removedHosts,
     removedCaches: extra.removedCaches,
     removedUploads: extra.removedUploads,
-    errors,
+    errors: [...errors, ...(extra.errors || [])],
   };
 }
 

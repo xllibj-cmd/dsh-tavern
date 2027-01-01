@@ -496,3 +496,44 @@ test('pruneRetiredArtifactsAsync clears legacy files/runtime-payload when using 
   assert.equal(existsSync(staleUpload), false);
   assert.equal(existsSync(freshUpload), true);
 });
+test('pruneRetiredArtifactsAsync reports cache and upload cleanup failures in errors instead of swallowing them', async (t) => {
+  const { existsSync, utimesSync } = await import('node:fs');
+  const f = await fixture(t),
+    a = await f.payload(13, 'alpha');
+  f.commit(await f.resolve(a, 'a'), 'a');
+  const homeRoot = path.join(f.parent, 'dsh-home-harmony-v3');
+  const oldCache = path.join(homeRoot, '.cache/v8-cc-old');
+  await mkdir(oldCache, { recursive: true });
+  const uploadDir = path.join(homeRoot, 'profile-data/tavern/data/tmp-card-archive-uploads');
+  await mkdir(uploadDir, { recursive: true });
+  const staleUpload = path.join(uploadDir, 'card-archive-stale');
+  await writeFile(staleUpload, 'old');
+  const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+  utimesSync(staleUpload, threeHoursAgo, threeHoursAgo);
+
+  // Every recursive removal fails, as it would on a read-only or permission-denied sandbox directory.
+  const fs = await import('node:fs');
+  const realRm = fs.promises.rm;
+  t.mock.method(fs.promises, 'rm', async (target, options) => {
+    if (options && options.recursive) {
+      const error = new Error('operation not permitted');
+      error.code = 'EPERM';
+      throw error;
+    }
+    return realRm(target, options);
+  });
+
+  const pruned = await api.pruneRetiredArtifactsAsync(f.parent, {
+    activeHostDirectory: 'host-1',
+    clearLegacyPayloads: true,
+    homeRoot,
+    activeCacheKey: 'active',
+  });
+  assert.equal(pruned.removedCaches, 0);
+  assert.equal(pruned.removedUploads, 0);
+  assert.ok(pruned.errors.includes('v8-cc-old:EPERM'), 'the stale compile cache failure is reported');
+  assert.ok(pruned.errors.includes('card-archive-stale:EPERM'), 'the stale upload failure is reported');
+  assert.ok(pruned.errors.every((entry) => entry.endsWith(':EPERM')));
+  assert.equal(existsSync(oldCache), true);
+  assert.equal(existsSync(staleUpload), true);
+});
