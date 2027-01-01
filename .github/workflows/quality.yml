@@ -53,10 +53,9 @@ jobs:
       - name: Audit spawn sites for missing error listeners
         run: node bin/check-child-process-error-listener.mjs
 
-  coverage-report:
-    name: HarmonyOS test coverage report
+  coverage-gate:
+    name: HarmonyOS test coverage gate (50% lines on harmonyos/**)
     runs-on: ubuntu-22.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v6
@@ -70,8 +69,13 @@ jobs:
       - name: Report production dependency advisories
         continue-on-error: true
         run: pnpm audit --prod
-      - name: Run HarmonyOS tests with coverage
-        run: node --test --test-timeout=30000 --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage.lcov tests/harmonyos-*.test.mjs
+      - name: Run HarmonyOS tests with a 50% line coverage gate on harmonyos/**
+        run: >-
+          node --test --test-timeout=30000 --experimental-test-coverage
+          --test-coverage-include='harmonyos/**' --test-coverage-lines=50
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=lcov --test-reporter-destination=coverage.lcov
+          tests/harmonyos-*.test.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
