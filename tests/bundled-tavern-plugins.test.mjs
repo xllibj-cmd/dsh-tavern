@@ -1,7 +1,7 @@
 // 随酒馆发行、但身份是「酒馆插件」的内置插件：装进 <data>/plugins，插件页才列得出来。
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -361,4 +361,118 @@ test('命运之骰只安装校验通过的 Release，酒馆同步保留较新的
   assert.equal(sync(makeSource(t, { version: '1.5.1', folder })).action, 'upgraded')
   assert.equal(manifest().version, '1.5.1')
   assert.equal((await installer.list())[0].state, 'disabled')
+})
+const GATEWAY = 'dsh-antigravity-gateway'
+
+test('第三方内置插件 dsh-antigravity-gateway 首次安装默认停用，启用后才注册，再次同步安静跳过', async t => {
+  const sourceRoot = new URL('..', import.meta.url)
+  const dshHome = mkdtempSync(path.join(tmpdir(), 'tavern-gateway-bundle-'))
+  t.after(() => rmSync(dshHome, { recursive: true, force: true }))
+  const dataRoot = path.join(dshHome, 'profile-data', 'tavern', 'data')
+  const profileDir = path.join(dshHome, 'profiles', 'tavern')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(path.join(profileDir, 'package.json'), '{}')
+  const sync = () => syncUserPlugins({ dataRoot, dshHome, logger: quiet })
+  const installer = createUserPluginInstaller({ dataRoot, sync })
+  const bundled = () => syncBundledTavernPlugins({ sourceRoot: fileURLToPath(sourceRoot), dshHome, dataRoot, profileDir, logger: quiet })
+    .find(item => item.packageName === GATEWAY)
+  const listed = async () => (await installer.list()).find(item => item.name === GATEWAY)
+  const registered = async () => (await sync()).plugins.filter(plugin => plugin.name === GATEWAY)
+  const target = path.join(dataRoot, 'plugins', GATEWAY)
+
+  // 首次安装：只复制运行文件，写内置来源标记，并因 defaultDisabled 留下停用标记。
+  const fresh = bundled()
+  assert.equal(fresh.action, 'installed')
+  assert.equal(fresh.version, '0.3.0')
+  for (const file of ['package.json', 'lib/index.js', 'client.js', 'LICENSE', 'THIRD_PARTY_NOTICE.md']) {
+    assert.equal(existsSync(path.join(target, file)), true, file)
+  }
+  assert.equal(existsSync(path.join(target, 'lib', 'index.d.ts')), false)
+  // 来源版本记录随包安装，便于插件页与排障时核对上游版本与 npm tarball 哈希。
+  assert.equal(JSON.parse(readFileSync(path.join(target, 'BUNDLED-VERSION.json'))).version, '0.3.0')
+  assert.equal(JSON.parse(readFileSync(path.join(target, SOURCE_FILE))).kind, 'builtin')
+  assert.equal(JSON.parse(readFileSync(path.join(target, DISABLED_FILE))).installedDisabled, true)
+  assert.equal(JSON.parse(readFileSync(path.join(target, 'package.json'))).dsh.compatibility.tavernApiVersion, TAVERN_PLUGIN_API_VERSION)
+
+  // 停用：插件页列为内置且未启用，不写 profile 补丁，也不允许删除。
+  assert.equal((await listed()).source.kind, 'builtin')
+  assert.equal((await listed()).enabled, false)
+  assert.deepEqual(await registered(), [])
+  assert.ok((await sync()).disabled.includes(GATEWAY))
+  await assert.rejects(installer.remove(GATEWAY), /内置插件/)
+  assert.equal(bundled().action, 'skipped')
+  assert.equal(existsSync(path.join(target, DISABLED_FILE)), true)
+
+  // 启用：停用标记移除，以 Tavern 用户插件条目注册。
+  await installer.enable(GATEWAY)
+  assert.equal(existsSync(path.join(target, DISABLED_FILE)), false)
+  assert.deepEqual((await registered()).map(plugin => [plugin.id, plugin.main]), [['tavern-user-plugin-' + GATEWAY, './lib/index.js']])
+  assert.equal((await listed()).enabled, true)
+
+  // 用户再次停用后同步：停用选择保留，不会因为 defaultDisabled 之外的逻辑被重新启用。
+  await installer.disable(GATEWAY)
+  assert.equal(existsSync(path.join(target, DISABLED_FILE)), true)
+  assert.equal(bundled().action, 'skipped')
+  assert.deepEqual(await registered(), [])
+})
+
+test('dsh-antigravity-gateway 升级保留停用选择，并保留用户已手动安装的同名插件目录', async t => {
+  const sourceRoot = new URL('..', import.meta.url)
+  const dshHome = mkdtempSync(path.join(tmpdir(), 'tavern-gateway-bundle-'))
+  t.after(() => rmSync(dshHome, { recursive: true, force: true }))
+  const dataRoot = path.join(dshHome, 'profile-data', 'tavern', 'data')
+  const profileDir = path.join(dshHome, 'profiles', 'tavern')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(path.join(profileDir, 'package.json'), '{}')
+  const sync = () => syncUserPlugins({ dataRoot, dshHome, logger: quiet })
+  const installer = createUserPluginInstaller({ dataRoot, sync })
+  const install = (root, packageName = GATEWAY) => installBundledTavernPlugins({ sourceRoot: root, dataRoot, profileDir, packageName, logger: quiet })
+    .find(item => item.packageName === packageName)
+  const target = path.join(dataRoot, 'plugins', GATEWAY)
+
+  // 新版发行副本：复制仓库内的副本到一个临时 sourceRoot，只改版本号。
+  const newSource = mkdtempSync(path.join(tmpdir(), 'tavern-gateway-src-'))
+  t.after(() => rmSync(newSource, { recursive: true, force: true }))
+  const newDir = path.join(newSource, 'tavern-plugin', 'packages', GATEWAY)
+  cpSync(path.join(fileURLToPath(sourceRoot), 'tavern-plugin', 'packages', GATEWAY), newDir, { recursive: true })
+  const bumped = JSON.parse(readFileSync(path.join(newDir, 'package.json'), 'utf8'))
+  bumped.version = '0.3.1'
+  writeFileSync(path.join(newDir, 'package.json'), JSON.stringify(bumped, null, 2) + '\n')
+
+  assert.equal(install(fileURLToPath(sourceRoot)).action, 'installed')
+  await installer.enable(GATEWAY)
+  assert.equal(existsSync(path.join(target, DISABLED_FILE)), false)
+
+  // 已启用时升级：换到新版，保持启用。
+  assert.equal(install(newSource).action, 'upgraded')
+  assert.equal(JSON.parse(readFileSync(path.join(target, 'package.json'))).version, '0.3.1')
+  assert.equal(JSON.parse(readFileSync(path.join(target, SOURCE_FILE))).version, '0.3.1')
+  assert.equal(existsSync(path.join(target, DISABLED_FILE)), false)
+  assert.equal((await sync()).plugins.some(plugin => plugin.name === GATEWAY), true)
+
+  // 停用后升级：新版就位，停用选择原样保留。
+  await installer.disable(GATEWAY)
+  bumped.version = '0.3.2'
+  writeFileSync(path.join(newDir, 'package.json'), JSON.stringify(bumped, null, 2) + '\n')
+  assert.equal(install(newSource).action, 'upgraded')
+  assert.equal(JSON.parse(readFileSync(path.join(target, 'package.json'))).version, '0.3.2')
+  assert.equal(existsSync(path.join(target, DISABLED_FILE)), true)
+
+  // 另一个 dshHome：用户已手动装了同名插件（不同文件夹），内置副本不覆盖、不并存。
+  const otherHome = mkdtempSync(path.join(tmpdir(), 'tavern-gateway-external-'))
+  t.after(() => rmSync(otherHome, { recursive: true, force: true }))
+  const otherData = path.join(otherHome, 'profile-data', 'tavern', 'data')
+  const otherProfile = path.join(otherHome, 'profiles', 'tavern')
+  mkdirSync(otherProfile, { recursive: true })
+  writeFileSync(path.join(otherProfile, 'package.json'), '{}')
+  const external = path.join(otherData, 'plugins', 'my-gateway-copy')
+  mkdirSync(external, { recursive: true })
+  writeFileSync(path.join(external, 'package.json'), JSON.stringify({ name: GATEWAY, version: '0.3.0', type: 'module', main: 'lib/index.js', exports: { '.': './lib/index.js' } }))
+  mkdirSync(path.join(external, 'lib'))
+  writeFileSync(path.join(external, 'lib', 'index.js'), 'export function apply() {}\n')
+  const kept = installBundledTavernPlugins({ sourceRoot: fileURLToPath(sourceRoot), dataRoot: otherData, profileDir: otherProfile, packageName: GATEWAY, logger: quiet })[0]
+  assert.equal(kept.action, 'skipped')
+  assert.match(kept.reason, /保留已有同名插件目录 my-gateway-copy/)
+  assert.equal(existsSync(path.join(otherData, 'plugins', GATEWAY)), false)
+  assert.equal(existsSync(external), true)
 })

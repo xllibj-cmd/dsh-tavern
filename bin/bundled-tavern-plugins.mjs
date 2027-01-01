@@ -53,6 +53,15 @@ export const BUNDLED_TAVERN_PLUGINS = Object.freeze([
     source: ['tavern-plugin', 'packages', 'dsh-tavern-STcontext'],
     preserveExternalInstalls: true,
   },
+  {
+    // 第三方插件（Vikrant-Aleph/dsh-antigravity-gateway，MIT，见 packages 内 THIRD_PARTY_NOTICE.md）。
+    // 非官方 Antigravity 接入，违反 Google 服务条款且有封号风险：随包发行但默认停用，由用户在插件页启用。
+    folder: 'dsh-antigravity-gateway',
+    packageName: 'dsh-antigravity-gateway',
+    source: ['tavern-plugin', 'packages', 'dsh-antigravity-gateway'],
+    defaultDisabled: true,
+    preserveExternalInstalls: true,
+  },
 ])
 
 /** 已整合进酒馆核心或其他内置插件而废弃的旧内置插件目录；同步时仅清理带 builtin 标记的旧副本，保留用户自建或 Git 检出目录。 */
