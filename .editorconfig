@@ -1,0 +1,26 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+
+# cmd.exe 需要 CRLF。
+[*.cmd]
+end_of_line = crlf
+
+# 鸿蒙宿主运行时垫片与 jitless fixture 按原始 CRLF 字节校验，不要改写。
+[harmonyos/host/entry/src/main/resources/rawfile/node-runtime/fs-probe-cache.cjs]
+end_of_line = crlf
+
+[harmonyos/host/entry/src/main/resources/rawfile/node-runtime/resolve-cache.cjs]
+end_of_line = crlf
+
+[harmonyos/host/entry/src/main/resources/rawfile/node-runtime/jitless/**]
+end_of_line = crlf
+
+[tests/fixtures/harmonyos-jitless-tavern-child.cjs]
+end_of_line = crlf
+
+# 内置的第三方插件按上游发布字节保留，行尾交给自动检测。
+[tavern-plugin/packages/dsh-antigravity-gateway/**]
+end_of_line = unset

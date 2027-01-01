@@ -1,3 +1,16 @@
+# 全局：文本文件统一 LF，Windows 上也按 LF 检出，避免 autocrlf 改写运行时字节。
+* text=auto eol=lf
+
+# 鸿蒙宿主运行时垫片与 jitless 字节校验依赖原始 CRLF 字节，按原样保存。
+harmonyos/host/entry/src/main/resources/rawfile/node-runtime/fs-probe-cache.cjs -text
+harmonyos/host/entry/src/main/resources/rawfile/node-runtime/resolve-cache.cjs -text
+harmonyos/host/entry/src/main/resources/rawfile/node-runtime/jitless/** -text
+tests/fixtures/harmonyos-jitless-*.cjs -text
+
+# 内置的第三方插件与字体资源按上游发布字节保留。
+tavern-plugin/packages/dsh-antigravity-gateway/** -text
+tavern-plugin/packages/dsh-dream-skin/fonts/** -text
+
 # 客户端会内嵌 CSS 字符串；固定换行，保证 Windows 与 Linux 产物及校验一致。
 tavern-plugin/lib/client-assets/tavern.css text eol=lf
 tavern-plugin/lib/client.js text eol=lf
