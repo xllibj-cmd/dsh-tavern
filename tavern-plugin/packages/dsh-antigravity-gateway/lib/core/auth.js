@@ -474,12 +474,18 @@ export function antigravityAuthStorePath(env = process.env) {
 /** Open a URL in the system browser; never throws. */
 export function openBrowser(url) {
     try {
+        // HarmonyOS ships no xdg-open/open/start; the settings card keeps the authorization link.
+        if (process.platform === 'openharmony')
+            return false;
         const command = process.platform === 'win32'
             ? { cmd: 'rundll32', args: ['url.dll,FileProtocolHandler', url] }
             : process.platform === 'darwin'
                 ? { cmd: 'open', args: [url] }
                 : { cmd: 'xdg-open', args: [url] };
         const child = spawn(command.cmd, command.args, { detached: true, stdio: 'ignore' });
+        // spawn() reports ENOENT asynchronously through 'error'; without a listener Node
+        // rethrows it as an uncaught exception and the whole host process exits.
+        child.on('error', () => {});
         child.unref();
         return true;
     }

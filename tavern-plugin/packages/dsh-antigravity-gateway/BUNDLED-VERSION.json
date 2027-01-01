@@ -7,6 +7,7 @@
   "npmTarballSha256": "cc038c1d38e4e403a1575bf5d4017b3d3e711ff7d340c7b90bc4ee216587785a",
   "localChanges": [
     "去掉 *.d.ts 与 *.map，未带 docs/ 与英文/技术文档",
-    "package.json 补 dsh.compatibility.tavernApiVersion: 8"
+    "package.json 补 dsh.compatibility.tavernApiVersion: 8",
+    "lib/core/auth.js openBrowser(): openharmony 直接返回 false，spawn 子进程挂 error 监听（修复鸿蒙点登录闪退）"
   ]
 }

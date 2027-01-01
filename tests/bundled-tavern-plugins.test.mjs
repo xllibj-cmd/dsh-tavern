@@ -1,11 +1,13 @@
 // 随酒馆发行、但身份是「酒馆插件」的内置插件：装进 <data>/plugins，插件页才列得出来。
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 
 import { installBundledTavernPlugins, SOURCE_FILE } from '../bin/bundled-tavern-plugins.mjs'
 import { syncBundledTavernPlugins } from '../bin/service-lifecycle.mjs'
@@ -475,4 +477,27 @@ test('dsh-antigravity-gateway 升级保留停用选择，并保留用户已手�
   assert.match(kept.reason, /保留已有同名插件目录 my-gateway-copy/)
   assert.equal(existsSync(path.join(otherData, 'plugins', GATEWAY)), false)
   assert.equal(existsSync(external), true)
+})
+// 上游 openBrowser() 对 spawn 的 ENOENT 没挂 error 监听：鸿蒙没有 xdg-open，点「登录」时 Node 把它当
+// 未捕获异常，整个宿主进程退出（真机表现为闪退）。两个场景各跑一个子进程，崩溃即失败。
+async function callOpenBrowserInChild(t, setup) {
+  const authModule = pathToFileURL(path.join(fileURLToPath(new URL('..', import.meta.url)), 'tavern-plugin', 'packages', GATEWAY, 'lib', 'core', 'auth.js')).href
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    const { openBrowser } = await import(${JSON.stringify(authModule)});
+    ${setup}
+    console.log(JSON.stringify({ result: openBrowser('http://127.0.0.1/'), alive: true }));
+  `], { timeout: 15000 })
+  assert.doesNotMatch(stderr, /Unhandled 'error' event/)
+  return JSON.parse(stdout.trim())
+}
+
+test('dsh-antigravity-gateway openBrowser 在 openharmony 不 spawn，直接返回 false', async t => {
+  const report = await callOpenBrowserInChild(t, 'Object.defineProperty(process, "platform", { value: "openharmony" });')
+  assert.deepEqual(report, { result: false, alive: true })
+})
+
+test('dsh-antigravity-gateway openBrowser 在缺少 xdg-open 的主机上不拖垮进程', async t => {
+  // 本机 Node 本身就是 openharmony 构建，须显式切到 linux 才能覆盖 xdg-open 分支。
+  const report = await callOpenBrowserInChild(t, 'Object.defineProperty(process, "platform", { value: "linux" }); process.env.PATH = "/nonexistent";')
+  assert.deepEqual(report, { result: true, alive: true })
 })
