@@ -24,7 +24,9 @@
     "build:mods": "node bin/build-tavern-mods.mjs",
     "check:mods": "node bin/build-tavern-mods.mjs --check",
     "i18n:extract": "node bin/extract-client-i18n.mjs --write",
-    "i18n:check": "node bin/check-i18n.mjs"
+    "i18n:check": "node bin/check-i18n.mjs",
+    "lint": "biome ci",
+    "format": "biome format --write"
   },
   "dependencies": {
     "acorn": "8.15.0",
@@ -63,6 +65,7 @@
     }
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "playwright": "1.58.2",
     "react": "19.2.0",
     "react-dom": "19.2.0",
