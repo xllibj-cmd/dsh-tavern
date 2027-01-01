@@ -93,7 +93,7 @@ run([path.join(project, '../../bin/build-tavern-client.mjs'), '--check']);
 run(['tools/prepare-runtime.mjs']);
 const runtimeSource = path.resolve(project, '../../output/harmonyos-toolchain/dsh-tavern-v36-runtime-device');
 const sequenceIndex = process.argv.indexOf('--runtime-sequence');
-const runtimeSequence = sequenceIndex < 0 ? 84 : Number(process.argv[sequenceIndex + 1]);
+const runtimeSequence = sequenceIndex < 0 ? 85 : Number(process.argv[sequenceIndex + 1]);
 if (!Number.isSafeInteger(runtimeSequence) || runtimeSequence < 30 || runtimeSequence > 100000)
   throw new Error('Invalid runtime sequence');
 rmSync(path.join(project, 'entry/src/main/resources/rawfile/runtime-payload'), { recursive: true, force: true });

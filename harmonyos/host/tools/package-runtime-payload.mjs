@@ -317,7 +317,7 @@ export async function packageRuntimePayload(options = {}) {
   let bytes = 0;
   const gzip = createGzip({ level: 9, memLevel: 9, strategy: 0, mtime: 0 });
   const hashing = new Transform({
-    transform(chunk, encoding, callback) {
+    transform(chunk, _encoding, callback) {
       archiveHash.update(chunk);
       callback(null, chunk);
     },

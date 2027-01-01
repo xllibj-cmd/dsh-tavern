@@ -146,9 +146,9 @@ function installNoSymlinkFallback() {
     fs.cpSync(absoluteTarget, destination, { recursive: true, force: false });
   };
   const originalSymlinkSync = fs.symlinkSync;
-  fs.symlinkSync = function symlinkOrCopy(target, destination) {
+  fs.symlinkSync = function symlinkOrCopy(target, destination, ...rest) {
     try {
-      return originalSymlinkSync.apply(fs, arguments);
+      return originalSymlinkSync.apply(fs, [target, destination, ...rest]);
     } catch (error) {
       if (!LINK_DENIED_CODES.has(error && error.code)) throw error;
       try {
@@ -163,9 +163,9 @@ function installNoSymlinkFallback() {
     }
   };
   const originalSymlinkPromise = fs.promises.symlink;
-  fs.promises.symlink = async function symlinkOrCopy(target, destination) {
+  fs.promises.symlink = async function symlinkOrCopy(target, destination, ...rest) {
     try {
-      return await originalSymlinkPromise.apply(fs.promises, arguments);
+      return await originalSymlinkPromise.apply(fs.promises, [target, destination, ...rest]);
     } catch (error) {
       if (!LINK_DENIED_CODES.has(error && error.code)) throw error;
       try {
@@ -254,18 +254,18 @@ function installNoHardLinkFallback() {
     }
   }
   const originalLinkSync = fs.linkSync;
-  fs.linkSync = function linkOrCopy(existingPath, newPath) {
+  fs.linkSync = function linkOrCopy(existingPath, newPath, ...rest) {
     try {
-      return originalLinkSync.apply(fs, arguments);
+      return originalLinkSync.apply(fs, [existingPath, newPath, ...rest]);
     } catch (error) {
       if (!LINK_DENIED_CODES.has(error && error.code)) throw error;
       return linkFallbackSync(existingPath, newPath);
     }
   };
   const originalLinkPromise = fs.promises.link;
-  fs.promises.link = async function linkOrCopy(existingPath, newPath) {
+  fs.promises.link = async function linkOrCopy(existingPath, newPath, ...rest) {
     try {
-      return await originalLinkPromise.apply(fs.promises, arguments);
+      return await originalLinkPromise.apply(fs.promises, [existingPath, newPath, ...rest]);
     } catch (error) {
       if (!LINK_DENIED_CODES.has(error && error.code)) throw error;
       return await linkFallback(existingPath, newPath);

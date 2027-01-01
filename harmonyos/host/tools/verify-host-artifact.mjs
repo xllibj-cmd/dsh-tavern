@@ -202,6 +202,7 @@ function inspectHapZip(filename, limits) {
         !relative ||
         relative.includes('\\') ||
         relative.split('/').some((p) => p === '' || p === '.' || p === '..') ||
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: path safety checks must reject raw control bytes
         /[\x00-\x1f]/.test(relative)
       ) {
         throw failure('HOST_ARTIFACT_UNSAFE_PATH');

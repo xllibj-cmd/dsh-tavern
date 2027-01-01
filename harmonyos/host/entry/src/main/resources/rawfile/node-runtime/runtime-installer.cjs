@@ -9,12 +9,8 @@ const { Transform, Writable } = require('node:stream');
 const { assertManagedParent, verifyRuntimeTree } = require('./runtime-integrity.cjs');
 
 const RUNTIME_DIRECTORY_PATTERN = /^dsh-tavern-runtime-v[0-9]+(?:-[a-f0-9]{8,16})?$/;
-const SELECTION_DIRECTORY_PATTERN =
-  /^dsh-(?:runtime|runtime-perf-v[0-9]+|tavern-runtime-(?:device|v[0-9]+(?:-[a-f0-9]{8,16})?))$/;
 const SUPPORTED_DSH_VERSIONS = new Set(['0.2.2-rc.5', '0.1.5-rc.2']);
 const SUPPORTED_HOST_COMPAT = new Set(['harmony-v36-v1', 'harmony-basic-v1']);
-const INSTALL_STATE_NAME = 'dsh-runtime-install-state.json';
-const SELECTION_NAME = 'dsh-host-selection.json';
 
 function readJsonIfPresent(filename) {
   if (!fs.existsSync(filename)) return null;
@@ -23,19 +19,6 @@ function readJsonIfPresent(filename) {
   } catch {
     return null;
   }
-}
-
-function writeJsonAtomic(filename, value) {
-  const temporary = filename + '.tmp-' + process.pid;
-  fs.mkdirSync(path.dirname(filename), { recursive: true });
-  const fd = fs.openSync(temporary, 'w', 0o600);
-  try {
-    fs.writeFileSync(fd, JSON.stringify(value, null, 2) + '\n');
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  fs.renameSync(temporary, filename);
 }
 
 function validatePayloadManifest(manifest) {
@@ -154,7 +137,7 @@ class TarExtractor extends Transform {
     this.verifiedDirs = new Set();
   }
 
-  _transform(chunk, encoding, callback) {
+  _transform(chunk, _encoding, callback) {
     try {
       this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
       while (this.buffer.length > 0) {
@@ -320,7 +303,7 @@ async function hashFile(filename) {
   await pipeline(
     fs.createReadStream(filename),
     new Writable({
-      write(chunk, encoding, callback) {
+      write(chunk, _encoding, callback) {
         hash.update(chunk);
         bytes += chunk.length;
         callback();

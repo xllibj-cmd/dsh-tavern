@@ -80,9 +80,10 @@ async function verifyRuntimeTree(runtimeRoot, expected, { onProgress } = {}) {
         if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || opened.size !== info.size) {
           throw new Error('RUNTIME_FILE_CHANGED: ' + relative);
         }
-        let count,
-          readBytes = 0;
-        while ((count = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+        let readBytes = 0;
+        for (;;) {
+          const count = fs.readSync(fd, buffer, 0, buffer.length, null);
+          if (count <= 0) break;
           if (!manifest && count > expected.bytes - bytes) throw new Error('RUNTIME_INVENTORY_MISMATCH');
           hash.update(buffer.subarray(0, count));
           if (!manifest) bytes += count;

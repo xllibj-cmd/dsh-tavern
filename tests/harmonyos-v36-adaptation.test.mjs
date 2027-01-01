@@ -767,6 +767,7 @@ test('v3.6 鸿蒙宿主 P0 加速契约：100ms 轮询、载荷摘要缓存跳�
       FileSelectorMode: { FileOpenMode: 0, FileOpenMultipleMode: 1 },
       picker: { DocumentViewPicker: class {} },
       webview: {
+        // biome-ignore lint/complexity/noStaticOnlyClass: Index.ets constructs this mock with new, so it must stay a class
         WebviewController: class {
           static initializeWebEngine() {}
         },

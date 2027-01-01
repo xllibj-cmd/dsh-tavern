@@ -56,7 +56,7 @@ test('shim fetch transparently decodes gzip, deflate, and brotli response bodies
   ];
   for (const [encoding, bytes] of bodies) {
     await withServer(
-      (request, response) => {
+      (_request, response) => {
         response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-encoding': encoding });
         response.end(bytes);
       },
@@ -74,7 +74,7 @@ test('cross-origin redirects strip request credentials', async () => {
   let redirectBase = '';
   let seen = null;
   await withServer(
-    (request, response) => {
+    (_request, response) => {
       response.writeHead(302, { location: redirectBase + '/target' });
       response.end();
     },
@@ -126,7 +126,7 @@ test('response body applies backpressure before the consumer reads', async () =>
   const totalChunks = 96;
   const chunk = Buffer.alloc(128 * 1024, 7);
   await withServer(
-    (request, response) => {
+    (_request, response) => {
       response.writeHead(200, { 'content-type': 'application/octet-stream' });
       let sent = 0;
       const send = () => {

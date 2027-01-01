@@ -43,6 +43,7 @@ function remoteIdentity(home, cwd) {
     !home.startsWith(DEBUG_ROOT + '/') ||
     posix.normalize(home) !== home ||
     home.endsWith('/') ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: path safety checks must reject raw control bytes
     /[\\\x00-\x1f]/.test(home)
   )
     throw Error('home identity must remain inside the reliability DEBUG namespace');

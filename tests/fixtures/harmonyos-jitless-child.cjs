@@ -1,5 +1,4 @@
 'use strict';
-const { join } = require('node:path');
 const { installIfNeeded } = require('./harmonyos-jitless-compat-child-helper.cjs');
 const {
   runSelfCheck,
