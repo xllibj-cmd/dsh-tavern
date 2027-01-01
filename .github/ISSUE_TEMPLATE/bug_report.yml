@@ -1,0 +1,63 @@
+name: 问题反馈
+description: 酒馆运行异常、界面报错或行为与预期不符
+title: "[问题] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。安全相关问题请不要在这里公开描述，请走 [Security 页的 Report a vulnerability](https://github.com/xllibj-cmd/dsh-tavern/security/advisories/new)。
+        附日志或截图前请先删掉密钥与个人数据。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 安装的 Pre-release 标签（如 v3.6.0-harmony.4），自行构建请写提交哈希
+      placeholder: "v3.6.0-harmony.4"
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: 设备类型
+      options:
+        - 手机（phone）
+        - 平板（tablet）
+        - 鸿蒙 PC（2in1）
+        - 桌面 DSH（非鸿蒙宿主）
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 系统与设备
+      description: 鸿蒙版本或桌面系统版本，以及设备型号
+      placeholder: "HarmonyOS x.x · 设备型号"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 描述看到的现象，以及你预期会发生什么
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 …
+        2. 点击 …
+        3. 出现 …
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与截图
+      description: 宿主根目录下的 node-status.json、node-crash.log，或界面报错截图；请先删掉密钥
+      render: text
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息
+      description: 相关的人物卡、插件、模型 provider 或最近改过的设置
