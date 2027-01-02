@@ -47,6 +47,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24.12.0
+          package-manager-cache: false
       - name: Check formatting and lint with the pinned Biome version
         run: npx --yes @biomejs/biome@2.6.12 ci
 
@@ -58,6 +59,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24.12.0
+          package-manager-cache: false
       - name: Audit spawn sites for missing error listeners
         run: node bin/check-child-process-error-listener.mjs
       - name: Install acorn for the AST-based empty catch audit
