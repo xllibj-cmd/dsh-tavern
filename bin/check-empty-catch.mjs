@@ -16,7 +16,9 @@ let acorn;
 try {
   acorn = require('acorn');
 } catch {
-  console.error('empty-catch audit needs acorn (project dependency); run `npm install --no-save acorn` first');
+  console.error(
+    'empty-catch audit needs acorn (a project dependency): run the workspace install, or install it elsewhere and point NODE_PATH at its node_modules',
+  );
   process.exit(2);
 }
 

@@ -63,9 +63,12 @@ jobs:
       - name: Audit spawn sites for missing error listeners
         run: node bin/check-child-process-error-listener.mjs
       - name: Install acorn for the AST-based empty catch audit
-        run: npm install --no-save --no-audit --no-fund acorn@8.15.0
+        # Installed into an empty prefix: resolving the project tree with npm trips over the React 19 peer range.
+        run: npm install --prefix "$RUNNER_TEMP/acorn" --no-audit --no-fund --no-package-lock --ignore-scripts acorn@8.15.0
       - name: Audit host code for empty catch blocks
         run: node bin/check-empty-catch.mjs
+        env:
+          NODE_PATH: ${{ runner.temp }}/acorn/node_modules
 
   coverage-gate:
     name: HarmonyOS test coverage gate (50% lines on harmonyos/**)
