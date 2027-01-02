@@ -56,6 +56,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   update-proxy:
     name: Update proxy / ${{ matrix.os }} / Node 24.12.0
