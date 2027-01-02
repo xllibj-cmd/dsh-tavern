@@ -17,34 +17,34 @@ const CARD_FILE_FORMATS = Object.freeze([
   Object.freeze({ extension: '.charx', label: 'CHARX 人物卡', kind: 'archive', mimes: Object.freeze([]) }),
   Object.freeze({ extension: '.dshcard', label: 'DSH 人物卡', kind: 'archive', mimes: Object.freeze([]) }),
   Object.freeze({ extension: '.zip', label: '卡片 ZIP', kind: 'card-zip', mimes: Object.freeze(['application/zip']) }),
-])
+]);
 
 // The file name's lower-case extension; '' when it has none.
 function cardFileExtension(name) {
-  const match = /\.[^./\\]+$/.exec(String(name ?? '').trim())
-  return match ? match[0].toLowerCase() : ''
+  const match = /\.[^./\\]+$/.exec(String(name ?? '').trim());
+  return match ? match[0].toLowerCase() : '';
 }
 
 function cardFileFormat(name) {
-  const extension = cardFileExtension(name)
-  return extension ? CARD_FILE_FORMATS.find(format => format.extension === extension) ?? null : null
+  const extension = cardFileExtension(name);
+  return extension ? (CARD_FILE_FORMATS.find((format) => format.extension === extension) ?? null) : null;
 }
 
 // The accept of a file picker: every extension plus the MIME types the system knows.
 // .charx and .dshcard have no standard MIME type, so they are listed by extension only.
 // Without kinds every format is listed; with kinds only those, e.g. 「更新人物卡」 takes no card ZIP.
 function cardFileAccept(kinds) {
-  const tokens = []
+  const tokens = [];
   for (const format of CARD_FILE_FORMATS) {
-    if (kinds && !kinds.includes(format.kind)) continue
-    for (const token of [format.extension, ...format.mimes]) if (!tokens.includes(token)) tokens.push(token)
+    if (kinds && !kinds.includes(format.kind)) continue;
+    for (const token of [format.extension, ...format.mimes]) if (!tokens.includes(token)) tokens.push(token);
   }
-  return tokens.join(',')
+  return tokens.join(',');
 }
 
 // The formats as a message lists them: 「PNG 图片（.png）、JSON 数据（.json）、…」.
 function describeCardFileFormats() {
-  return CARD_FILE_FORMATS.map(format => format.label + '（' + format.extension + '）').join('、')
+  return CARD_FILE_FORMATS.map((format) => format.label + '（' + format.extension + '）').join('、');
 }
 
-export { CARD_FILE_FORMATS, cardFileExtension, cardFileFormat, cardFileAccept, describeCardFileFormats }
+export { CARD_FILE_FORMATS, cardFileExtension, cardFileFormat, cardFileAccept, describeCardFileFormats };

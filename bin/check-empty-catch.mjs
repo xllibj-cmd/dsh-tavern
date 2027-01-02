@@ -25,7 +25,17 @@ const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name
 const root = path.resolve(option('--root', fileURLToPath(new URL('..', import.meta.url))));
 
 const SCAN_ROOT = path.join(root, 'harmonyos', 'host');
-const SKIP_DIRS = new Set(['node_modules', 'oh_modules', 'build', 'tests', 'test', '__tests__', 'runtime-payload', '.git', 'output']);
+const SKIP_DIRS = new Set([
+  'node_modules',
+  'oh_modules',
+  'build',
+  'tests',
+  'test',
+  '__tests__',
+  'runtime-payload',
+  '.git',
+  'output',
+]);
 const SKIP_FILE = (file) => /\.map$/.test(file) || /\.d\.ts$/.test(file);
 
 const files = [];
